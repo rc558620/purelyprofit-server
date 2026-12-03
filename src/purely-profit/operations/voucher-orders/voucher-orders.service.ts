@@ -146,9 +146,15 @@ export class VoucherOrdersService {
     const operatorSnapshot = await this.resolveOperatorSnapshot(user, storeId);
     const confirmedAt = new Date();
 
-    // 带前置状态条件的原子更新：并发双击只有一笔能落库，避免裸 read-modify-write
+    // 带前置状态条件的原子更新：并发双击只有一笔能落库，避免裸 read-modify-write；
+    // refundNo=null 保证与退款占位互斥（退款中不能再写入确认信息）
     const updated = await this.prisma.clubVoucherOrder.updateMany({
-      where: { id: order.id, status: 'pending', confirmedAt: null },
+      where: {
+        id: order.id,
+        status: 'pending',
+        confirmedAt: null,
+        refundNo: null,
+      },
       data: {
         confirmedAt,
         confirmedByStaffName: operatorSnapshot.name,
@@ -200,6 +206,22 @@ export class VoucherOrdersService {
     );
     const operatorSnapshot = await this.resolveOperatorSnapshot(user, storeId);
     const rejectedByStaffName = operatorSnapshot.name;
+
+    // 退款占位守卫：顾客已发起退款但渠道还没回终态时，商家「拒绝」会重复走退款链路，
+    // 既可能重复出款核对，也会把「用户已退款」误记成商家拒单。
+    const rejecting = await this.prisma.clubVoucherOrder.findFirst({
+      where: { orderNo, storeId },
+      select: { refundNo: true, status: true },
+    });
+    if (!rejecting) {
+      throw new NotFoundException('团购券订单不存在');
+    }
+    // 已退款订单会永久保留 refund_no（退款终态凭据），不能拿它判定「处理中」：
+    // 首次退款成功后响应丢失、商家重试时会被这里误拦成 400，
+    // 而下游 rejectVoucherOrderByMerchant 本身是幂等的（已退款直接回结果）。
+    if (rejecting.status !== 'refunded' && rejecting.refundNo !== null) {
+      throw new BadRequestException('该订单退款处理中，请稍后刷新');
+    }
 
     // 复用退款核心链路：微信原路退回 + 积分返还 + 库存回补 + 写拒绝信息（幂等）
     const result = await this.refundService.rejectVoucherOrderByMerchant({
@@ -305,7 +327,7 @@ export class VoucherOrdersService {
   }
 
   private assertPendingStatus(
-    order: Pick<VoucherOrderConfirmRow, 'status' | 'expiresAt'>,
+    order: Pick<VoucherOrderConfirmRow, 'status' | 'expiresAt' | 'refundNo'>,
     action: '确认' | '拒绝',
   ): void {
     if (
@@ -314,6 +336,11 @@ export class VoucherOrdersService {
       )
     ) {
       throw new BadRequestException(`该订单当前状态不可${action}`);
+    }
+    // 退款占位优先于状态判断：状态还没翻成 refunded，但钱已在退回途中，
+    // 此时确认/拒绝都会和退款抢同一张券（历史上出现过「确认后 30 秒被退款」）。
+    if (order.refundNo !== null) {
+      throw new BadRequestException('该订单退款处理中，请稍后刷新');
     }
     // 列表惰性翻转尚未跑过时 DB 状态仍是 pending，按有效期兜底拦截已失效券
     if (order.expiresAt !== null && order.expiresAt < new Date()) {
@@ -335,6 +362,9 @@ export class VoucherOrdersService {
     const where: Prisma.ClubVoucherOrderWhereInput = {
       storeId,
       status: 'pending',
+      // 退款占位中的券不得翻转：退款落账只接受 pending/used，
+      // 一旦提前变成 expired，微信已出款也落不了账（库存/积分无法回补）
+      refundNo: null,
       expiresAt: { lt: new Date() },
     };
     for (let batch = 0; batch < EXPIRE_SCAN_MAX_BATCHES; batch += 1) {
@@ -348,6 +378,7 @@ export class VoucherOrdersService {
         where: {
           id: { in: overdue.map((row) => row.id) },
           status: 'pending',
+          refundNo: null,
         },
         data: { status: 'expired' },
       });

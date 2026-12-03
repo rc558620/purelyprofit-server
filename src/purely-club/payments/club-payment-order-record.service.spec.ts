@@ -120,6 +120,33 @@ describe('ClubPaymentOrderRecordService', () => {
     expect(tables.clubRechargeOrder.updateMany).not.toHaveBeenCalled();
   });
 
+  it('回调只带 sp_mch_id 时只写该字段，不把已记录的 sub_mch_id 覆盖成 null', async () => {
+    const { tables, service } = buildService();
+    tables.clubRechargeOrder.updateMany.mockResolvedValue({ count: 1 });
+
+    const kind = await service.persistMerchantIdentity(
+      'RC20261114ABC',
+      'sp-9',
+      null,
+    );
+
+    expect(kind).toBe('recharge');
+    expect(tables.clubRechargeOrder.updateMany).toHaveBeenCalledWith({
+      where: { orderNo: 'RC20261114ABC' },
+      // 关键：null 不进入 data，建单时落下的收款主体不会被回调抹掉
+      data: { spMchId: 'sp-9' },
+    });
+  });
+
+  it('回调两个商户号都为空时完全不写库（保留建单快照）', async () => {
+    const { tables, service } = buildService();
+
+    await expect(
+      service.persistMerchantIdentity('VC20261114ABC', null, null),
+    ).resolves.toBeNull();
+    expect(tables.clubVoucherOrder.updateMany).not.toHaveBeenCalled();
+  });
+
   it('全部表都未命中时返回 null 并保留告警口径', async () => {
     const { service } = buildService();
 

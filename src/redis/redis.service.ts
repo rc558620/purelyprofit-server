@@ -109,20 +109,41 @@ export class RedisService
 
   onModuleInit(): void {
     this.client = this.createClient();
-    this.ops = createRedisOpsContext(this.client, this.observer);
+    this.ops = createRedisOpsContext(() => this.ensureClient(), this.observer);
     this.registerConnectionListeners();
   }
 
+  /**
+   * 拿到可用连接；若当前连接已进入 `end`（关闭流程中 quit 过、或连接被外部终止），
+   * 重建一个并重新挂事件监听。
+   *
+   * 不重建的后果是灾难性的静默故障：ioredis 对 `end` 状态的客户端一律抛
+   * `Connection is closed.`，retryStrategy 也不再触发，于是**整个进程**的
+   * 缓存、节流、实时事件发布全部永久失败，而队列任务照常在跑
+   * （BullMQ 用自己的连接）——表现为「补偿任务每轮都在跑，却一笔都没补」。
+   */
+  private ensureClient(): Redis {
+    if (this.client && this.client.status !== 'end') return this.client;
+    this.logger.warn(
+      '[redis] 客户端已关闭（status=end），重建连接；此前该实例上的命令均不可用',
+    );
+    this.client = this.createClient();
+    this.registerConnectionListeners();
+    return this.client;
+  }
+
   async onApplicationBootstrap(): Promise<void> {
-    await this.client.ping();
+    await this.ensureClient().ping();
   }
 
   async onModuleDestroy(): Promise<void> {
+    // 已 end 的连接再 quit 会抛错，直接跳过
+    if (this.client?.status === 'end') return;
     await this.client.quit();
   }
 
   isReady(): boolean {
-    return this.client.status === 'ready';
+    return this.client?.status === 'ready';
   }
 
   isConnectionClosedError(error: unknown): boolean {
@@ -222,7 +243,7 @@ export class RedisService
     build: (pipeline: ChainableCommander) => void,
   ): Promise<void> {
     await this.ops.observe('PIPELINE', () =>
-      executeWritePipeline(this.client, build),
+      executeWritePipeline(this.ensureClient(), build),
     );
   }
 
@@ -239,7 +260,7 @@ export class RedisService
     build: (pipeline: ChainableCommander) => void,
   ): Promise<ReadPipelineResult> {
     return this.ops.observe('PIPELINE', () =>
-      runReadPipeline(this.client, build),
+      runReadPipeline(this.ensureClient(), build),
     );
   }
 
@@ -271,7 +292,11 @@ export class RedisService
 
   /** 用 SCAN + pipeline UNLINK 删除单个模式命中的 key */
   async delByPattern(pattern: string): Promise<number> {
-    return deleteByPattern(this.client, pattern, this.patternDeleteOptions);
+    return deleteByPattern(
+      this.ensureClient(),
+      pattern,
+      this.patternDeleteOptions,
+    );
   }
 
   /**
@@ -281,7 +306,11 @@ export class RedisService
    * delByPattern，由 Redis 服务端 MATCH 保证语义，避免客户端匹配分叉。
    */
   async delByPatterns(patterns: string[]): Promise<number> {
-    return deleteByPatterns(this.client, patterns, this.patternDeleteOptions);
+    return deleteByPatterns(
+      this.ensureClient(),
+      patterns,
+      this.patternDeleteOptions,
+    );
   }
 
   // ── Sorted Set ───────────────────────────────────────────
@@ -348,25 +377,32 @@ export class RedisService
   }
 
   createPubSubClients(): { publisher: Redis; subscriber: Redis } {
-    return duplicatePubSubClients(this.client);
+    return duplicatePubSubClients(this.ensureClient());
   }
 
   async subscribe(
     channel: string,
     listener: (message: string) => void,
   ): Promise<() => Promise<void>> {
-    return subscribeChannel(this.client, this.logger, channel, listener);
+    return subscribeChannel(
+      this.ensureClient(),
+      this.logger,
+      channel,
+      listener,
+    );
   }
 
   async checkReadiness(): Promise<void> {
-    const pong = await this.ops.observe('PING', () => this.client.ping());
+    const pong = await this.ops.observe('PING', () =>
+      this.ensureClient().ping(),
+    );
     if (pong !== 'PONG') {
       throw new Error(`unexpected redis ping response: ${String(pong)}`);
     }
   }
 
   getClient(): Redis {
-    return this.client;
+    return this.ensureClient();
   }
 
   /** 连接事件统一在此注册，便于生命周期方法保持精简 */

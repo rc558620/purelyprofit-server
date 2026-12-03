@@ -3,12 +3,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { ScanOrderFulfillmentStatus, ScanOrderStatus } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../../redis/invalidator';
-import { ScanOrderingRefundService } from '../../../purely-club/scan-ordering/scan-ordering-refund.service';
+import { isBalancePaymentChannel } from '../../../purely-club/payments/club-payment-channels.constants';
+import { ScanOrderingUnpaidOrderClosureService } from '../../../purely-club/scan-ordering/scan-ordering-unpaid-order-closure.service';
 import { ScanOrderingOrderRefundBalanceService } from './scan-ordering-order-refund-balance.service';
+import { ScanOrderingOrderRefundWechatService } from './scan-ordering-order-refund-wechat.service';
 import { ScanOrderingRefundStockRestoreService } from './scan-ordering-refund-stock-restore.service';
 import { ScanOrderingRefundTransitionService } from './scan-ordering-refund-transition.service';
 import { ScanOrderingRefundRealtimeService } from './scan-ordering-refund-realtime.service';
@@ -21,22 +22,22 @@ import type {
  * 扫码点餐商家拒单服务。
  *
  * 按支付状态与渠道分流：手工补录单直接关闭记账、未支付单直接关闭、
- * 余额支付原路退回、普通支付走退款任务流程，并负责库存释放与实时推送。
+ * 余额支付原路退回、微信支付当场发起原路退款，并负责库存释放与实时推送。
  */
 @Injectable()
 export class ScanOrderingOrderRejectService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly configService: ConfigService,
-    private readonly refundService: ScanOrderingRefundService,
     private readonly balanceRefundService: ScanOrderingOrderRefundBalanceService,
+    private readonly wechatRefundService: ScanOrderingOrderRefundWechatService,
     private readonly stockRestoreService: ScanOrderingRefundStockRestoreService,
     private readonly transitionService: ScanOrderingRefundTransitionService,
     private readonly realtimeService: ScanOrderingRefundRealtimeService,
     private readonly cacheInvalidatorService: CacheInvalidatorService,
+    private readonly unpaidOrderClosureService: ScanOrderingUnpaidOrderClosureService,
   ) {}
 
-  /** 按支付状态与渠道分流拒单：余额原路退款 / 退款任务 / 直接关闭。 */
+  /** 按支付状态与渠道分流拒单：余额原路退款 / 微信自动退款 / 直接关闭。 */
   async dispatchRejectFlow(context: MerchantRejectContext): Promise<void> {
     const order = await this.findRejectableOrder(context);
     if (!order) throw new NotFoundException('扫码点餐订单不存在');
@@ -47,21 +48,44 @@ export class ScanOrderingOrderRejectService {
       return;
     }
     if (order.paymentStatus !== 'paid') {
+      // 待支付订单：商家点「拒绝」等价于关单（未收款，无需退款）。
+      // 商家接单队列本身包含 pending_payment，若这里只按 pending_acceptance 拒单，
+      // 待支付卡片点拒绝必然命中 0 行并 409「订单状态已变化」。
+      if (order.status === ScanOrderStatus.pending_payment) {
+        await this.closeUnpaidPendingPaymentOrder(context);
+        return;
+      }
       await this.rejectUnpaidOrder(context);
       return;
     }
     const attempt = order.paymentAttempts[0] ?? null;
-    const isProduction =
-      this.configService.get<string>('nodeEnv') === 'production';
-    if (attempt?.paymentChannel === 'marketing_balance' || !isProduction) {
+    // 分流只认订单自身的实际支付渠道，不能按运行环境判断：
+    // 非生产环境同样会收到真实微信支付（服务商联调），一旦按环境走余额退款，
+    // 就会因为订单没有余额支付流水而 409「未找到原余额支付记录，无法退款」。
+    if (isBalancePaymentChannel(attempt?.paymentChannel)) {
       await this.refundMarketingBalanceOrder(context);
       return;
     }
-    await this.initiateRefundFlow({
+    await this.refundWechatOrder({
       ...context,
       paidAmount: order.paidAmount,
       paymentAttempt: attempt,
     });
+  }
+
+  /** 拒绝待支付订单：按未支付关单口径置 cancelled（释放预留库存、关闭在途支付尝试、
+   * 释放券占用），与 C 端超时关单共用同一实现，避免两条链路账务口径分叉。 */
+  private async closeUnpaidPendingPaymentOrder(
+    context: MerchantRejectContext,
+  ): Promise<void> {
+    const closed = await this.unpaidOrderClosureService.close({
+      orderId: context.orderId,
+      expectedVersion: context.version,
+      operatorType: 'merchant',
+      operatorId: context.user.id,
+      reason: context.reason,
+    });
+    if (!closed) throw new ConflictException('订单状态已变化，请刷新后重试');
   }
 
   /**
@@ -179,45 +203,16 @@ export class ScanOrderingOrderRejectService {
     this.realtimeService.publishRefundCompleted(updated);
   }
 
-  /** 普通支付订单发起拒单退款：置退款中、记录历史、创建退款任务并推送。
-   * 立即创建 SaleOrderRefund（独立事务），确保销售记录与交班页能展示退款。 */
-  private async initiateRefundFlow(
+  /**
+   * 商家拒单自动退款：置退款中 → 建退款任务 → 调微信退款 API → 完成闭环。
+   *
+   * 商家点「确认拒绝」即发起真实退款，不再需要事后在退款中卡片上点「确认退款完成」
+   * （该按钮已移除）；微信退款调用失败时订单停留退款中，由退款补偿任务重试。
+   */
+  private async refundWechatOrder(
     input: MerchantRefundFlowContext,
   ): Promise<void> {
-    await this.transitionService.markOrderRefunding(input);
-    await this.createMerchantRefundTask(input);
-    // 立即创建 SaleOrderRefund（独立事务），不依赖后续 completeRefund 手动确认
-    // 传入拒绝操作的商家账号：交班页操作员列展示主账号/店长/收银员
-    await this.prisma.$transaction(async (tx) => {
-      await this.stockRestoreService.refundSaleOrder(
-        tx,
-        input.orderId,
-        input.user,
-      );
-    });
-    // 独立事务内已写入 SaleOrderRefund（不依赖后续 completeRefund 确认），
-    // 故在此处提交后立即失效销售衍生缓存，避免退款金额滞后一个 TTL。
-    await this.cacheInvalidatorService.invalidateSalesDerived(input.storeId);
-    await this.realtimeService.publishOrderStatusAfterChange(input.orderId);
-  }
-
-  /** 创建商家拒单退款任务。 */
-  private async createMerchantRefundTask(
-    input: MerchantRefundFlowContext,
-  ): Promise<void> {
-    const attempt = input.paymentAttempt;
-    await this.refundService.createRefundTask({
-      orderId: input.orderId,
-      storeId: input.storeId,
-      paymentAttemptId: attempt?.id ?? null,
-      triggerType: 'merchant_reject',
-      refundAmount: input.paidAmount,
-      merchantPaymentNo: attempt?.merchantPaymentNo ?? null,
-      providerTransactionId: attempt?.providerTransactionId ?? null,
-      operatorType: 'merchant',
-      operatorId: input.user.id,
-      failureReason: `商家拒单：${input.reason}`,
-    });
+    await this.wechatRefundService.initiateMerchantRejectRefund(input);
   }
 
   /** 查询待拒单订单（含最近一次成功支付尝试）。 */
@@ -226,6 +221,7 @@ export class ScanOrderingOrderRejectService {
       where: { id: context.orderId, storeId: context.storeId },
       select: {
         id: true,
+        status: true,
         paymentStatus: true,
         paidAmount: true,
         manualEntry: true,

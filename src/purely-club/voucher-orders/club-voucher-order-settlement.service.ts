@@ -42,6 +42,7 @@ import {
   clubVoucherError,
 } from './club-voucher-orders.errors';
 import { CLUB_VOUCHER_DEFAULT_VALID_DAYS } from './club-voucher-orders.types';
+import { publishSettledVoucherOrder } from './club-voucher-order-settlement.publish';
 
 /** 落账事务产出：视图用于响应，快照用于事务提交后的缓存失效与广播 */
 interface VoucherOrderSettlementResult {
@@ -255,7 +256,13 @@ export class ClubVoucherOrderSettlementService {
     return toVoucherOrderDraftView(settled);
   }
 
-  /** 扣库存（行级条件更新，防止超卖），返回商品有效天数供有效期计算 */
+  /**
+   * 消费库存并返回商品有效天数。
+   *
+   * 建单时已原子预留（`stockReservedQuantity`），这里只把预留标记消费掉，
+   * **不再二次扣减商品库存**——否则建单扣一次、落账再扣一次，库存直接少一倍。
+   * 历史订单（上线前创建、无预留）保留原条件扣减兜底。
+   */
   private async consumeStock(
     tx: Prisma.TransactionClient,
     order: ClubVoucherOrder,
@@ -264,7 +271,35 @@ export class ClubVoucherOrderSettlementService {
       where: { id: order.productId },
       select: { stock: true, validDays: true },
     });
-    if (!product || product.stock < order.quantity) {
+    if (!product) {
+      throw new BadRequestException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.RULE_STOCK_NOT_ENOUGH,
+          CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE,
+        ),
+      );
+    }
+
+    if (order.stockReservedQuantity >= order.quantity) {
+      const consumed = await tx.clubVoucherOrder.updateMany({
+        where: {
+          id: order.id,
+          stockReservedQuantity: { gte: order.quantity },
+        },
+        data: { stockReservedQuantity: { decrement: order.quantity } },
+      });
+      if (consumed.count !== 1) {
+        throw new BadRequestException(
+          clubVoucherError(
+            CLUB_VOUCHER_ERROR_CODE.RULE_STOCK_NOT_ENOUGH,
+            CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE,
+          ),
+        );
+      }
+      return product.validDays;
+    }
+
+    if (product.stock < order.quantity) {
       throw new BadRequestException(
         clubVoucherError(
           CLUB_VOUCHER_ERROR_CODE.RULE_STOCK_NOT_ENOUGH,
@@ -302,7 +337,15 @@ export class ClubVoucherOrderSettlementService {
 
     // BUG 修复：积分抵扣扣减在支付确认时执行
     //（此前只在退款时返还、购买从未扣减，导致越退积分越多）
-    if (order.pointsUsed > 0 && order.customerId !== null) {
+    //
+    // 但现在建单时已经预占（pointsReservedAt 非空），这里再扣就是重复扣。
+    // 保留 else 分支的扣减路径只为历史订单：上线前建单的未支付单没有预占标记，
+    // 仍按原口径在落账时扣减，避免老单白拿积分。
+    if (
+      order.pointsUsed > 0 &&
+      order.customerId !== null &&
+      !order.pointsReservedAt
+    ) {
       await deductPointsForSettlement(
         tx,
         {
@@ -339,9 +382,25 @@ export class ClubVoucherOrderSettlementService {
       },
     });
 
-    this.logger.log(
-      `团购券订单支付成功: orderNo=${order.orderNo}, voucherCode=${voucherCode}, 有效期${effectiveValidDays}天`,
-    );
+    // 验收口径：这一行带上 sp_mch_id / sub_mch_id 即表示「钱已落账且收款主体已记录」；
+    // 微信支付单缺主体时降级为 warn，避免和余额支付的正常日志混在一起。
+    const hasMerchantIdentity = Boolean(updated.spMchId && updated.subMchId);
+    const identityText = hasMerchantIdentity
+      ? `sp_mch_id=${updated.spMchId} sub_mch_id=${updated.subMchId}`
+      : 'sp_mch_id/sub_mch_id 未记录';
+    const paidLog =
+      `团购券订单支付成功: orderNo=${order.orderNo}, voucherCode=${voucherCode}, ` +
+      `有效期${effectiveValidDays}天, ${identityText}`;
+
+    if (hasMerchantIdentity) {
+      this.logger.log(paidLog);
+    } else if (isBalancePaymentChannel(order.paymentChannel)) {
+      this.logger.log(`${paidLog}（余额支付，无微信收款主体）`);
+    } else {
+      this.logger.warn(
+        `${paidLog}（微信支付单缺收款主体，退款将回落到门店当前配置，需人工核对）`,
+      );
+    }
     return {
       view: toVoucherOrderDraftView(updated),
       paidOrder: {
@@ -362,35 +421,15 @@ export class ClubVoucherOrderSettlementService {
 
   // ─── 事务提交后的副作用 ───────────────────────────────────────────────────
 
-  /**
-   * 只有本次真正落账（paidOrder 非空）才触发副作用：
-   * 幂等命中已结算订单时重复广播会让商家端收到假的新订单通知。
-   */
-  private async publishSettledOrder(
+  private publishSettledOrder(
     paidOrder: PaidVoucherOrderSnapshot | null,
   ): Promise<void> {
-    if (!paidOrder) {
-      return;
-    }
-
-    // 余额/积分已落账：失效营销衍生缓存（概览 / 顾客列表 / 顾客详情），
-    // 否则商家端要等 TTL 才看得到变化
-    await this.cacheInvalidatorService.invalidateMarketingCustomerDerived(
-      paidOrder.storeId,
+    return publishSettledVoucherOrder(
+      {
+        realtimeService: this.realtimeService,
+        cacheInvalidatorService: this.cacheInvalidatorService,
+      },
+      paidOrder,
     );
-    // 事务提交成功后才广播新订单事件，避免事务回滚导致商家端收到假通知
-    this.realtimeService.publishVoucherOrderCreated({
-      storeId: paidOrder.storeId,
-      orderNo: paidOrder.orderNo,
-      voucherCode: paidOrder.voucherCode,
-      guestName: paidOrder.guestName,
-      guestPhone: paidOrder.guestPhone,
-      productName: paidOrder.productName,
-      categoryName: paidOrder.categoryName,
-      quantity: paidOrder.quantity,
-      paidAmountFen: paidOrder.paidAmountFen,
-      remark: paidOrder.remark,
-      createdAt: paidOrder.createdAt.toISOString(),
-    });
   }
 }

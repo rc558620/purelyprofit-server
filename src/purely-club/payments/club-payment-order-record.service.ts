@@ -37,6 +37,12 @@ const MERCHANT_FIELDS = {
   subMchId: true,
 } as const;
 
+/** 商户号回写负载：只包含回调确实带来的字段，null 不参与覆盖 */
+interface MerchantIdentityUpdate {
+  spMchId?: string;
+  subMchId?: string;
+}
+
 /**
  * 自助下单支付尝试本身没有 store_id（只有 order_id），
  * 必须经 SelfOrder 关联才能拿到门店 —— 退款定位收款主体靠的就是它。
@@ -100,16 +106,32 @@ export class ClubPaymentOrderRecordService {
   /**
    * 把回调里权威的商户号写回订单记录（幂等：重复回调写同样的值）。
    *
-   * @returns 实际写入的表；null 表示该单号未接入落库（不视为错误，由调用方决定是否告警）
+   * 只写非空值：建单时已按「预下单实际使用的收款主体」落过一份快照，
+   * 回调若没带商户号（报文缺字段 / 解密出的结构与预期不符），
+   * 用 null 覆盖会把这份唯一线索抹掉，退款反而退不出去。
+   *
+   * @returns 实际写入的表；null 表示没有可写入的商户号或该单号未接入落库
    */
   async persistMerchantIdentity(
     orderNo: string,
     spMchId: string | null,
     subMchId: string | null,
   ): Promise<ClubPaymentRecordKind | null> {
+    const data: MerchantIdentityUpdate = {
+      ...(spMchId ? { spMchId } : {}),
+      ...(subMchId ? { subMchId } : {}),
+    };
+    if (!data.spMchId && !data.subMchId) {
+      this.logger.warn(
+        `订单 ${orderNo} 的回调或查单补偿均未携带 sp_mchid / sub_mch_id，跳过落库以免覆盖建单时已记录的收款主体`,
+      );
+      return null;
+    }
+
     const kinds = buildLookupOrder(orderNo);
     // 快路径：先写最可能的表，正常回调 1 次往返完成
-    if (await this.writeRecord(kinds[0], orderNo, spMchId, subMchId)) {
+    if (await this.writeRecord(kinds[0], orderNo, data)) {
+      this.logMerchantIdentityPersisted(orderNo, kinds[0], data);
       return kinds[0];
     }
 
@@ -117,8 +139,9 @@ export class ClubPaymentOrderRecordService {
     const restMatched = await this.findFirstMatched(orderNo, kinds.slice(1));
     if (
       restMatched &&
-      (await this.writeRecord(restMatched.kind, orderNo, spMchId, subMchId))
+      (await this.writeRecord(restMatched.kind, orderNo, data))
     ) {
+      this.logMerchantIdentityPersisted(orderNo, restMatched.kind, data);
       return restMatched.kind;
     }
 
@@ -126,6 +149,23 @@ export class ClubPaymentOrderRecordService {
       `订单 ${orderNo} 未匹配到任何支付记录表，商户号未落库（订单类型可能尚未接入）`,
     );
     return null;
+  }
+
+  /**
+   * 落库成功日志：资金归属的关键事实必须可追溯。
+   *
+   * 排查「补落账了但退款找不到收款主体」时，靠这条日志能直接区分
+   * 「写成功」与「跳过写库」，不必再去翻数据库。
+   */
+  private logMerchantIdentityPersisted(
+    orderNo: string,
+    kind: ClubPaymentRecordKind,
+    data: MerchantIdentityUpdate,
+  ): void {
+    this.logger.log(
+      `订单 ${orderNo} 收款主体已落库：kind=${kind} ` +
+        `sp_mch_id=${data.spMchId ?? '-'} sub_mch_id=${data.subMchId ?? '-'}`,
+    );
   }
 
   /** 并发探测给定表，返回按 `kinds` 顺序的第一个命中记录 */
@@ -195,10 +235,8 @@ export class ClubPaymentOrderRecordService {
   private async writeRecord(
     kind: ClubPaymentRecordKind,
     orderNo: string,
-    spMchId: string | null,
-    subMchId: string | null,
+    data: MerchantIdentityUpdate,
   ): Promise<boolean> {
-    const data = { spMchId, subMchId };
     switch (kind) {
       case 'recharge':
         return (

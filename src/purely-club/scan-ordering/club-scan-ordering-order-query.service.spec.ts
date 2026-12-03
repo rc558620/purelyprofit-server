@@ -67,6 +67,22 @@ describe('ClubScanOrderingOrderQueryService', () => {
     );
   });
 
+  it('退款中订单必须出现在追踪页（缺了它 C 端只剩「待接单 → 已退款」两态）', async () => {
+    await service.listOrders(user, {} as never);
+
+    const select = prisma.scanOrderingSession.findMany.mock.calls.at(-1)![0]
+      .select as Record<string, unknown>;
+    const orders = select.orders as {
+      where: { OR: Array<{ status: unknown }> };
+    };
+
+    expect(orders.where.OR[0]).toEqual({
+      status: {
+        in: expect.arrayContaining(['refunding']),
+      },
+    });
+  });
+
   it('追踪页只剩 2 次 DB 往返：菜单商品图片已并入主查询，不再单独回源', async () => {
     await service.listOrders(user, {} as never);
 
@@ -139,8 +155,15 @@ describe('buildSessionVisibilityWhere（3 个 OR 分支各自命中 / 不命中�
     expect(withRounds.orders).toEqual({
       some: {
         deletedAt: null,
+        // 含 refunding：退款中是未闭环状态，会话归档后订单也不能从两端消失
         status: {
-          in: ['pending_payment', 'pending_acceptance', 'preparing', 'served'],
+          in: [
+            'pending_payment',
+            'pending_acceptance',
+            'preparing',
+            'served',
+            'refunding',
+          ],
         },
       },
     });

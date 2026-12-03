@@ -2,6 +2,7 @@
 import { BadRequestException } from '@nestjs/common';
 import {
   claimRefundSlot,
+  releaseRefundSlot,
   settleRefundTerminal,
 } from './club-voucher-order-refund-settlement.helper';
 import {
@@ -68,6 +69,46 @@ describe('claimRefundSlot', () => {
 
     await expect(claimRefundSlot(prisma as never, 7, 'RFVO-7')).resolves.toBe(
       false,
+    );
+  });
+
+  it('商家拒单时占位阶段就写入拒单归因，异步落终态不会丢经办人', async () => {
+    const prisma = buildPrisma({ count: 1 });
+
+    await claimRefundSlot(prisma as never, 7, 'RFVO-7', {
+      name: '店长小李',
+      role: 'manager',
+    });
+
+    expect(prisma.clubVoucherOrder.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          refundNo: 'RFVO-7',
+          rejectedAt: expect.any(Date) as Date,
+          rejectedByStaffName: '店长小李',
+          rejectedByStaffRole: 'manager',
+        }),
+      }),
+    );
+  });
+});
+
+describe('releaseRefundSlot', () => {
+  it('退款未成立释放占位时一并清掉拒单归因，避免待使用订单带「已拒绝」快照', async () => {
+    const prisma = buildPrisma({ count: 1 });
+
+    await releaseRefundSlot(prisma as never, 7, 'RFVO-7');
+
+    expect(prisma.clubVoucherOrder.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 7, refundNo: 'RFVO-7' }),
+        data: {
+          refundNo: null,
+          rejectedAt: null,
+          rejectedByStaffName: null,
+          rejectedByStaffRole: null,
+        },
+      }),
     );
   });
 });

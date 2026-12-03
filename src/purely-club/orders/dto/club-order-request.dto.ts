@@ -1,6 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsInt, IsOptional, IsString, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Min,
+} from 'class-validator';
 import { transformOptionalBoolean } from '../../../purely-profit/stores/dto/store-response.dto';
 
 /** 创建服务购买单入参 */
@@ -54,6 +61,21 @@ export class CreateClubServiceOrderDto {
   @IsOptional()
   @IsBoolean({ message: 'prepay 必须是布尔值' })
   prepay?: boolean;
+
+  @ApiPropertyOptional({
+    example: 'wechat',
+    enum: ['wechat', 'balance'],
+    default: 'wechat',
+    description:
+      '支付方式：wechat=微信支付（默认，走微信回调落账）；' +
+      'balance=储值余额（下单后调用 `POST /club/orders/service/:orderNo/pay-by-balance` 完成结算）。' +
+      '不传时按 wechat 处理，兼容旧版本小程序',
+  })
+  @IsOptional()
+  @IsIn(['wechat', 'balance'], {
+    message: 'paymentMethod 只能是 wechat 或 balance',
+  })
+  paymentMethod?: 'wechat' | 'balance';
 }
 
 /** 按需取支付参数入参（服务购买单 / 购卡单共用） */

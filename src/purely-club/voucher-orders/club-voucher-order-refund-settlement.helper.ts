@@ -79,25 +79,46 @@ function buildRefundedData(
 
 /**
  * 原子占位：把 refund_no 写到订单行，作为「退款进行中」标记。
+ *
+ * 商家拒单场景必须**同时**写入拒绝时间与经办人：退款常走「占位 → 微信返回
+ * PROCESSING → 回调/补偿落终态」的异步链路，若归因只写在终态那一步，异步落地
+ * 时经办人上下文早已丢失，商家端会把这笔退款错误归因成「用户已退款」。
+ *
  * @returns 是否抢到占位；false 表示已被并发退款或开台抢占
  */
 export async function claimRefundSlot(
   prisma: PrismaService,
   orderId: number,
   refundNo: string,
+  rejectBy?: RefundOperator,
 ): Promise<boolean> {
   const claimed = await prisma.clubVoucherOrder.updateMany({
     where: buildRefundWhere(orderId, refundNo, false),
-    data: { refundNo },
+    data: {
+      refundNo,
+      ...(rejectBy
+        ? {
+            rejectedAt: new Date(),
+            rejectedByStaffName: rejectBy.name,
+            rejectedByStaffRole: rejectBy.role,
+          }
+        : {}),
+    },
   });
   return claimed.count === 1;
 }
 
-/** 释放占位：仅在确认渠道退款未成功时调用 */
+/**
+ * 释放占位：仅在确认渠道退款未成功时调用。
+ *
+ * 占位阶段可能已写入商家拒单归因；退款未成立时拒单同样不成立，
+ * 必须一并清除，否则订单仍是待使用却带「商家已拒绝」快照。
+ */
 export async function releaseRefundSlot(
   prisma: PrismaService,
   orderId: number,
   refundNo: string,
+  clearRejectInfo = true,
 ): Promise<void> {
   await prisma.clubVoucherOrder.updateMany({
     where: {
@@ -105,7 +126,16 @@ export async function releaseRefundSlot(
       refundNo,
       status: { in: [...REFUNDABLE_STATUSES] },
     },
-    data: { refundNo: null },
+    data: {
+      refundNo: null,
+      ...(clearRejectInfo
+        ? {
+            rejectedAt: null,
+            rejectedByStaffName: null,
+            rejectedByStaffRole: null,
+          }
+        : {}),
+    },
   });
 }
 

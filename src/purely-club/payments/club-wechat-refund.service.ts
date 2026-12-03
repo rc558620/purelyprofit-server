@@ -67,6 +67,8 @@ interface RefundTarget {
   settleMchId: string;
   /** 是否取自订单自身记录（false = 回落到门店当前配置，属兜底路径） */
   fromRecord: boolean;
+  /** 该收款主体配置的支付回调地址，用于派生退款结果回调地址 */
+  payNotifyUrl: string;
 }
 
 const REFUND_PATH = '/v3/refund/domestic/refunds';
@@ -104,7 +106,11 @@ export class ClubWechatRefundService {
       urlPath: REFUND_PATH,
       mchId: target.signMchId,
       credential: target.mode,
-      body: buildRefundBody(params, target),
+      body: buildRefundBody(
+        params,
+        target,
+        this.resolveRefundNotifyUrl(target, params.refundNo),
+      ),
     });
 
     if (result.ok) {
@@ -152,6 +158,16 @@ export class ClubWechatRefundService {
     const result = await this.httpService.request<WechatRefundResponse>({
       method: 'GET',
       urlPath: `${REFUND_PATH}/${encodeURIComponent(params.refundNo)}`,
+      /*
+       * 服务商模式下查退款单必须显式带上原收款子商户号。
+       *
+       * 少传时微信直接回参数错误，表现为「退款已受理、但本地永远查不到结果」：
+       * 订单停在 pending、券不可用、补偿任务每一轮都失败，
+       * 排查方向还容易被误导到签名或网络（请求本身是通的，只是参数不全）。
+       */
+      ...(target.mode === 'partner'
+        ? { query: `sub_mchid=${encodeURIComponent(target.settleMchId)}` }
+        : {}),
       mchId: target.signMchId,
       credential: target.mode,
     });
@@ -229,6 +245,7 @@ export class ClubWechatRefundService {
         signMchId: current.signMchId,
         settleMchId: current.settleMchId,
         fromRecord: false,
+        payNotifyUrl: current.notifyUrl,
       };
     }
 
@@ -246,7 +263,31 @@ export class ClubWechatRefundService {
       signMchId,
       settleMchId: recorded,
       fromRecord: true,
+      payNotifyUrl: current.notifyUrl,
     };
+  }
+
+  /**
+   * 派生退款结果回调地址：把支付回调地址末尾的 `/callback` 换成 `/refund-callback`。
+   *
+   * 不引入第三个配置项的原因：退款回调与支付回调永远同域同前缀，
+   * 单独配一个地址只会多一处漂移来源（换域名时漏改一处，回调静默丢失）。
+   * 地址不符合预期形态时返回 null，让微信走商户平台配置的默认通知地址，
+   * 而不是把支付回调当成退款回调硬塞过去。
+   */
+  private resolveRefundNotifyUrl(
+    target: RefundTarget,
+    refundNo: string,
+  ): string | null {
+    const payNotifyUrl = target.payNotifyUrl?.trim();
+    if (!payNotifyUrl?.endsWith('/callback')) {
+      this.logger.warn(
+        `退款单 ${refundNo} 的支付回调地址形态异常，未指定退款结果回调地址，` +
+          `将依赖商户平台配置: payNotifyUrl=${payNotifyUrl || 'EMPTY'}`,
+      );
+      return null;
+    }
+    return `${payNotifyUrl.slice(0, -'/callback'.length)}/refund-callback`;
   }
 
   /**
@@ -313,11 +354,14 @@ function normalizeRefundStatus(value: string | undefined): WechatRefundStatus {
 function buildRefundBody(
   params: WechatRefundRequest,
   target: RefundTarget,
+  notifyUrl: string | null,
 ): string {
   const common = {
     out_trade_no: params.orderNo,
     out_refund_no: params.refundNo,
     reason: params.reason ?? '用户主动退款',
+    // 显式指定退款结果回调，避免依赖商户平台的全局配置（换域名时最容易漏改的一处）
+    ...(notifyUrl ? { notify_url: notifyUrl } : {}),
     amount: {
       refund: params.refundFen,
       total: params.totalFen,

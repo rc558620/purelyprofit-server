@@ -1,4 +1,5 @@
 // 团购券下单幂等的回归用例：同一幂等键重复提交只能有一单，且不重复算价/下单
+import { BadRequestException } from '@nestjs/common';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
 import type { ClubNewCustomerQuotaService } from '../shared/club-new-customer-quota.service';
 import type { ClubOrderIdempotencyService } from '../shared/club-order-idempotency.service';
@@ -59,6 +60,8 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
   } as unknown as CreateClubVoucherOrderDto;
 
   let service: ClubVoucherOrderPaymentService;
+  let draftService: ClubVoucherOrderDraftService;
+  let settlementService: ClubVoucherOrderSettlementService;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -66,13 +69,13 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
     prisma.clubVoucherOrder.findMany.mockResolvedValue([]);
     // 算价与落账已拆到独立 service：与下单服务共用同一批 mock，
     // 因此「进入落账事务」的断言仍然观察的是同一个 prisma.$transaction
-    const settlementService = new ClubVoucherOrderSettlementService(
+    const settlementServiceInstance = new ClubVoucherOrderSettlementService(
       prisma as unknown as PrismaService,
       clubPaymentModeService as unknown as ClubPaymentModeService,
       cacheInvalidatorService as unknown as CacheInvalidatorService,
       realtimeService as unknown as ScanOrderingRealtimeService,
     );
-    const draftService = new ClubVoucherOrderDraftService(
+    draftService = new ClubVoucherOrderDraftService(
       contextService as unknown as ClubVoucherOrderContextService,
       breakdownService as unknown as ClubOrderPreviewBreakdownService,
       quotaService as unknown as ClubNewCustomerQuotaService,
@@ -84,8 +87,9 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
       prisma as unknown as PrismaService,
       idempotencyService as unknown as ClubOrderIdempotencyService,
       draftService,
-      settlementService,
+      settlementServiceInstance,
     );
+    settlementService = settlementServiceInstance;
   });
 
   it('幂等键命中已建订单时直接复用，不再算价与微信下单', async () => {
@@ -154,5 +158,300 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
     ).rejects.toThrow('settle-probe');
 
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  const draftPlan = {
+    draft: {
+      context: {
+        store: { id: 11 },
+        product: {
+          id: 21,
+          name: '双人套餐',
+          price: 5000,
+          originalPrice: 6000,
+          costPrice: null,
+          categoryName: '餐饮',
+        },
+        customer: { id: 3 },
+      },
+      quantity: 2,
+      personCount: 2,
+      orderNo: 'VC20261129000010',
+      guestName: '张三',
+      guestPhone: null,
+      breakdownItems: [],
+      paymentMethod: 'wechat' as const,
+      pricing: {
+        originalAmountFen: 12000,
+        paidAmountFen: 9900,
+        pointsDeductFen: 0,
+        pointsUsed: 0,
+      },
+      remark: undefined,
+    },
+    paymentParams: undefined,
+    collectionIdentity: { spMchId: '1004668090', subMchId: '1004782093' },
+  };
+
+  it('建单在同一事务内原子预留库存，并把预留量落到订单行', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    jest.spyOn(draftService, 'prepare').mockResolvedValue(draftPlan as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 900 }),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+
+    await expect(
+      service.createVoucherOrder(currentContext, dto),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        orderNo: 'VC20261129000010',
+        status: 'unpaid',
+      }),
+    );
+
+    expect(tx.clubVoucherOrder.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ stockReservedQuantity: 2 }),
+      }),
+    );
+    expect(tx.marketingProduct.updateMany).toHaveBeenCalledWith({
+      where: { id: 21, storeId: 11, stock: { gte: 2 } },
+      data: { stock: { decrement: 2 } },
+    });
+  });
+
+  it('建单即落预下单收款主体：回调缺失 sp_mch_id 时仍有对账与退款依据', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    jest.spyOn(draftService, 'prepare').mockResolvedValue(draftPlan as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 903 }),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+
+    await service.createVoucherOrder(currentContext, dto);
+
+    expect(tx.clubVoucherOrder.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          spMchId: '1004668090',
+          subMchId: '1004782093',
+        }),
+      }),
+    );
+  });
+
+  it('余额支付没有微信交易：建单不写收款主体，不用门店配置充数', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    jest.spyOn(draftService, 'prepare').mockResolvedValue({
+      ...draftPlan,
+      draft: { ...draftPlan.draft, paymentMethod: 'balance' },
+      collectionIdentity: null,
+    } as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 904 }),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+    // 余额结算本身有独立用例覆盖，这里只关心建单入参
+    jest.spyOn(settlementService, 'completePayment').mockResolvedValue({
+      id: 'VC20261129000010',
+      orderNo: 'VC20261129000010',
+      status: 'pending',
+      voucherCode: 'V123456789',
+      amountFen: 9900,
+    });
+
+    await service.createVoucherOrder(currentContext, dto);
+
+    const createArgs = tx.clubVoucherOrder.create.mock.calls[0][0] as {
+      data: Record<string, unknown>;
+    };
+    expect(createArgs.data).not.toHaveProperty('spMchId');
+    expect(createArgs.data).not.toHaveProperty('subMchId');
+  });
+
+  it('库存预留失败（并发抢走最后一件）时整单回滚，不产生订单', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    jest.spyOn(draftService, 'prepare').mockResolvedValue(draftPlan as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 901 }),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+
+    await expect(
+      service.createVoucherOrder(currentContext, dto),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('积分抵扣在建单时原子预占，并写下预占标记', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    jest.spyOn(draftService, 'prepare').mockResolvedValue({
+      ...draftPlan,
+      draft: {
+        ...draftPlan.draft,
+        pricing: {
+          ...draftPlan.draft.pricing,
+          pointsDeductFen: 500,
+          pointsUsed: 100,
+        },
+      },
+    } as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 902 }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      marketingCustomer: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      marketingPointsRecord: { create: jest.fn().mockResolvedValue({}) },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+
+    await service.createVoucherOrder(currentContext, dto);
+
+    // 与库存同口径：建单即扣，扣不到就整单回滚，杜绝「两单共用同一份积分」
+    expect(tx.marketingCustomer.updateMany).toHaveBeenCalledWith({
+      where: { id: 3, points: { gte: 100 } },
+      data: { points: { decrement: 100 } },
+    });
+    expect(tx.marketingPointsRecord.create).toHaveBeenCalled();
+    expect(tx.clubVoucherOrder.update).toHaveBeenCalledWith({
+      where: { id: 902 },
+      data: { pointsReservedAt: expect.any(Date) },
+    });
+  });
+
+  it('积分被并发花掉时建单失败，用户不会去付一笔注定落不了账的钱', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    jest.spyOn(draftService, 'prepare').mockResolvedValue({
+      ...draftPlan,
+      draft: {
+        ...draftPlan.draft,
+        pricing: {
+          ...draftPlan.draft.pricing,
+          pointsDeductFen: 500,
+          pointsUsed: 100,
+        },
+      },
+    } as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 904 }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      marketingCustomer: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      marketingPointsRecord: { create: jest.fn() },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+
+    await expect(
+      service.createVoucherOrder(currentContext, dto),
+    ).rejects.toThrow('积分不足或已被并发抵扣');
+    // 事务整体回滚：没有预占标记，也没有积分流水
+    expect(tx.clubVoucherOrder.update).not.toHaveBeenCalled();
+    expect(tx.marketingPointsRecord.create).not.toHaveBeenCalled();
+  });
+
+  it('余额结算失败时立即释放库存与积分预占，不等 30 分钟过期扫描', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    jest.spyOn(draftService, 'prepare').mockResolvedValue({
+      ...draftPlan,
+      draft: { ...draftPlan.draft, paymentMethod: 'balance' as const },
+    } as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 903 }),
+        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      marketingCustomer: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      marketingPointsRecord: { create: jest.fn().mockResolvedValue({}) },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+    prisma.clubVoucherOrder.findFirst.mockResolvedValue({
+      id: 903,
+      orderNo: 'VC20261129000010',
+      storeId: 11,
+      customerId: 3,
+      productId: 21,
+      productName: '双人套餐',
+      status: 'unpaid',
+      stockReservedQuantity: 2,
+      pointsUsed: 100,
+      pointsReservedAt: new Date('2026-11-29T00:00:00.000Z'),
+    });
+    jest
+      .spyOn(settlementService, 'completePayment')
+      .mockRejectedValueOnce(new BadRequestException('余额不足'));
+
+    await expect(
+      service.createVoucherOrder(currentContext, dto),
+    ).rejects.toThrow('余额不足');
+
+    expect(tx.clubVoucherOrder.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'expired',
+          stockReservedQuantity: 0,
+        }),
+      }),
+    );
+    expect(tx.marketingProduct.updateMany).toHaveBeenCalledWith({
+      where: { id: 21 },
+      data: { stock: { increment: 2 } },
+    });
+    expect(tx.marketingCustomer.update).toHaveBeenCalledWith({
+      where: { id: 3 },
+      data: { points: { increment: 100 } },
+    });
   });
 });

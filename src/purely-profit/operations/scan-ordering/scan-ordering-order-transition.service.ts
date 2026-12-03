@@ -14,6 +14,7 @@ import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { ScanOrderingRealtimeService } from '../../../purely-club/scan-ordering/scan-ordering-realtime.service';
 import { ScanOrderingPickupNumberService } from '../../../purely-club/scan-ordering/scan-ordering-pickup-number.service';
 import { ScanOrderingSaleOrderBridgeService } from '../../../purely-club/scan-ordering/scan-ordering-sale-order-bridge.service';
+import { ScanOrderingUnpaidOrderClosureService } from '../../../purely-club/scan-ordering/scan-ordering-unpaid-order-closure.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../../redis/invalidator';
 import { ScanOrderingOrderStockService } from './scan-ordering-order-stock.service';
@@ -54,6 +55,7 @@ export class ScanOrderingOrderTransitionEngineService {
     private readonly saleOrderBridgeService: ScanOrderingSaleOrderBridgeService,
     private readonly orderStockService: ScanOrderingOrderStockService,
     private readonly cacheInvalidatorService: CacheInvalidatorService,
+    private readonly unpaidOrderClosureService: ScanOrderingUnpaidOrderClosureService,
   ) {}
 
   /**
@@ -155,26 +157,35 @@ export class ScanOrderingOrderTransitionEngineService {
     this.publishStatusChanged(updatedOrder, pickupVoiceEnabled);
   }
 
-  /** 取消：pending_payment → cancelled */
+  /**
+   * 取消未支付订单：pending_payment → cancelled。
+   *
+   * 复用未支付关单服务（与 C 端支付超时关门同一实现）：归还预留库存、
+   * 关闭在途支付尝试、释放锁定券并写状态历史。
+   * 此前的实现只改订单状态，会把预留库存和在途支付尝试永久挂住。
+   */
   async cancelOrder(
     user: AuthenticatedUser,
     orderId: number,
     version: number,
     reason: string,
   ): Promise<void> {
-    const { storeId, pickupVoiceEnabled } =
-      await this.resolveMerchantStore(user);
-    const updatedOrder = await this.transition({
-      storeId,
+    const { storeId } = await this.resolveMerchantStore(user);
+    // 归属校验必须前置：关单服务按 orderId 操作，不能用别家门店的订单号越权关单
+    const ownedOrder = await this.prisma.scanOrders.findFirst({
+      where: { id: orderId, storeId },
+      select: { id: true },
+    });
+    if (!ownedOrder) throw new NotFoundException('扫码点餐订单不存在');
+    // 关单服务内部完成状态推送，无需再 publishStatusChanged
+    const closed = await this.unpaidOrderClosureService.close({
       orderId,
-      version,
-      fromStatus: ScanOrderStatus.pending_payment,
-      toStatus: ScanOrderStatus.cancelled,
-      fulfillmentStatus: ScanOrderFulfillmentStatus.closed,
-      data: { cancelReason: reason },
+      expectedVersion: version,
+      operatorType: 'merchant',
+      operatorId: user.id,
       reason,
     });
-    this.publishStatusChanged(updatedOrder, pickupVoiceEnabled);
+    if (!closed) throw new ConflictException('订单状态已变化，请刷新后重试');
   }
 
   /** 完成：served → completed */

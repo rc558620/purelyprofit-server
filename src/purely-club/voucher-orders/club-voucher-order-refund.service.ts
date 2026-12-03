@@ -30,6 +30,7 @@ import {
   settleRefundTerminal,
   type RefundOperator,
 } from './club-voucher-order-refund-settlement.helper';
+import { publishVoucherRefunded } from './club-voucher-refund-realtime.helper';
 import {
   CLUB_VOUCHER_ORDER_NOT_FOUND_MESSAGE,
   CLUB_VOUCHER_REFUND_EXPIRED_MESSAGE,
@@ -39,6 +40,16 @@ import {
   CLUB_VOUCHER_REFUND_UNKNOWN_MESSAGE,
   CLUB_VOUCHER_REFUND_USED_SESSION_MESSAGE,
 } from './club-voucher-orders.constants';
+
+/**
+ * 退款受理后的补查次数与间隔。
+ *
+ * 微信常先返回 PROCESSING、几秒后才 SUCCESS。若直接抛「处理中」，
+ * 用户侧会先看到退款失败/待接单，商家还能继续操作这张券，
+ * 直到补偿任务（分钟级）才收敛 —— 这是最容易被投诉的窗口。
+ */
+const REFUND_PROCESSING_POLL_ATTEMPTS = 3;
+const REFUND_PROCESSING_POLL_DELAY_MS = 1_000;
 
 /** 退款结果 */
 export interface ClubVoucherRefundResult {
@@ -128,13 +139,7 @@ export class ClubVoucherOrderRefundService {
 
     const latest = await this.reloadOrder(order.id);
     // 事务提交成功后才广播退款事件：store 房间（商家端订单页实时刷新）+ voucher-order 房间与 native 订阅者（purelyClub 详情页）
-    this.realtimeService.publishVoucherOrderStatusChanged({
-      storeId: order.storeId,
-      orderNo: latest.orderNo,
-      voucherCode: latest.voucherCode ?? '',
-      status: 'refunded',
-      refundAt: (latest.refundAt ?? new Date()).toISOString(),
-    });
+    publishVoucherRefunded(this.realtimeService, order.storeId, latest);
     return this.toRefundResult(latest);
   }
 
@@ -238,10 +243,18 @@ export class ClubVoucherOrderRefundService {
     refundNo: string,
     options: RefundSettlementOptions,
   ): Promise<void> {
-    const claimed = await claimRefundSlot(this.prisma, order.id, refundNo);
+    const claimed = await claimRefundSlot(
+      this.prisma,
+      order.id,
+      refundNo,
+      options.rejectBy,
+    );
     if (!claimed) {
       throw new BadRequestException(options.conflict);
     }
+    // 占位即广播：商家端/顾客端据此立即把订单切到「退款处理中」并禁用操作，
+    // 不能等渠道返回终态——微信可能几分钟才 SUCCESS，这段窗口是真实可操作风险。
+    this.publishRefundState(order, 'refunding');
 
     let result: WechatRefundResult;
     try {
@@ -253,6 +266,9 @@ export class ClubVoucherOrderRefundService {
         refundFen: order.paidAmountFen,
         reason: options.reason,
       });
+      // 微信常先回「受理中」再秒级完成：当场补查几次，
+      // 让「钱已到账」和本地状态在同一请求内收敛，避免用户看到几分钟的假待接单。
+      result = await this.pollRefundUntilSettled(result, order, refundNo);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       this.logger.error(
@@ -295,7 +311,26 @@ export class ClubVoucherOrderRefundService {
       );
     }
 
+    // ABNORMAL / UNKNOWN 一律保留占位：
+    // - ABNORMAL 需要人工处理，释放占位会让券恢复可用，可能「钱在异常流程、券又被消费」；
+    // - UNKNOWN 表示结果未知，把未确认当成未出款同样可能钱券两失。
+    // 两者都交给补偿任务/退款回调继续收敛，与 ClubVoucherRefundConvergenceService 同口径。
+    if (result.status === 'ABNORMAL' || result.status === 'UNKNOWN') {
+      this.logger.error(
+        `团购券退款结果异常，保留占位等待人工/补偿核对: orderNo=${order.orderNo}, refundNo=${refundNo}, 渠道状态=${result.status}`,
+      );
+      throw new BadRequestException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.STATUS_ORDER_PROCESSING,
+          CLUB_VOUCHER_REFUND_UNKNOWN_MESSAGE,
+        ),
+      );
+    }
+
+    // CLOSED / NOT_FOUND：微信明确未出款，可以安全释放占位并清掉拒单归因
     await releaseRefundSlot(this.prisma, order.id, refundNo);
+    // 占位释放＝券恢复可用：广播回退状态，否则页面会一直停在「退款处理中」
+    this.publishRefundState(order, 'pending');
     this.logger.error(
       `团购券退款未成功，已释放占位: orderNo=${order.orderNo}, refundNo=${refundNo}, 渠道状态=${result.status}`,
     );
@@ -307,12 +342,74 @@ export class ClubVoucherOrderRefundService {
     );
   }
 
+  /**
+   * 广播退款状态变化（refunding / pending）。
+   *
+   * 只用于驱动两端回源刷新：占位写入与释放都不会改变 status 字段，
+   * 若不广播，商家端会一直停在「未确认」且按钮可点，直到退款落终态。
+   */
+  private publishRefundState(
+    order: ClubVoucherOrder,
+    status: 'refunding' | 'pending',
+  ): void {
+    this.realtimeService.publishVoucherOrderStatusChanged({
+      storeId: order.storeId,
+      orderNo: order.orderNo,
+      voucherCode: order.voucherCode ?? '',
+      status,
+    });
+  }
+
+  /**
+   * 渠道回「受理中」时的短轮询：最多补查 {@link REFUND_PROCESSING_POLL_ATTEMPTS} 次。
+   *
+   * 补查失败不改变结论（仍是处理中），直接返回当前结果交给补偿任务，
+   * 绝不因为一次查单异常就释放占位或臆断成功。
+   */
+  private async pollRefundUntilSettled(
+    initial: WechatRefundResult,
+    order: ClubVoucherOrder,
+    refundNo: string,
+  ): Promise<WechatRefundResult> {
+    let result = initial;
+
+    for (
+      let attempt = 0;
+      attempt < REFUND_PROCESSING_POLL_ATTEMPTS &&
+      result.status === 'PROCESSING';
+      attempt += 1
+    ) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, REFUND_PROCESSING_POLL_DELAY_MS);
+      });
+      try {
+        result = await this.clubWechatRefundService.queryRefund({
+          storeId: order.storeId,
+          orderNo: order.orderNo,
+          refundNo,
+        });
+      } catch (error) {
+        this.logger.warn(
+          `退款补查失败，保持占位交给补偿任务: orderNo=${order.orderNo}, refundNo=${refundNo}, reason=${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        return result;
+      }
+    }
+
+    return result;
+  }
+
   /** 中断恢复：占位已存在时，先查单确认终态，只有 SUCCESS 才落「已退款」 */
   private async resumeRefund(
     order: ClubVoucherOrder,
     refundNo: string,
     options: RefundSettlementOptions,
   ): Promise<void> {
+    // 已有占位说明上一次中断：先广播「处理中」，让两端页面立刻进入只读态
+    this.publishRefundState(order, 'refunding');
+
     // 余额渠道无外部出款，占位残留只会来自历史数据，直接补齐终态即可
     const channel = isBalancePaymentChannel(order.paymentChannel)
       ? 'balance'
@@ -325,12 +422,24 @@ export class ClubVoucherOrderRefundService {
         refundNo,
       });
 
-      if (
-        current.status === 'ABNORMAL' ||
-        current.status === 'CLOSED' ||
-        current.status === 'NOT_FOUND'
-      ) {
+      // 异常/未知状态保留占位：与收敛服务一致，释放占位会让券重新可核销，
+      // 而渠道侧的钱可能已经在异常流程或已出款，必须留给人工或下一次收敛。
+      if (current.status === 'ABNORMAL' || current.status === 'UNKNOWN') {
+        this.logger.error(
+          `中断退款渠道状态未确定，保留占位等待核对: orderNo=${order.orderNo}, refundNo=${refundNo}, 渠道状态=${current.status}`,
+        );
+        throw new BadRequestException(
+          clubVoucherError(
+            CLUB_VOUCHER_ERROR_CODE.STATUS_ORDER_PROCESSING,
+            CLUB_VOUCHER_REFUND_UNKNOWN_MESSAGE,
+          ),
+        );
+      }
+
+      // CLOSED / NOT_FOUND：渠道明确未出款，释放占位并清掉拒单归因
+      if (current.status === 'CLOSED' || current.status === 'NOT_FOUND') {
         await releaseRefundSlot(this.prisma, order.id, refundNo);
+        this.publishRefundState(order, 'pending');
         this.logger.error(
           `中断退款确认未成功，已释放占位: orderNo=${order.orderNo}, refundNo=${refundNo}, 渠道状态=${current.status}`,
         );

@@ -18,7 +18,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { RedisService } from '../../redis/redis.service';
 import { AlertService } from '../../shared/alert/alert.service';
+import { ClubPaymentOrderRecordService } from './club-payment-order-record.service';
+import { splitPrepayOutTradeNo } from './club-prepay-out-trade-no.util';
 import { ClubWechatTransactionService } from './club-wechat-transaction.service';
+import type { WechatTransactionSnapshot } from './club-wechat-transaction.service';
 
 /** 同一订单两次微信侧核对的最小间隔（秒）；前端 500ms 轮询在窗口内直接复用本地状态 */
 export const CLUB_WECHAT_VERIFY_INTERVAL_SECONDS = 3;
@@ -43,6 +46,10 @@ export interface ClubWechatVerifiedPayment {
   transactionId: string;
   /** 支付完成时间（毫秒时间戳） */
   paidAtMs: number;
+  /** 查单返回的服务商商户号（直连模式为 mchid）；旧响应可能缺失 */
+  spMchId?: string | null;
+  /** 查单返回的子商户号（直连模式为 mchid）；旧响应可能缺失 */
+  subMchId?: string | null;
 }
 
 export interface ClubWechatVerifyParams {
@@ -66,6 +73,7 @@ export class ClubWechatVerifyService {
     private readonly redisService: RedisService,
     private readonly alertService: AlertService,
     private readonly transactionService: ClubWechatTransactionService,
+    private readonly paymentOrderRecordService: ClubPaymentOrderRecordService,
   ) {}
 
   /**
@@ -104,12 +112,27 @@ export class ClubWechatVerifyService {
       return null;
     }
 
-    return this.assertSettlementUsable(
-      params,
-      snapshot.amountFen,
-      snapshot.transactionId,
-      snapshot.paidAtMs,
+    const payment = await this.assertSettlementUsable(params, snapshot);
+    if (!payment) {
+      return null;
+    }
+
+    /*
+     * 查单补偿正是「回调丢失」时的落账入口：这条路径必须把微信侧的收款主体
+     * 一起写回订单，否则补落账的订单永远缺 sp_mch_id / sub_mch_id，
+     * 退款与对账只能回落到门店当前配置（商家换绑后即指向错误账户）。
+     *
+     * 购卡单等链路按 `{orderNo}-P{nn}` 逐次取参，订单表只认基准单号：
+     * 与回调侧同一口径反解后再回写，否则会落空并只留下一条「未匹配到表」告警。
+     */
+    const { baseOrderNo } = splitPrepayOutTradeNo(params.outTradeNo);
+    await this.paymentOrderRecordService.persistMerchantIdentity(
+      baseOrderNo,
+      payment.spMchId ?? null,
+      payment.subMchId ?? null,
     );
+
+    return payment;
   }
 
   /**
@@ -119,10 +142,9 @@ export class ClubWechatVerifyService {
    */
   private async assertSettlementUsable(
     params: ClubWechatVerifyParams,
-    amountFen: number | null,
-    transactionId: string | null,
-    paidAtMs: number | null,
+    snapshot: WechatTransactionSnapshot,
   ): Promise<ClubWechatVerifiedPayment | null> {
+    const { amountFen, transactionId, paidAtMs } = snapshot;
     if (amountFen !== null && amountFen !== params.expectedAmountFen) {
       await this.alertService.send({
         level: 'error',
@@ -155,6 +177,8 @@ export class ClubWechatVerifyService {
       amountFen: amountFen ?? params.expectedAmountFen,
       transactionId,
       paidAtMs: paidAtMs ?? Date.now(),
+      spMchId: snapshot.spMchId ?? null,
+      subMchId: snapshot.subMchId ?? null,
     };
   }
 

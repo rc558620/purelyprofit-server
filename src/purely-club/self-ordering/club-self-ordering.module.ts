@@ -17,6 +17,7 @@ import { ClubSelfOrderingPaymentService } from './club-self-ordering-payment.ser
 import { ClubSelfOrderingPaymentRepository } from './club-self-ordering-payment.repository';
 import { ClubSelfOrderingPaymentSettlementService } from './club-self-ordering-payment-settlement.service';
 import { ClubSelfOrderingPaymentNotifierService } from './club-self-ordering-payment-notifier.service';
+import { ClubSelfOrderingPaymentReconcileService } from './club-self-ordering-payment-reconcile.service';
 import { ClubSelfOrderingSessionBridgeService } from './club-self-ordering-session-bridge.service';
 import { ClubSelfOrderingService } from './club-self-ordering.service';
 import { ClubSelfOrderingMenuService } from './club-self-ordering-menu.service';
@@ -61,6 +62,8 @@ import { ClubNewCustomerQuotaService } from '../shared/club-new-customer-quota.s
     ClubSelfOrderingPaymentRepository,
     ClubSelfOrderingPaymentSettlementService,
     ClubSelfOrderingPaymentNotifierService,
+    // 支付回调不可达时由服务端主动查单补落账（队列消费者使用）
+    ClubSelfOrderingPaymentReconcileService,
     // 支付落账锁仅依赖 RedisService，直接本地提供，避免引入整个 ClubPaymentsModule
     ClubPaymentLockService,
     ClubNewCustomerQuotaService,
@@ -69,6 +72,7 @@ import { ClubNewCustomerQuotaService } from '../shared/club-new-customer-quota.s
     ClubSelfOrderingService,
     ClubSelfOrderingOrderService,
     ClubSelfOrderingPaymentService,
+    ClubSelfOrderingPaymentReconcileService,
   ],
 })
 export class ClubSelfOrderingModule {}

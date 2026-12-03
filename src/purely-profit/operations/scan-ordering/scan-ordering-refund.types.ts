@@ -10,6 +10,7 @@ export const ORDER_STATUS_SELECT = {
   id: true,
   storeId: true,
   sessionId: true,
+  version: true,
   status: true,
   paymentStatus: true,
   fulfillmentStatus: true,
@@ -36,6 +37,8 @@ export interface OrderStatusSnapshot {
   id: number;
   storeId: number;
   sessionId: number | null;
+  /** 乐观锁版本：退款中/已退款都会推进，缺失会让商家端后续操作必然 409 */
+  version: number;
   status: ScanOrderStatus;
   paymentStatus: ScanOrderPaymentStatus;
   fulfillmentStatus: ScanOrderFulfillmentStatus;
@@ -104,6 +107,9 @@ export interface AutoWechatRefundInput extends SystemTimeoutRefundInput {
   paidAmount: number;
   paymentAttempt: RefundPaymentInfo | null;
 }
+
+/** 微信退款任务触发来源：系统超时 / 商家拒单。 */
+export type AutoWechatRefundTriggerType = 'system_timeout' | 'merchant_reject';
 
 /** 微信退款重试输入（复用原退款单号，避免第三方重复生成退款单）。 */
 export interface RetryWechatRefundInput extends RefundOrderTarget {

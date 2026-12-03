@@ -25,6 +25,14 @@ import type {
 export const SCAN_ORDERING_NAMESPACE = '/scan-ordering';
 const REALTIME_CHANNEL = 'purelyprofit:scan-ordering:realtime:v1';
 
+/**
+ * 事件发布失败的重试退避（毫秒）。
+ *
+ * 覆盖 Redis 短暂断连 / 重连窗口；总耗时约 1.4s，不阻塞业务链路
+ * （publish 是 fire-and-forget），但能把「事件永久丢失」压到极小概率。
+ */
+const SCAN_ORDERING_PUBLISH_RETRY_DELAYS_MS = [100, 300, 1000];
+
 @Injectable()
 export class ScanOrderingRealtimeService
   implements OnModuleInit, OnModuleDestroy
@@ -192,28 +200,49 @@ export class ScanOrderingRealtimeService
     void this.publishAsync(event, payload);
   }
 
+  /**
+   * 发布事件到 Redis 频道。
+   *
+   * Redis 抖动（连接关闭 / 重连中）时必须重试：`publish` 是 fire-and-forget，
+   * 一旦这一次失败，该事件就**永久丢失**——订阅端不会补发，前端会一直停在
+   * 事件发生前的状态（真实故障：退款已完成，商家端卡片永久停在「退款中」）。
+   * 重试总耗时约 1.4s，远小于一次用户可感知的刷新延迟。
+   */
   private async publishAsync(
     event: RealtimeEvent,
     payload: object,
   ): Promise<void> {
-    try {
-      // 高频事件（每单至少一次）：只在 debug 级别输出，避免午高峰刷屏
-      if (event === 'order.created') {
-        const record = payload as Record<string, unknown>;
-        this.logger.debug(
-          `发布 order.created 至 Redis: storeId=${String(record.storeId)}, orderId=${String(record.orderId)}, pid=${process.pid}`,
-        );
-      }
-      await this.redisService.publish(
-        REALTIME_CHANNEL,
-        JSON.stringify({ event, payload }),
-      );
-    } catch (error) {
-      this.logger.error(
-        `发布扫码点餐实时事件失败: ${error instanceof Error ? error.message : String(error)}`,
-        error instanceof Error ? error.stack : undefined,
+    // 高频事件（每单至少一次）：只在 debug 级别输出，避免午高峰刷屏
+    if (event === 'order.created') {
+      const record = payload as Record<string, unknown>;
+      this.logger.debug(
+        `发布 order.created 至 Redis: storeId=${String(record.storeId)}, orderId=${String(record.orderId)}, pid=${process.pid}`,
       );
     }
+    const message = JSON.stringify({ event, payload });
+    const retryDelays = SCAN_ORDERING_PUBLISH_RETRY_DELAYS_MS;
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      try {
+        await this.redisService.publish(REALTIME_CHANNEL, message);
+        if (attempt > 0) {
+          this.logger.warn(
+            `发布扫码点餐实时事件在第 ${attempt} 次重试后成功: event=${event}`,
+          );
+        }
+        return;
+      } catch (error: unknown) {
+        lastError = error;
+        const delay = retryDelays[attempt];
+        if (delay === undefined) break;
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      }
+    }
+    this.logger.error(
+      `发布扫码点餐实时事件失败（已重试 ${retryDelays.length} 次，事件丢失，订阅端需靠回源对齐）: ` +
+        `event=${event} reason=${lastError instanceof Error ? lastError.message : String(lastError)}`,
+      lastError instanceof Error ? lastError.stack : undefined,
+    );
   }
 
   private handleRedisMessage(message: string): void {
@@ -313,7 +342,10 @@ export class ScanOrderingRealtimeService
     const storeId = this.numberValue(payload.storeId);
     // 商家端订阅 voucher-store 房间（校验 space:view）：created（新订单通知）/
     // confirmed（列表刷新）/ status_changed（退款后列表刷新）
-    if (storeId)
+    //
+    // customerOnly 用于「商家端已经知道、只有 C 端需要回源」的场景（如落账补发
+    // status_changed）：跳过门店房间，避免商家端为同一笔新单打两次列表接口。
+    if (storeId && payload.customerOnly !== true)
       this.namespace
         ?.to(this.voucherOrderStoreRoom(storeId))
         .local.emit(event, payload);

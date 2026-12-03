@@ -1,4 +1,25 @@
 -- DropIndex
+DROP INDEX "finance_account_records_counterpart_trgm_idx";
+
+-- DropIndex
+DROP INDEX "finance_account_records_note_trgm_idx";
+
+-- DropIndex
+DROP INDEX "finance_reconciliation_records_counterpart_trgm_idx";
+
+-- DropIndex
+DROP INDEX "finance_reconciliation_records_note_trgm_idx";
+
+-- DropIndex
+DROP INDEX "idx_inventory_adjustment_logs_product_name_trgm";
+
+-- DropIndex
+DROP INDEX "marketing_products_name_trgm_idx";
+
+-- DropIndex
+DROP INDEX "marketing_promotions_store_daily_check_in_uniq";
+
+-- DropIndex
 DROP INDEX "products_category_trgm_idx";
 
 -- DropIndex
@@ -19,6 +40,9 @@ DROP INDEX "idx_service_calls_store_open";
 -- DropIndex
 DROP INDEX "uq_service_calls_club_user_store_type_open";
 
+-- DropIndex
+DROP INDEX "idx_space_sessions_guest_name_trgm";
+
 -- DropTable
 DROP TABLE "sale_order_items_archive";
 
@@ -33,4 +57,10 @@ CREATE INDEX "idx_service_calls_store_open" ON "service_calls"("store_id", "stat
 
 -- CreateIndex
 CREATE UNIQUE INDEX "uq_service_calls_club_user_store_type_open" ON "service_calls"("club_user_id", "store_id", "type") WHERE ("status" IN ('pending', 'processing'));
+
+-- RenameIndex
+ALTER INDEX "idx_sms_recharge_orders_pay_mode" RENAME TO "sms_recharge_orders_pay_mode_created_at_idx";
+
+-- RenameIndex
+ALTER INDEX "idx_sms_wallet_logs_pay_mode" RENAME TO "sms_wallet_logs_pay_mode_created_at_idx";
 

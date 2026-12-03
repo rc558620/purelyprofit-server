@@ -7,6 +7,10 @@ import type { RetentionCleanupJobData } from './retention-cleanup.processor';
 import type { SaleOrderItemsArchiveJobData } from './sale-order-items-archive.processor';
 import { PROFIT_PAYMENT_RECONCILE_QUEUE } from './profit-payment-reconcile.processor';
 import { CLUB_VOUCHER_ORDER_EXPIRY_QUEUE } from './club-voucher-order-expiry.processor';
+import { CLUB_VOUCHER_REFUND_RECONCILE_QUEUE } from './club-voucher-refund-reconcile.processor';
+import { CLUB_VOUCHER_PAYMENT_RECONCILE_QUEUE } from './club-voucher-payment-reconcile.processor';
+import { SCAN_ORDERING_PAYMENT_RECONCILE_QUEUE } from './scan-ordering-payment-reconcile.processor';
+import { SELF_ORDERING_PAYMENT_RECONCILE_QUEUE } from './self-ordering-payment-reconcile.processor';
 
 /**
  * 队列调度服务
@@ -44,6 +48,14 @@ export class QueueSchedulerService implements OnModuleInit {
     private readonly profitPaymentReconcileQueue: Queue<void>,
     @InjectQueue(CLUB_VOUCHER_ORDER_EXPIRY_QUEUE)
     private readonly clubVoucherOrderExpiryQueue: Queue<void>,
+    @InjectQueue(CLUB_VOUCHER_REFUND_RECONCILE_QUEUE)
+    private readonly clubVoucherRefundReconcileQueue: Queue<void>,
+    @InjectQueue(CLUB_VOUCHER_PAYMENT_RECONCILE_QUEUE)
+    private readonly clubVoucherPaymentReconcileQueue: Queue<void>,
+    @InjectQueue(SCAN_ORDERING_PAYMENT_RECONCILE_QUEUE)
+    private readonly scanOrderingPaymentReconcileQueue: Queue<void>,
+    @InjectQueue(SELF_ORDERING_PAYMENT_RECONCILE_QUEUE)
+    private readonly selfOrderingPaymentReconcileQueue: Queue<void>,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -56,6 +68,10 @@ export class QueueSchedulerService implements OnModuleInit {
     await this.registerSmsDeliveryReconcileJob();
     await this.registerProfitPaymentReconcileJob();
     await this.registerClubVoucherOrderExpiryJob();
+    await this.registerClubVoucherRefundReconcileJob();
+    await this.registerClubVoucherPaymentReconcileJob();
+    await this.registerScanOrderingPaymentReconcileJob();
+    await this.registerSelfOrderingPaymentReconcileJob();
   }
 
   /**
@@ -349,6 +365,181 @@ export class QueueSchedulerService implements OnModuleInit {
 
     this.logger.log(
       `[queue-scheduler] club-voucher-order-expiry registered intervalMs=${intervalMs}`,
+    );
+  }
+
+  /**
+   * 注册团购券中断退款补偿定时任务。
+   *
+   * 退款断在「占位已写、终态未落」时订单永久 pending，商家端一直显示待接单，
+   * 而券又被 refund_no 与开台/核销互斥。周期取 30 秒：扫描是纯索引查询，只有残留订单才会调微信查单，
+   * 把「钱已到账、页面还是待接单」的窗口压到半分钟内。
+   *
+   * 除周期任务外额外投一个**启动即跑**的一次性任务：进程重启后积压的中间态
+   * 不必等满一个周期。出问题可用 `CLUB_VOUCHER_REFUND_RECONCILE_ENABLED=false` 单独关停。
+   */
+  private async registerClubVoucherRefundReconcileJob(): Promise<void> {
+    const enabled =
+      this.configService.get<boolean>(
+        'app.clubVoucherRefundReconcileEnabled',
+      ) ?? true;
+
+    if (!enabled) {
+      this.logger.log(
+        '[queue-scheduler] club-voucher-refund-reconcile disabled',
+      );
+      return;
+    }
+
+    const intervalMs =
+      this.configService.get<number>(
+        'app.clubVoucherRefundReconcileIntervalMs',
+      ) ?? 30_000;
+
+    await this.clubVoucherRefundReconcileQueue.add('reconcile', undefined, {
+      repeat: { every: intervalMs },
+      jobId: 'club-voucher-refund-reconcile-cycle', // 固定 jobId，防止重复注册
+    });
+
+    // 启动即跑一轮：与周期任务用不同 jobId，避免互相覆盖
+    await this.clubVoucherRefundReconcileQueue.add('reconcile', undefined, {
+      jobId: 'club-voucher-refund-reconcile-startup',
+      removeOnComplete: true,
+    });
+
+    this.logger.log(
+      `[queue-scheduler] club-voucher-refund-reconcile registered intervalMs=${intervalMs}`,
+    );
+  }
+
+  /**
+   * 注册团购券未支付订单补偿。
+   *
+   * 微信支付回调不可达时（隧道挂掉 / 重投耗尽），此前只能等用户点「返回商家」
+   * 触发 C 端查单才落账 —— 商家端订单就「迟一步」出现。这里由服务端主动查单，
+   * 支付成功即落账并广播，不再依赖用户操作。
+   *
+   * 周期 15 秒：未支付草稿在窗口内才会被核对，且有订单级 30 秒节流，
+   * 正常情况下每轮只有个位数订单会真正请求微信。
+   * 启动即跑一轮，重启后积压的「已扣款未落账」不必等周期。
+   */
+  private async registerClubVoucherPaymentReconcileJob(): Promise<void> {
+    const enabled =
+      this.configService.get<boolean>(
+        'app.clubVoucherPaymentReconcileEnabled',
+      ) ?? true;
+
+    if (!enabled) {
+      this.logger.log(
+        '[queue-scheduler] club-voucher-payment-reconcile disabled',
+      );
+      return;
+    }
+
+    const intervalMs =
+      this.configService.get<number>(
+        'app.clubVoucherPaymentReconcileIntervalMs',
+      ) ?? 15_000;
+
+    await this.clubVoucherPaymentReconcileQueue.add('reconcile', undefined, {
+      repeat: { every: intervalMs },
+      jobId: 'club-voucher-payment-reconcile-cycle',
+    });
+
+    await this.clubVoucherPaymentReconcileQueue.add('reconcile', undefined, {
+      jobId: 'club-voucher-payment-reconcile-startup',
+      removeOnComplete: true,
+    });
+
+    this.logger.log(
+      `[queue-scheduler] club-voucher-payment-reconcile registered intervalMs=${intervalMs}`,
+    );
+  }
+
+  /**
+   * 注册扫码点餐未支付订单补偿。
+   *
+   * 微信支付回调不可达时（隧道挂掉 / 重投耗尽），此前只能等顾客点「返回商家」
+   * 触发 C 端查单才落账 —— 商家端的新订单通知就「迟一步」出现。这里由服务端
+   * 主动查单，支付成功即落账并广播 `order.created`，不再依赖顾客操作。
+   *
+   * 周期 10 秒：只有窗口内（默认 30 分钟）仍有在途微信支付尝试的未支付单会被核对，
+   * 且每单有 20 秒节流，正常情况每轮真正请求微信的订单数极少。
+   * 启动即跑一轮，重启后积压的「已扣款未落账」不必等周期。
+   */
+  private async registerScanOrderingPaymentReconcileJob(): Promise<void> {
+    const enabled =
+      this.configService.get<boolean>(
+        'app.scanOrderingPaymentReconcileEnabled',
+      ) ?? true;
+
+    if (!enabled) {
+      this.logger.log(
+        '[queue-scheduler] scan-ordering-payment-reconcile disabled',
+      );
+      return;
+    }
+
+    const intervalMs =
+      this.configService.get<number>(
+        'app.scanOrderingPaymentReconcileIntervalMs',
+      ) ?? 10_000;
+
+    await this.scanOrderingPaymentReconcileQueue.add('reconcile', undefined, {
+      repeat: { every: intervalMs },
+      jobId: 'scan-ordering-payment-reconcile-cycle',
+    });
+
+    await this.scanOrderingPaymentReconcileQueue.add('reconcile', undefined, {
+      jobId: 'scan-ordering-payment-reconcile-startup',
+      removeOnComplete: true,
+    });
+
+    this.logger.log(
+      `[queue-scheduler] scan-ordering-payment-reconcile registered intervalMs=${intervalMs}`,
+    );
+  }
+
+  /**
+   * 注册自助下单未支付订单补偿。
+   *
+   * 与扫码点餐同一套口径：微信回调不可达时，此前只能等顾客点「返回商家」
+   * 触发 C 端查单才落账 —— 商家端收不到加单通知，空间会话账单也少算金额。
+   * 这里由服务端主动查单，支付成功即落账并广播 created / status_changed。
+   *
+   * 周期 10 秒：只有窗口内（默认 30 分钟）仍有在途微信支付尝试的未支付单会被核对，
+   * 且每单有 20 秒节流。启动即跑一轮，重启后积压的不必等周期。
+   */
+  private async registerSelfOrderingPaymentReconcileJob(): Promise<void> {
+    const enabled =
+      this.configService.get<boolean>(
+        'app.selfOrderingPaymentReconcileEnabled',
+      ) ?? true;
+
+    if (!enabled) {
+      this.logger.log(
+        '[queue-scheduler] self-ordering-payment-reconcile disabled',
+      );
+      return;
+    }
+
+    const intervalMs =
+      this.configService.get<number>(
+        'app.selfOrderingPaymentReconcileIntervalMs',
+      ) ?? 10_000;
+
+    await this.selfOrderingPaymentReconcileQueue.add('reconcile', undefined, {
+      repeat: { every: intervalMs },
+      jobId: 'self-ordering-payment-reconcile-cycle',
+    });
+
+    await this.selfOrderingPaymentReconcileQueue.add('reconcile', undefined, {
+      jobId: 'self-ordering-payment-reconcile-startup',
+      removeOnComplete: true,
+    });
+
+    this.logger.log(
+      `[queue-scheduler] self-ordering-payment-reconcile registered intervalMs=${intervalMs}`,
     );
   }
 }

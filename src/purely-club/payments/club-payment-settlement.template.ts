@@ -15,6 +15,20 @@ import { shouldRefreshPaidObservation } from './club-payments.utils';
 
 const CLUB_PAYMENT_ALREADY_PROCESSING_MESSAGE = '订单正在处理中，请勿重复操作';
 
+/**
+ * 结算幂等哨兵：子类在事务内识别出「本单此前已结算」时抛出。
+ *
+ * 为什么必须抛而不是直接 return：事务内一旦有语句报错，Postgres 会把整个事务
+ * 标记为 aborted，继续执行只会拿到「current transaction is aborted」；
+ * 抛出后由事务边界整体回滚，再由基类把这次调用按幂等命中处理。
+ */
+export class ClubSettlementAlreadyAppliedError extends Error {
+  constructor(readonly orderNo: string) {
+    super(`订单已结算: ${orderNo}`);
+    this.name = 'ClubSettlementAlreadyAppliedError';
+  }
+}
+
 export abstract class ClubPaymentSettlementTemplate<
   TMetadata extends object,
   TOrderType extends ClubOrderTypeValue,
@@ -68,12 +82,25 @@ export abstract class ClubPaymentSettlementTemplate<
     try {
       // 门店级只读规则在事务外并行预加载，避免占用交互式事务的单连接并缩短持锁时间
       const rules = await this.preloadSettlementRules(draft);
-      await this.prisma.$transaction(
-        async (tx) => {
-          await this.persistPaidDraft(tx, draft, rules);
-        },
-        { timeout: TX_TIMEOUT_MEDIUM },
-      );
+      let settledDraft = draft;
+      try {
+        await this.prisma.$transaction(
+          async (tx) => {
+            await this.persistPaidDraft(tx, draft, rules, paymentMeta);
+          },
+          { timeout: TX_TIMEOUT_MEDIUM },
+        );
+      } catch (error) {
+        // 幂等命中：本单此前已完整落账（事务已整体回滚，没有任何副作用）。
+        // 典型成因是「事务已提交、Redis 支付状态未写入」后进程重启或 Redis 失败重试。
+        // 这里不能把异常抛给调用方：钱已经收过、订单已经生效，
+        // 抛错只会让支付回调重投，把同一笔重放无限放大。
+        if (!(error instanceof ClubSettlementAlreadyAppliedError)) throw error;
+        this.logger.warn(
+          `订单 ${draft.orderNo} 此前已结算，本次跳过重复扣款（幂等命中）`,
+        );
+        settledDraft = await this.recoverSettledDraft(draft);
+      }
       // 两份失效互不依赖，合并为并行：
       //  - invalidateMarketingCustomerDerived：顾客列表 / 详情（商家端 60s / 15s TTL）
       //  - invalidateMembersDerived：会员中心「可用积分 / 最近活跃」的事实源
@@ -96,7 +123,7 @@ export abstract class ClubPaymentSettlementTemplate<
       ]);
 
       const paidDraft = await this.clubOrderDraftsService.markPaid(
-        draft,
+        settledDraft,
         paymentMeta,
       );
       return this.toResponse(paidDraft);
@@ -127,6 +154,12 @@ export abstract class ClubPaymentSettlementTemplate<
     }
   }
 
+  protected recoverSettledDraft(
+    draft: ClubOrderDraftPayload<TMetadata, TOrderType>,
+  ): Promise<ClubOrderDraftPayload<TMetadata, TOrderType>> {
+    return Promise.resolve(draft);
+  }
+
   protected abstract readonly memberNotFoundMessage: string;
 
   protected abstract assertDraftPayable(
@@ -146,10 +179,17 @@ export abstract class ClubPaymentSettlementTemplate<
     return Promise.resolve(undefined);
   }
 
+  /**
+   * 事务内落账。
+   *
+   * 第四个参数是本次确认的支付观察信息（回调 / 手动确认）。子类据此区分
+   * 「钱从哪个渠道进来」——微信回调的钱不能再到储值余额里扣一次。
+   */
   protected abstract persistPaidDraft(
     tx: Prisma.TransactionClient,
     draft: ClubOrderDraftPayload<TMetadata, TOrderType>,
     rules?: unknown,
+    paymentMeta?: ClubOrderPaidObservationOptions,
   ): Promise<void>;
 
   protected abstract toResponse(

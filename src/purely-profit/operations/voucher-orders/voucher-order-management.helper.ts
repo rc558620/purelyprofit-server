@@ -186,6 +186,8 @@ export const VOUCHER_ORDER_MANAGE_LIST_SELECT = {
   refundAt: true,
   rejectedByStaffName: true,
   rejectedByStaffRole: true,
+  // 退款占位：列表据此展示「退款处理中」并禁用确认/拒绝
+  refundNo: true,
   product: { select: { image: true } },
 } satisfies Prisma.ClubVoucherOrderSelect;
 
@@ -198,6 +200,8 @@ export const VOUCHER_ORDER_CONFIRM_SELECT = {
   confirmedAt: true,
   confirmedByStaffName: true,
   confirmedByStaffRole: true,
+  // 退款占位：退款进行中的订单不能再确认/拒绝，状态仍是 pending 时尤其要拦住
+  refundNo: true,
 } satisfies Prisma.ClubVoucherOrderSelect;
 
 /** 列表查询行类型（由 select 白名单推导，增删字段自动同步） */
@@ -319,6 +323,8 @@ export const toListItem = (
     rejectedByStaffName: row.rejectedByStaffName,
     rejectedByStaffRole:
       row.rejectedByStaffRole as VoucherOrderListItemDto['rejectedByStaffRole'],
+    // 已退款订单会保留 refundNo 作为审计凭证，只有「仍在可退状态」才是退款处理中
+    refunding: row.refundNo !== null && row.status !== 'refunded',
   };
 };
 

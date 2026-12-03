@@ -154,6 +154,10 @@ export class ClubVoucherOrderItemDto {
 
   @ApiProperty({ example: '2026-08-10 14:30', description: '下单时间' })
   createdAtLabel: string;
+
+  /** 退款处理中：退款已发起但渠道未回终态（此时券不可核销） */
+  @ApiProperty({ example: false, description: '退款处理中（渠道未回终态）' })
+  refunding: boolean;
 }
 
 /** 团购券订单详情 */

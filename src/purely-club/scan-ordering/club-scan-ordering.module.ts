@@ -43,6 +43,7 @@ import { ScanOrderingSocketRedisAdapterService } from './scan-ordering-socket-re
 import { ScanOrderingSubscriptionService } from './scan-ordering-subscription.service';
 import { ScanOrderingUnpaidOrderClosureService } from './scan-ordering-unpaid-order-closure.service';
 import { ScanOrderingPaymentExpirationService } from './scan-ordering-payment-expiration.service';
+import { ScanOrderingPaymentReconcileService } from './scan-ordering-payment-reconcile.service';
 import { ScanOrderingRefundService } from './scan-ordering-refund.service';
 import { ScanOrderingPromotionAdapter } from './scan-ordering-promotion.adapter';
 import { ScanOrderingPricingVersionService } from './scan-ordering-pricing-version.service';
@@ -103,6 +104,8 @@ import { ClubScanOrderingInventoryReservationService } from './club-scan-orderin
     ScanOrderingRealtimeService,
     ScanOrderingUnpaidOrderClosureService,
     ScanOrderingPaymentExpirationService,
+    // 支付回调不可达时由服务端主动查单补落账（队列消费者使用）
+    ScanOrderingPaymentReconcileService,
     ScanOrderingRefundService,
     ScanOrderingPromotionAdapter,
     ScanOrderingPricingVersionService,
@@ -122,6 +125,7 @@ import { ClubScanOrderingInventoryReservationService } from './club-scan-orderin
     ScanOrderingRealtimeService,
     ScanOrderingRefundService,
     ScanOrderingUnpaidOrderClosureService,
+    ScanOrderingPaymentReconcileService,
     ScanOrderingSaleOrderBridgeService,
     ScanOrderingPromotionAdapter,
     ScanOrderingPricingVersionService,

@@ -70,17 +70,24 @@ export const CLUB_PAYMENT_CALLBACK_DEFAULT_JOB_OPTIONS: JobsOptions = {
 };
 
 /**
- * 任务名与 jobId 同一套构造：都只由订单号决定。
+ * 任务名与 jobId 同一套构造：入参必须是**回调报文里的 out_trade_no**。
  *
  * jobId 为什么**不含 transactionId**：
  *  - 微信对同一笔支付重投时 transactionId 是稳定的，但运营手工重放、
- *    或不同 transactionId 指向同一个 orderNo 时，会造出第二个 jobId，
+ *    或不同 transactionId 指向同一个 out_trade_no 时，会造出第二个 jobId，
  *    同一订单在 `concurrency: 8` 的 worker 上并行跑两遍全链路
  *    （分布式锁只能把它们串行化，白跑一遍完整落账 + 发一遍事件）。
- *  - 收敛到 orderNo 后，同一订单在 waiting / active / delayed 阶段被 BullMQ 去重，
- *    不会重复进入落账链路。
+ *  - 收敛到 out_trade_no 后，同一笔支付在 waiting / active / delayed 阶段被
+ *    BullMQ 去重，不会重复进入落账链路。
  *  - transactionId 仍完整保存在 job data 的 `settlementParams` 里，
  *    死信表与日志不会丢信息。
+ *
+ * jobId 为什么**不能用基准订单号**：
+ *  - 按需取参会把 out_trade_no 换成 `{orderNo}-P{nn}`，同一订单可能产生
+ *    多笔真实交易（用户在两次尝试里都完成了支付）。按基准单号去重会让第二笔
+ *    回调被 BullMQ 直接丢弃，形成「钱已收、本地无单、无告警」的静默资金漏洞。
+ *  - 因此调用方传进来的是原始单号：同一尝试的重投仍去重，不同尝试各自成任务，
+ *    第二笔必然进入落账链路，由幂等闸门挡住重复落账并触发重复支付告警。
  *
  * ⚠️ 去重语义的另一面（有意保留，不要当 bug 改）：
  * jobId 键在 `removeOnComplete`（1 天）/ `removeOnFail`（7 天）生效前一直存在，

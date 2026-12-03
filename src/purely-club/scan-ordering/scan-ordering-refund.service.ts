@@ -22,6 +22,9 @@ export interface CreateRefundTaskInput {
   accumulateAmount?: boolean;
 }
 
+/** 扫码点餐退款单号前缀：退款回调按此前缀路由到扫码点餐处理器（团购券为 RFVC） */
+export const SCAN_ORDERING_REFUND_NO_PREFIX = 'SR';
+
 /** 扫码点餐退款任务服务，仅由系统异常支付与商家拒单流程创建任务。 */
 @Injectable()
 export class ScanOrderingRefundService {
@@ -109,6 +112,79 @@ export class ScanOrderingRefundService {
     });
   }
 
+  /**
+   * 微信退款已受理但未到终态（PROCESSING）：任务置 refunding。
+   *
+   * 与「受理失败」区分开：这一类**不能再重复发起退款**，只能等回调或查单收敛，
+   * 否则每轮重试都会在微信侧生成一条新的退款申请。
+   */
+  async markRefundTaskProcessing(
+    orderId: number,
+    refundNo: string,
+    reason: string,
+  ): Promise<void> {
+    await this.prisma.scanOrderRefundTask.updateMany({
+      where: {
+        orderId,
+        refundNo,
+        status: { in: ['pending', 'manual_pending', 'refunding'] },
+      },
+      data: {
+        status: ScanOrderRefundTaskStatus.refunding,
+        failureReason: reason,
+        updatedAt: new Date(),
+      },
+    });
+  }
+
+  /** 退款确认失败（ABNORMAL / CLOSED 等终态失败）：任务落 failed，等待人工核对。 */
+  async markRefundTaskFailedPermanently(
+    orderId: number,
+    refundNo: string,
+    failureReason: string,
+  ): Promise<void> {
+    await this.prisma.scanOrderRefundTask.updateMany({
+      where: {
+        orderId,
+        refundNo,
+        status: {
+          in: [
+            ScanOrderRefundTaskStatus.pending,
+            ScanOrderRefundTaskStatus.manual_pending,
+            ScanOrderRefundTaskStatus.refunding,
+          ],
+        },
+      },
+      data: {
+        status: ScanOrderRefundTaskStatus.failed,
+        failureReason,
+        processedAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+  }
+
+  /** 查单结果为「微信侧无此退款单」：退回可重试状态，下一轮重新发起（退款单号幂等）。 */
+  async markRefundTaskRetryable(
+    orderId: number,
+    refundNo: string,
+    failureReason: string,
+  ): Promise<void> {
+    await this.prisma.scanOrderRefundTask.updateMany({
+      where: {
+        orderId,
+        refundNo,
+        status: { in: ['pending', 'refunding'] },
+      },
+      data: {
+        status: ScanOrderRefundTaskStatus.manual_pending,
+        failureReason,
+        processedAt: null,
+        updatedAt: new Date(),
+      },
+    });
+  }
+
   async markRefundTaskSucceededInTransaction(
     tx: Prisma.TransactionClient,
     params: {
@@ -128,11 +204,14 @@ export class ScanOrderingRefundService {
         refundSucceededAt: new Date(),
         providerRefundNo: params.providerRefundNo,
         providerRefundId: params.providerRefundId,
+        // 必须清掉过程中的失败/等待原因：任务已成功却还挂着「等待渠道终态」
+        // 会让排查与看板误判这单尚未退款
+        failureReason: null,
       },
     });
   }
 
   private refundNo(): string {
-    return `SR${Date.now()}${randomBytes(4).toString('hex').toUpperCase()}`;
+    return `${SCAN_ORDERING_REFUND_NO_PREFIX}${Date.now()}${randomBytes(4).toString('hex').toUpperCase()}`;
   }
 }

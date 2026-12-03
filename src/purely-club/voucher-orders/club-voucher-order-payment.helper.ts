@@ -20,6 +20,7 @@ import {
 import {
   VOUCHER_CODE_RETRY_TIMES,
   type ClubVoucherOrderDraftView,
+  type VoucherOrderCollectionIdentity,
   type VoucherOrderDraftRow,
 } from './club-voucher-order-payment.types';
 
@@ -92,6 +93,11 @@ export interface BuildVoucherOrderCreateInputParams {
   pricing: ClubVoucherPricing;
   breakdownItems: ClubOrderBreakdownItemDto[];
   paymentMethod: 'wechat' | 'balance';
+  /**
+   * 本次预下单实际使用的收款主体；余额支付 / 测试模式没有微信交易，传 null。
+   * 建单即落库，支付回调携带权威商户号时会覆盖它。
+   */
+  collectionIdentity?: VoucherOrderCollectionIdentity | null;
 }
 
 /** 组装 unpaid 草稿订单的落库入参 */
@@ -127,6 +133,14 @@ export function buildVoucherOrderCreateInput(
     pointsDeductFen: params.pricing.pointsDeductFen,
     pointsUsed: params.pricing.pointsUsed,
     paymentChannel: params.paymentMethod,
+    // 建单即固化收款主体：回调缺失商户号时，退款与对账仍能定位到这笔钱真正进的账户。
+    // 回调携带 sp_mchid / sub_mchid 时以回调为准（见 ClubPaymentOrderRecordService）。
+    ...(params.collectionIdentity
+      ? {
+          spMchId: params.collectionIdentity.spMchId,
+          subMchId: params.collectionIdentity.subMchId,
+        }
+      : {}),
     status: 'unpaid',
   };
 }

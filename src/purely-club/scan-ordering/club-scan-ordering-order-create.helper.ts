@@ -14,7 +14,6 @@ import type {
   ScanOrderingOrderItemCreateData,
 } from './club-scan-ordering-order.types';
 import type { PromotionAdapterResult } from './scan-ordering-promotion.adapter';
-import type { OrderCreatedPayload } from './scan-ordering-realtime.types';
 
 /** 待支付订单的支付超时（15 分钟）：建单时写入 paymentExpiresAt。 */
 export const PAYMENT_TIMEOUT_MS = 15 * 60 * 1000;
@@ -66,17 +65,6 @@ export interface CreateScanOrderRowInput {
   clubUserId: number;
   idempotencyKey: string;
   expiresAt: Date;
-}
-
-/** 订单创建后实时通知所需的入参 */
-export interface OrderCreatedPayloadInput {
-  session: CreateOrderSession;
-  order: CreatedScanOrderResponse;
-  pricedItems: PricedCartItem[];
-  /** 应付金额（分，已扣积分抵扣） */
-  amountFen: number;
-  remark?: string;
-  createdAt: Date;
 }
 
 /**
@@ -199,42 +187,3 @@ export const consumeCartItems = async (
   });
   return result.count;
 };
-
-/** 位置展示串：区域 · 类型 · 桌位（如「1楼 · 大厅 · A01」），缺失项自动省略。 */
-const resolveLocationLabel = (
-  table: CreateOrderTableSummary | null,
-): string | null => {
-  if (!table) return null;
-  return (
-    [table.area?.name, table.type?.name, table.name]
-      .filter((value): value is string => Boolean(value?.trim()))
-      .join(' · ') || null
-  );
-};
-
-/**
- * 组装 order.created 实时事件 payload（商家端新订单通知展示快照）。
- * 必须在事务提交后调用：Profit 端收到通知会立刻回读订单。
- */
-export const buildOrderCreatedPayload = (
-  input: OrderCreatedPayloadInput,
-): OrderCreatedPayload => ({
-  storeId: input.session.storeId,
-  orderId: input.order.id,
-  sessionId: input.session.id,
-  // 带上创建时的乐观锁版本：商家端可据此直接接单（缺失时首次接单必然 409）
-  version: input.order.version,
-  status: 'pending_payment',
-  paymentStatus: 'unpaid',
-  fulfillmentStatus: 'preparing',
-  orderNo: input.order.orderNo,
-  tableName: input.session.table?.name ?? null,
-  locationLabel: resolveLocationLabel(input.session.table),
-  items: input.pricedItems.map((item) => ({
-    productName: item.productName,
-    quantity: item.quantity,
-  })),
-  amountFen: input.amountFen,
-  remark: input.remark?.trim() || null,
-  createdAt: input.createdAt.toISOString(),
-});

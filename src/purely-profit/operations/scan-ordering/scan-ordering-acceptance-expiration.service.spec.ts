@@ -31,6 +31,12 @@ describe('ScanOrderingAcceptanceExpirationService', () => {
     autoRefundByTimeout: jest.fn(),
     autoCloseManualEntryByTimeout: jest.fn(),
     retryAutoWechatRefund: jest.fn(),
+    reconcileProcessingRefunds: jest.fn().mockResolvedValue({
+      scanned: 0,
+      settled: 0,
+      pending: 0,
+      failed: 0,
+    }),
   };
 
   const configService = {

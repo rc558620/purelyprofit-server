@@ -263,6 +263,32 @@ describe('ClubPaymentsService', () => {
     ).toHaveBeenCalledWith('RC202606101231000001A2B', 'SP0001', 'SUB0001');
   });
 
+  it('回调未携带商户号时不写库（保留建单快照）但仍继续入账', async () => {
+    identityService.isPartnerMode.mockReturnValue(true);
+    clubWechatCallbackDecryptorService.extractMerchantIdentity.mockReturnValue({
+      signMchId: null,
+      settleMchId: null,
+    });
+
+    await service.handleWechatCallback(
+      makeCallbackPayload(),
+      {
+        timestamp: String(Math.floor(Date.now() / 1000)),
+        nonce: 'callback-nonce',
+        signature: 'SIGNATURE',
+        serial: 'CERT_SERIAL_001',
+      },
+      '{}',
+    );
+
+    // 不能拿 null 覆盖订单上建单时记录的收款主体
+    expect(
+      paymentOrderRecordService.persistMerchantIdentity,
+    ).not.toHaveBeenCalled();
+    // 但已付款订单必须继续落账，不能因为商户号缺字段把用户的钱晾着
+    expect(paymentCallbackQueue.add).toHaveBeenCalled();
+  });
+
   it('服务商模式下 sp_mchid 与平台配置不一致时拒绝入账', async () => {
     identityService.isPartnerMode.mockReturnValue(true);
     clubWechatCallbackDecryptorService.extractMerchantIdentity.mockReturnValue({

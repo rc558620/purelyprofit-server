@@ -89,4 +89,59 @@ describe('ClubWechatRefundService', () => {
     const [params] = httpService.request.mock.calls[0];
     expect(JSON.parse(params.body ?? '{}').sub_mchid).toBe('SUB_CURRENT');
   });
+
+  it('退款请求携带由支付回调地址派生的退款结果回调地址', async () => {
+    orderRecordService.findByOrderNo.mockResolvedValue(null);
+
+    await buildService().requestRefund(refundParams);
+
+    const [params] = httpService.request.mock.calls[0];
+    // 不额外引入配置项：换域名时只需改支付回调地址，退款回调跟随
+    expect(JSON.parse(params.body ?? '{}').notify_url).toBe(
+      'https://api.example.com/refund-callback',
+    );
+  });
+
+  it('服务商模式查退款单必须带 sub_mchid（缺了会一直查不到结果）', async () => {
+    orderRecordService.findByOrderNo.mockResolvedValue({
+      kind: 'recharge',
+      storeId: 1,
+      spMchId: 'SP0001',
+      subMchId: 'SUB_RECORDED',
+    });
+    httpService.request.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { refund_id: 'wx-refund-1', status: 'SUCCESS' },
+    });
+
+    const result = await buildService().queryRefund(refundParams);
+
+    const [params] = httpService.request.mock.calls[0];
+    expect(params.method).toBe('GET');
+    expect(params.query).toBe('sub_mchid=SUB_RECORDED');
+    expect(result.status).toBe('SUCCESS');
+  });
+
+  it('直连模式查退款单不拼商户号 query（签名主体已隐含收款方）', async () => {
+    identityService.resolveTarget.mockResolvedValue({
+      mode: 'store',
+      signMchId: 'MCH_DIRECT',
+      settleMchId: 'MCH_DIRECT',
+      appId: 'wxapp',
+      notifyUrl: 'https://api.example.com/callback',
+    });
+    orderRecordService.findByOrderNo.mockResolvedValue(null);
+    httpService.request.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { refund_id: 'wx-refund-1', status: 'PROCESSING' },
+    });
+
+    const result = await buildService().queryRefund(refundParams);
+
+    const [params] = httpService.request.mock.calls[0];
+    expect(params.query).toBeUndefined();
+    expect(result.status).toBe('PROCESSING');
+  });
 });

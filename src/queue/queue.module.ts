@@ -21,6 +21,27 @@ import {
   ClubVoucherOrderExpiryProcessor,
 } from './club-voucher-order-expiry.processor';
 import { ClubVoucherOrderExpiryService } from './club-voucher-order-expiry.service';
+import {
+  CLUB_VOUCHER_REFUND_RECONCILE_QUEUE,
+  ClubVoucherRefundReconcileProcessor,
+} from './club-voucher-refund-reconcile.processor';
+import { ClubVoucherRefundReconcileModule } from '../purely-club/voucher-orders/club-voucher-refund-reconcile.module';
+import {
+  CLUB_VOUCHER_PAYMENT_RECONCILE_QUEUE,
+  ClubVoucherPaymentReconcileProcessor,
+} from './club-voucher-payment-reconcile.processor';
+import { ClubVoucherPaymentReconcileModule } from '../purely-club/voucher-orders/club-voucher-payment-reconcile.module';
+import {
+  SCAN_ORDERING_PAYMENT_RECONCILE_QUEUE,
+  ScanOrderingPaymentReconcileProcessor,
+} from './scan-ordering-payment-reconcile.processor';
+// 补偿服务由 club 扫码点餐模块提供（与 C 端支付共用一个 provider 实例）
+import { ClubScanOrderingModule } from '../purely-club/scan-ordering/club-scan-ordering.module';
+import {
+  SELF_ORDERING_PAYMENT_RECONCILE_QUEUE,
+  SelfOrderingPaymentReconcileProcessor,
+} from './self-ordering-payment-reconcile.processor';
+import { ClubSelfOrderingModule } from '../purely-club/self-ordering/club-self-ordering.module';
 import { ClubPaymentCallbackQueueModule } from '../purely-club/payments/club-payment-callback-queue.module';
 import { ClubPaymentCallbackProcessorModule } from '../purely-club/payments/club-payment-callback-processor.module';
 import { PrismaModule } from '../prisma/prisma.module';
@@ -46,6 +67,10 @@ import { PlatformPaymentReconcileModule } from '../purely-profit/payments/platfo
  * - `sms-delivery-reconcile`：定时补拉丢失的送达回执并退费（每 24h）
  * - `profit-payment-reconcile`：定时主动查单补入账平台收款丢失的支付回调（每 30min）
  * - `club-voucher-order-expiry`：定时翻转 C 端已过期团购券订单状态（每 5min）
+ * - `club-voucher-refund-reconcile`：定时收敛「占位已写、终态未落」的中断退款（每 30s）
+ * - `club-voucher-payment-reconcile`：定时主动查单补落账团购券未支付订单（每 15s）
+ * - `scan-ordering-payment-reconcile`：定时主动查单补落账扫码点餐未支付订单（每 10s）
+ * - `self-ordering-payment-reconcile`：定时主动查单补落账自助下单未支付订单（每 10s）
  */
 @Global()
 @Module({
@@ -104,10 +129,26 @@ import { PlatformPaymentReconcileModule } from '../purely-profit/payments/platfo
       {
         name: CLUB_VOUCHER_ORDER_EXPIRY_QUEUE,
       },
+      {
+        name: CLUB_VOUCHER_REFUND_RECONCILE_QUEUE,
+      },
+      {
+        name: CLUB_VOUCHER_PAYMENT_RECONCILE_QUEUE,
+      },
+      {
+        name: SCAN_ORDERING_PAYMENT_RECONCILE_QUEUE,
+      },
+      {
+        name: SELF_ORDERING_PAYMENT_RECONCILE_QUEUE,
+      },
     ),
     ClubPaymentCallbackQueueModule,
     // 回调 worker 的装配模块：只注册队列不 import 本模块，等于没有消费者
     ClubPaymentCallbackProcessorModule,
+    ClubVoucherRefundReconcileModule, // 提供 ClubVoucherRefundReconcileService（中断退款补偿）
+    ClubVoucherPaymentReconcileModule, // 提供 ClubVoucherPaymentReconcileService（支付回调缺失补落账）
+    ClubScanOrderingModule, // 提供 ScanOrderingPaymentReconcileService（扫码点餐支付回调缺失补落账）
+    ClubSelfOrderingModule, // 提供 ClubSelfOrderingPaymentReconcileService（自助下单支付回调缺失补落账）
     RedisModule, // 提供 CachePrewarmCycleService
     SpacesModule, // 提供 SpaceSessionAutoCheckoutService
     ScanOrderingModule,
@@ -128,6 +169,10 @@ import { PlatformPaymentReconcileModule } from '../purely-profit/payments/platfo
     ProfitPaymentReconcileProcessor,
     ClubVoucherOrderExpiryProcessor,
     ClubVoucherOrderExpiryService,
+    ClubVoucherRefundReconcileProcessor,
+    ClubVoucherPaymentReconcileProcessor,
+    ScanOrderingPaymentReconcileProcessor,
+    SelfOrderingPaymentReconcileProcessor,
     QueueSchedulerService,
   ],
   exports: [],

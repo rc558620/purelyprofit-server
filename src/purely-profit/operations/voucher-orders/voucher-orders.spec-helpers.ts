@@ -23,6 +23,8 @@ export interface VoucherOrdersTestHarness {
   service: VoucherOrdersService;
   prisma: VoucherOrderPrismaMock;
   realtime: { publishVoucherOrderConfirmed: jest.Mock };
+  /** 退款核心链路：拒单入口只做前置守卫，真正的幂等返回由它决定 */
+  refund: { rejectVoucherOrderByMerchant: jest.Mock };
 }
 
 /** 当前登录用户：服务内只透传给权限服务，用空对象即可 */
@@ -48,6 +50,7 @@ export const createVoucherOrdersTestService =
       resolveSingleStoreId: jest.fn().mockResolvedValue(1),
       findOperatorStaffIdForStore: jest.fn().mockResolvedValue(null),
     };
+    const refund = { rejectVoucherOrderByMerchant: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -64,12 +67,17 @@ export const createVoucherOrdersTestService =
         { provide: ScanOrderingRealtimeService, useValue: realtime },
         {
           provide: ClubVoucherOrderRefundService,
-          useValue: { rejectVoucherOrderByMerchant: jest.fn() },
+          useValue: refund,
         },
       ],
     }).compile();
 
-    return { service: module.get(VoucherOrdersService), prisma, realtime };
+    return {
+      service: module.get(VoucherOrdersService),
+      prisma,
+      realtime,
+      refund,
+    };
   };
 
 /** 列表行样本：字段与 VOUCHER_ORDER_MANAGE_LIST_SELECT 对齐，供列表响应映射使用 */

@@ -204,6 +204,8 @@ export type VoucherOrderListItem = {
   status: string;
   expiresAt: Date | null;
   createdAt: Date;
+  /** 退款占位（存在即「退款处理中」，此时券不可核销） */
+  refundNo: string | null;
 };
 
 /** 状态值守卫（兜底返回 pending） */
@@ -241,6 +243,8 @@ export const toListItem = (
   image: image || undefined,
   expireDate: order.expiresAt ? formatDate(order.expiresAt) : undefined,
   createdAtLabel: formatDateTime(order.createdAt),
+  // 已退款订单保留 refundNo 作为审计凭证，只有「仍在可退状态」才是退款处理中
+  refunding: order.refundNo !== null && order.status !== 'refunded',
 });
 
 /** 详情 DTO：补充门店名/支付方式/核销与退款信息 */
@@ -260,6 +264,7 @@ export const toDetailDto = (
     status: string;
     expiresAt: Date | null;
     createdAt: Date;
+    refundNo: string | null;
     paymentChannel: string;
     verifyAt: Date | null;
     usedAt: Date | null;

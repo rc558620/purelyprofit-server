@@ -27,6 +27,7 @@ const buildUnconfirmedOrder = (): Record<string, unknown> => ({
   confirmedAt: null,
   confirmedByStaffName: null,
   confirmedByStaffRole: null,
+  refundNo: null,
 });
 
 describe('VoucherOrdersService', () => {
@@ -151,6 +152,7 @@ describe('VoucherOrdersService', () => {
       confirmedAt: true,
       confirmedByStaffName: true,
       confirmedByStaffRole: true,
+      refundNo: true,
     });
     const updateArgs = prisma.clubVoucherOrder.updateMany.mock.calls[0][0] as {
       where: Record<string, unknown>;
@@ -159,6 +161,7 @@ describe('VoucherOrdersService', () => {
       id: 7,
       status: 'pending',
       confirmedAt: null,
+      refundNo: null,
     });
     expect(prisma.clubVoucherOrder.update).not.toHaveBeenCalled();
     expect(result.status).toBe('pending');
@@ -214,6 +217,45 @@ describe('VoucherOrdersService', () => {
     await expect(
       service.confirmVoucherOrder(currentUser, 'VO-1'),
     ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('退款处理中的订单不可确认（状态仍是 pending 但券已被退款占位锁定）', async () => {
+    const { service, prisma } = await createVoucherOrdersTestService();
+    prisma.clubVoucherOrder.findFirst.mockResolvedValue({
+      ...buildUnconfirmedOrder(),
+      refundNo: 'RFVO-1',
+    });
+
+    await expect(
+      service.confirmVoucherOrder(currentUser, 'VO-1'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.clubVoucherOrder.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('已退款订单重试拒单时走退款幂等返回，不被残留的 refund_no 误拦', async () => {
+    const { service, prisma, refund } = await createVoucherOrdersTestService();
+    // 退款成功后 refund_no 作为终态凭据永久保留，不能再用它判定「退款处理中」
+    prisma.clubVoucherOrder.findFirst.mockResolvedValue({
+      ...buildUnconfirmedOrder(),
+      status: 'refunded',
+      refundNo: 'RFVO-1',
+    });
+    refund.rejectVoucherOrderByMerchant.mockResolvedValue({
+      orderNo: 'VO-1',
+      voucherCode: 'CODE-1',
+      refundAt: '2026-11-29T00:00:00.000Z',
+      rejectedAt: null,
+      rejectedByStaffName: null,
+      rejectedByStaffRole: null,
+    });
+
+    const result = await service.rejectVoucherOrder(currentUser, 'VO-1');
+
+    // 首次退款成功但响应丢失，商家重试必须拿到幂等成功，而不是 400「处理中」
+    expect(refund.rejectVoucherOrderByMerchant).toHaveBeenCalledWith(
+      expect.objectContaining({ orderNo: 'VO-1', storeId: 1 }),
+    );
+    expect(result.status).toBe('refunded');
   });
 
   it('已过有效期但 DB 状态仍是 pending 的订单不可确认', async () => {

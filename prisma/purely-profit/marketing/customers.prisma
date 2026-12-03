@@ -118,11 +118,20 @@ model MarketingConsumption {
   costAmount           Int?                @map("cost_amount")
   /// 关联活动 ID
   promotionId          Int?                @map("promotion_id")
+  /// 结算幂等键：服务购买单落账时写入订单号，其它入口（POS 手工录入）为空。
+  /// 唯一索引兜底「事务已提交、Redis 已支付状态未写入」后的重放，
+  /// 重复落账会在插入这里时整体回滚，不再二次扣余额/扣库存/发积分。
+  orderNo              String?             @map("order_no") @db.VarChar(64)
+  /// 首次落账的微信流水号，用于恢复支付状态并识别额外收款。
+  paymentTransactionId String?             @map("payment_transaction_id") @db.VarChar(128)
   createdAt            DateTime            @default(now()) @map("created_at")
   customer             MarketingCustomer   @relation(fields: [customerId], references: [id])
   promotion            MarketingPromotion? @relation(fields: [promotionId], references: [id])
   store                Store               @relation(fields: [storeId], references: [id])
 
+  /// 结算流水以订单号唯一：NULL 表示非订单来源（POS 手工录入 / 历史数据），
+  /// PostgreSQL 唯一索引允许多个 NULL，不影响既有写入。
+  @@unique([orderNo], map: "uq_marketing_consumptions_order_no", where: raw("(order_no IS NOT NULL)"))
   @@index([storeId, createdAt])
   @@index([customerId, createdAt])
   @@index([storeId, customerId, createdAt])

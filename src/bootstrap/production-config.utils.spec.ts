@@ -146,6 +146,27 @@ describe('production-config 服务商模式校验', () => {
     );
   });
 
+  it('服务商回调地址仍是临时隧道时报错（上线后微信回调不可达）', () => {
+    const state = { ...buildBaseState(), ...buildPartnerState() };
+    state['wechat.partner.notifyUrl'] =
+      `https://f0rest-quota.loca.lt${CLUB_CALLBACK_PATH}`;
+
+    expect(collectErrors(state).join('\n')).toContain('临时隧道');
+  });
+
+  it('b/c 链路回调地址指向本机或临时隧道时同样拦截', () => {
+    const state = buildBaseState();
+    state['wechat.payNotifyUrl'] = `https://localhost${CLUB_CALLBACK_PATH}`;
+    state['sms.wechatPayNotifyUrl'] =
+      'https://sms.trycloudflare.com/api/marketing/sms/wechat/callback';
+
+    const errors = collectErrors(state).join('\n');
+    expect(errors).toContain('wechat.payNotifyUrl 生产环境必须使用公网域名');
+    expect(errors).toContain(
+      'sms.wechatPayNotifyUrl（SMS_WECHAT_PAY_NOTIFY_URL）',
+    );
+  });
+
   it('服务商模式下不要求门店密钥加密主密钥（子商户没有 APIv3 密钥）', () => {
     const state = { ...buildBaseState(), ...buildPartnerState() };
     delete state.WECHAT_PAY_KEY_ENCRYPTION_SECRET;

@@ -6,8 +6,11 @@
  */
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { CLUB_CHANNEL_BALANCE } from '../payments/club-payment-channels.constants';
+import { ClubWechatTransactionService } from '../payments/club-wechat-transaction.service';
 import { ClubWechatVerifyService } from '../payments/club-wechat-verify.service';
 import { ClubVoucherOrderPaymentService } from './club-voucher-order-payment.service';
+import { releaseVoucherOrderReservation } from './club-voucher-unpaid-release.helper';
 
 /** 可核对状态：只有未支付的订单才可能因为在途回调而落后于微信侧 */
 const VERIFIABLE_STATUS = 'unpaid';
@@ -17,6 +20,7 @@ export class ClubVoucherOrderWechatVerifyService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly clubWechatVerifyService: ClubWechatVerifyService,
+    private readonly clubWechatTransactionService: ClubWechatTransactionService,
     private readonly clubVoucherOrderPaymentService: ClubVoucherOrderPaymentService,
   ) {}
 
@@ -26,8 +30,78 @@ export class ClubVoucherOrderWechatVerifyService {
    * @returns true 表示本次确实补了落账（调用方据此决定是否需要重查）
    */
   async verifyAndSettle(userId: number, orderNo: string): Promise<boolean> {
+    return this.verifyAndSettleOrder({ orderNo, userId });
+  }
+
+  /**
+   * 按订单号核对并补落账（服务端补偿任务用，不绑定用户）。
+   *
+   * 支付回调丢失时（隧道不可达 / 微信重投耗尽），服务端据此主动查单，
+   * 让商家端在用户还没返回小程序时就能收到新订单广播。
+   */
+  async verifyAndSettleByOrderNo(orderNo: string): Promise<boolean> {
+    return this.verifyAndSettleOrder({ orderNo });
+  }
+
+  /**
+   * 关闭超时未支付订单并释放建单时预留的库存。
+   *
+   * 释放库存前必须先让微信侧不可再支付（关单），否则会出现「本地已释放库存、
+   * 用户随后付款成功」——钱收了却没券。关单返回 paid 说明用户其实已付款，
+   * 这里改为补落账，绝不能释放。
+   *
+   * 余额支付没有微信单：unpaid 只可能是下单结算失败（钱未扣），可直接释放。
+   *
+   * @returns 是否真正释放了预留库存
+   */
+  async closeAndReleaseUnpaid(orderNo: string): Promise<boolean> {
     const order = await this.prisma.clubVoucherOrder.findFirst({
-      where: { orderNo, userId },
+      where: { orderNo },
+      select: {
+        id: true,
+        orderNo: true,
+        storeId: true,
+        customerId: true,
+        productId: true,
+        productName: true,
+        status: true,
+        paymentChannel: true,
+        stockReservedQuantity: true,
+        pointsUsed: true,
+        pointsReservedAt: true,
+      },
+    });
+
+    // 库存与积分都没预留：没有需要释放的东西（历史订单或已释放）
+    if (
+      !order ||
+      order.status !== VERIFIABLE_STATUS ||
+      (order.stockReservedQuantity <= 0 && !order.pointsReservedAt)
+    ) {
+      return false;
+    }
+
+    if (order.paymentChannel !== CLUB_CHANNEL_BALANCE) {
+      const result = await this.clubWechatTransactionService.closeOrder({
+        storeId: order.storeId,
+        orderNo: order.orderNo,
+      });
+      if (result === 'paid') {
+        // 已付款：补落账（落账会消费预留），不能释放库存
+        await this.verifyAndSettleOrder({ orderNo: order.orderNo });
+        return false;
+      }
+    }
+
+    return releaseVoucherOrderReservation(this.prisma, order);
+  }
+
+  private async verifyAndSettleOrder(where: {
+    orderNo: string;
+    userId?: number;
+  }): Promise<boolean> {
+    const order = await this.prisma.clubVoucherOrder.findFirst({
+      where,
       select: {
         storeId: true,
         orderNo: true,

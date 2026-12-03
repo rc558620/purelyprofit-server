@@ -68,8 +68,19 @@ export class ClubWechatCallbackDecryptorService {
   async decryptCallback(
     payload: ClubWechatPaymentCallbackDto,
   ): Promise<WechatDecryptedTransaction> {
-    const { resource } = payload;
+    return this.decryptResource<WechatDecryptedTransaction>(payload.resource);
+  }
 
+  /**
+   * 解密任意微信 v3 回调资源体（支付 / 退款共用同一套密钥与算法）。
+   *
+   * 抽成泛型入口的原因：退款结果回调的明文结构与支付交易不同，
+   * 但密钥选择规则（服务商单密钥 / 直连遍历门店密钥）必须完全一致，
+   * 复制一份就会出现「支付能解、退款解不了」的配置漂移。
+   */
+  async decryptResource<T>(
+    resource: ClubWechatCallbackResourceDto,
+  ): Promise<T> {
     if (resource.algorithm !== 'AEAD_AES_256_GCM') {
       throw new UnauthorizedException(
         clubPayError(
@@ -80,9 +91,9 @@ export class ClubWechatCallbackDecryptorService {
     }
 
     if (this.isPartnerMode()) {
-      return this.decryptWithPartnerKey(resource);
+      return this.decryptWithPartnerKey<T>(resource);
     }
-    return this.decryptWithStoreKeys(resource);
+    return this.decryptWithStoreKeys<T>(resource);
   }
 
   /**
@@ -147,9 +158,7 @@ export class ClubWechatCallbackDecryptorService {
    * 失败必须留下结构化日志：这里的失败只可能是「服务商密钥配错 / 被轮换」，
    * 不是「某个门店的密钥不匹配」，日志口径错了会把人往完全错误的方向带。
    */
-  private decryptWithPartnerKey(
-    resource: ClubWechatCallbackResourceDto,
-  ): WechatDecryptedTransaction {
+  private decryptWithPartnerKey<T>(resource: ClubWechatCallbackResourceDto): T {
     const apiV3Key = this.configService
       .get<string>('wechat.partner.apiV3Key')
       ?.trim();
@@ -166,7 +175,7 @@ export class ClubWechatCallbackDecryptorService {
       );
     }
 
-    const decrypted = this.tryDecrypt(
+    const decrypted = this.tryDecrypt<T>(
       resource.ciphertext,
       resource.nonce,
       resource.associated_data ?? '',
@@ -198,9 +207,9 @@ export class ClubWechatCallbackDecryptorService {
    * 全失败时强制回源重试一次：密钥列表带短时缓存，商户刚轮换密钥时本实例可能
    * 仍持有旧列表（多实例部署下尤其如此），刷新可自愈。
    */
-  private async decryptWithStoreKeys(
+  private async decryptWithStoreKeys<T>(
     resource: ClubWechatCallbackResourceDto,
-  ): Promise<WechatDecryptedTransaction> {
+  ): Promise<T> {
     const apiV3Keys = await this.storesWechatPayService.listAllApiV3Keys();
 
     if (apiV3Keys.length === 0) {
@@ -212,7 +221,7 @@ export class ClubWechatCallbackDecryptorService {
       );
     }
 
-    let decrypted = this.tryDecryptWithKeys(resource, apiV3Keys);
+    let decrypted = this.tryDecryptWithKeys<T>(resource, apiV3Keys);
 
     if (!decrypted) {
       const refreshedKeys =
@@ -221,7 +230,7 @@ export class ClubWechatCallbackDecryptorService {
         this.logger.warn(
           '缓存中的 APIv3Key 全部解密失败，已强制刷新密钥列表并重试',
         );
-        decrypted = this.tryDecryptWithKeys(resource, refreshedKeys);
+        decrypted = this.tryDecryptWithKeys<T>(resource, refreshedKeys);
       }
     }
 
@@ -248,14 +257,14 @@ export class ClubWechatCallbackDecryptorService {
    *
    * 始终尝试所有密钥（不 break），减少时序侧信道风险，仅保留首次成功的结果。
    */
-  private tryDecryptWithKeys(
+  private tryDecryptWithKeys<T>(
     resource: ClubWechatCallbackResourceDto,
     apiV3Keys: string[],
-  ): WechatDecryptedTransaction | null {
-    let decrypted: WechatDecryptedTransaction | null = null;
+  ): T | null {
+    let decrypted: T | null = null;
 
     for (const apiV3Key of apiV3Keys) {
-      const candidate = this.tryDecrypt(
+      const candidate = this.tryDecrypt<T>(
         resource.ciphertext,
         resource.nonce,
         resource.associated_data ?? '',
@@ -275,13 +284,13 @@ export class ClubWechatCallbackDecryptorService {
    * 尝试用指定 apiV3Key 解密密文。
    * 解密失败（密钥错误 / GCM 认证失败）时返回 null，不抛出异常。
    */
-  private tryDecrypt(
+  private tryDecrypt<T>(
     ciphertextBase64: string,
     nonce: string,
     associatedData: string,
     apiV3Key: string,
-  ): WechatDecryptedTransaction | null {
-    const outcome = decryptResource<WechatDecryptedTransaction>(
+  ): T | null {
+    const outcome = decryptResource<T>(
       apiV3Key,
       nonce,
       associatedData,

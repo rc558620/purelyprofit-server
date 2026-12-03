@@ -114,16 +114,23 @@ export class ClubScanOrderingOrderHistoryService {
     });
   }
 
-  /** left 会话裁掉仍在履约中的订单；其余状态原样返回。 */
+  /**
+   * 裁掉不属于「已发生消费」的订单：
+   * - 未支付订单（pending_payment）任何会话都不展示，避免点餐记录里出现「等待支付」；
+   * - left 会话只保留终态订单（在途订单属于当前会话，不能当历史）。
+   */
   private withHistoryOrders(
     session: ClubOrderHistorySessionRow,
   ): ClubOrderHistorySessionRow {
+    const withoutUnpaid = session.orders.filter(
+      (order) => order.status !== 'pending_payment',
+    );
     if (session.status !== ScanOrderingSessionStatus.left) {
-      return session;
+      return { ...session, orders: withoutUnpaid };
     }
     return {
       ...session,
-      orders: session.orders.filter((order) =>
+      orders: withoutUnpaid.filter((order) =>
         LEFT_SESSION_HISTORY_ORDER_STATUS.has(order.status),
       ),
     };

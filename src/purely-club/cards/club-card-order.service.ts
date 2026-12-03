@@ -20,6 +20,7 @@ import { ClubPaymentModeService } from '../payments/club-payment-mode.service';
 import { ClubPrepayAttemptService } from '../payments/club-prepay-attempt.service';
 import type { ClubPaymentCallbackSettlementParams } from '../payments/club-payments.types';
 import { ClubWechatVerifyService } from '../payments/club-wechat-verify.service';
+import type { ClubWechatVerifiedPayment } from '../payments/club-wechat-verify.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
 import { ClubCardOrderCreateService } from './club-card-order-create.service';
 import { ClubCardOrderReaderService } from './club-card-order-reader.service';
@@ -37,6 +38,14 @@ import type {
 } from './club-cards.types';
 import type { CreateClubCardOrderDto } from './dto/club-cards.dto';
 import type { ClubOrderPaymentParamsResponseDto } from '../orders/dto/club-order.dto';
+
+/**
+ * 单次核对最多回源的尝试单号数。
+ *
+ * 尝试序号上限 99，全量逐一查微信会把商户查单接口打爆；用户通常只在
+ * 最近一次取参上完成支付，更早的漏笔仍由微信回调兜底。
+ */
+const MAX_VERIFY_ATTEMPTS = 4;
 
 @Injectable()
 export class ClubCardOrderService {
@@ -78,12 +87,7 @@ export class ClubCardOrderService {
     // 省掉前端轮询 getOrderStatus 时每次一次的整行重读。
     let latest = order;
     if (query?.verify === true && order.status === 'unpaid') {
-      const verified = await this.wechatVerifyService.confirmPaidOnWechat({
-        scope: 'card',
-        storeId: order.storeId,
-        outTradeNo: order.orderNo,
-        expectedAmountFen: order.amount,
-      });
+      const verified = await this.confirmPaidAcrossAttempts(order);
       if (verified) {
         await this.settlementService.settlePaidOrder(
           order.id,
@@ -98,6 +102,40 @@ export class ClubCardOrderService {
       order: latest,
       cardId: await this.readerService.findFirstCardId(latest.id),
     });
+  }
+
+  /**
+   * 按「尝试单号 + 基准单号」逐笔回源核对。
+   *
+   * 取参每次换 `{orderNo}-P{nn}` 单号，只查基准单号会漏掉用户真正付款的那一笔，
+   * 表现就是「钱已扣、订单仍待支付」。基准单号保留兜底：历史订单与
+   * 尝试单号集合被淘汰时仍要靠它。
+   */
+  private async confirmPaidAcrossAttempts(
+    order: MemberCardOrder,
+  ): Promise<ClubWechatVerifiedPayment | null> {
+    const attemptNos = (
+      await this.prepayAttemptService.listAttemptOrderNos(order.orderNo)
+    ).slice(0, MAX_VERIFY_ATTEMPTS);
+
+    const candidates =
+      attemptNos.length === 0
+        ? [order.orderNo]
+        : attemptNos.includes(order.orderNo)
+          ? attemptNos
+          : [...attemptNos, order.orderNo];
+
+    for (const outTradeNo of candidates) {
+      const verified = await this.wechatVerifyService.confirmPaidOnWechat({
+        scope: 'card',
+        storeId: order.storeId,
+        outTradeNo,
+        expectedAmountFen: order.amount,
+      });
+      if (verified) return verified;
+    }
+
+    return null;
   }
 
   /**

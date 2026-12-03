@@ -87,16 +87,26 @@ export class ClubOrderServiceContextService {
     };
   }
 
-  buildDraftMetadata(
-    product: ClubOrderProductSummary,
-    pricing: ClubServicePricingResolution,
-    pointsDeductFen: number,
-    pointsUsed: number,
-    quantity: number,
-  ): ClubServiceOrderMetadata {
+  buildDraftMetadata(params: {
+    product: ClubOrderProductSummary;
+    pricing: ClubServicePricingResolution;
+    pointsDeductFen: number;
+    pointsUsed: number;
+    quantity: number;
+    paymentMethod: 'wechat' | 'balance';
+  }): ClubServiceOrderMetadata {
+    const {
+      product,
+      pricing,
+      pointsDeductFen,
+      pointsUsed,
+      quantity,
+      paymentMethod,
+    } = params;
     return {
       productId: product.id,
       productName: product.name,
+      paymentMethod,
       originalAmountFen: product.originalPrice ?? product.price,
       costPriceFen: product.costPrice,
       coverImage: product.image?.trim() || null,

@@ -80,6 +80,7 @@ import { CacheControlInterceptor } from './shared/cache-control.interceptor';
 import { ResponseSanitizerInterceptor } from './shared/response-sanitizer.interceptor';
 import { AuditLogModule } from './shared/audit-log.module';
 import { AlertModule } from './shared/alert/alert.module';
+import { RefundNotifyModule } from './shared/refund-notify/refund-notify.module';
 import { UploadModule } from './shared/upload.module';
 
 @Module({
@@ -120,6 +121,8 @@ import { UploadModule } from './shared/upload.module';
     AuditLogModule,
     // 资金链路告警（@Global）：支付回调重试耗尽、落账失败等事故的人工触达通道
     AlertModule,
+    // 退款结果回调路由器（@Global）：各业务按退款单号前缀登记自己的落库逻辑
+    RefundNotifyModule,
     UploadModule,
     RedisModule,
     QueueModule,

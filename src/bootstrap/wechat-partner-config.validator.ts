@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import type { ConfigService } from '@nestjs/config';
+import { findNotifyUrlProblem } from './pay-notify-url.utils';
 
 /** C 端门店收款（链路 a）在服务商模式下的回调路由后缀，其它链路的回调地址不可复用 */
 const CLUB_CALLBACK_PATH = '/api/club/payments/wechat/callback';
@@ -82,7 +83,7 @@ export function appendWechatPartnerErrors(
 }
 
 /**
- * 服务商模式回调地址必须指向 C 端订单回调路由且为正式 HTTPS 地址。
+ * 服务商模式回调地址必须指向 C 端订单回调路由且为正式 HTTPS 公网地址。
  * 与 sms / profit 两条链路的回调地址各司其职，混用会把别链路订单当成 C 端订单入账。
  */
 function appendPartnerNotifyUrlError(
@@ -95,15 +96,15 @@ function appendPartnerNotifyUrlError(
     );
     return;
   }
-  if (
-    !notifyUrl.startsWith('https://') ||
-    notifyUrl.includes('yourdomain.com')
-  ) {
-    errors.push(
-      'wechat.partner.notifyUrl 必须是可访问的 HTTPS 正式地址（非示例域名）',
-    );
+
+  // 地址形态（HTTPS / 非示例域名 / 非本机与临时隧道）统一由共享判定给出，
+  // 避免四条支付链路各写一套、上线时漏改其中一条
+  const problem = findNotifyUrlProblem(notifyUrl);
+  if (problem) {
+    errors.push(`wechat.partner.notifyUrl ${problem}`);
     return;
   }
+
   if (!notifyUrl.endsWith(CLUB_CALLBACK_PATH)) {
     errors.push(
       `wechat.partner.notifyUrl 必须以 ${CLUB_CALLBACK_PATH} 结尾，与其它两条支付链路的回调地址不可混用`,

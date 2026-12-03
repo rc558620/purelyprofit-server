@@ -167,6 +167,21 @@ export class ScanOrderingOrderRefundHandlingService {
     await this.wechatRefundService.retryAutoWechatRefund(input);
   }
 
+  /**
+   * 退款结果查单收敛：微信已受理（PROCESSING）的退款由这里推进到终态。
+   *
+   * 扫码点餐没有退款结果回调入口，只能靠轮询；SUCCESS 才落「已退款」，
+   * ABNORMAL/CLOSED 落 failed 并告警。
+   */
+  reconcileProcessingRefunds(): Promise<{
+    scanned: number;
+    settled: number;
+    pending: number;
+    failed: number;
+  }> {
+    return this.wechatRefundService.reconcileProcessingRefunds();
+  }
+
   /** 查询待系统超时退款的订单（含最近一次成功支付尝试）。 */
   private findTimeoutRefundableOrder(input: SystemTimeoutRefundInput) {
     return this.prisma.scanOrders.findFirst({

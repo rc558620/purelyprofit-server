@@ -128,8 +128,13 @@ export interface VoucherOrderStatusChangedPayload {
   orderNo: string;
   /** 团购券码 */
   voucherCode: string;
-  /** 新状态（used=开台核销 refunded=商家拒绝退款） */
-  status: 'used' | 'refunded';
+  /**
+   * 新状态：
+   * - refunding：退款已受理、渠道未回终态（券已锁定，但仍可回源刷新）
+   * - pending：退款占位被释放，订单回到可操作
+   * - used / refunded：终态
+   */
+  status: 'pending' | 'used' | 'refunded' | 'refunding';
   /** 使用时间 ISO */
   usedAt?: string;
   /** 使用门店名称 */
@@ -140,6 +145,13 @@ export interface VoucherOrderStatusChangedPayload {
   rejectedAt?: string;
   /** 拒绝操作员姓名（商家拒绝退款时携带） */
   rejectedByStaffName?: string | null;
+  /**
+   * 是否只发给 C 端订单房间。
+   *
+   * 团购券落账时商家端已经收到 `voucher_order.created`（新单通知 + 列表刷新），
+   * 再往门店房间发一次状态变更只会让商家端多打一次列表接口。
+   */
+  customerOnly?: boolean;
 }
 
 /** 服务呼叫创建事件。 */

@@ -116,19 +116,59 @@ describe('ScanOrderingRealtimeService', () => {
     );
   });
 
-  it('发布失败不抛错（仅记录错误日志，不影响主流程）', async () => {
-    redisService.publish.mockRejectedValue(new Error('redis down'));
-    const errorSpy = jest
-      .spyOn(service['logger'], 'error')
-      .mockImplementation(() => undefined);
+  it('发布失败会重试，重试用尽后不抛错（仅记错误日志，不影响主流程）', async () => {
+    jest.useFakeTimers();
+    try {
+      redisService.publish.mockRejectedValue(new Error('redis down'));
+      const errorSpy = jest
+        .spyOn(service['logger'], 'error')
+        .mockImplementation(() => undefined);
 
-    expect(() =>
-      service.publishOrderCreated(orderCreatedPayload),
-    ).not.toThrow();
-    await flush();
+      expect(() =>
+        service.publishOrderCreated(orderCreatedPayload),
+      ).not.toThrow();
 
-    expect(errorSpy).toHaveBeenCalled();
-    errorSpy.mockRestore();
+      // 退避总时长约 1.4s，推进定时器让重试全部走完
+      await jest.advanceTimersByTimeAsync(2_000);
+
+      // 首次 + 3 次重试
+      expect(redisService.publish).toHaveBeenCalledTimes(4);
+      expect(errorSpy).toHaveBeenCalled();
+      errorSpy.mockRestore();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('Redis 短暂抖动：第二次发布成功后事件不丢失，并留下重试成功日志', async () => {
+    jest.useFakeTimers();
+    try {
+      redisService.publish
+        .mockRejectedValueOnce(new Error('Connection is closed.'))
+        .mockResolvedValueOnce(1);
+      const warnSpy = jest
+        .spyOn(service['logger'], 'warn')
+        .mockImplementation(() => undefined);
+
+      service.publishOrderStatusChanged({
+        storeId: 1,
+        orderId: 100,
+        sessionId: null,
+        status: 'rejected',
+        paymentStatus: 'refunded',
+        fulfillmentStatus: 'closed',
+      } as never);
+
+      await jest.advanceTimersByTimeAsync(2_000);
+
+      expect(redisService.publish).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('重试后成功'),
+      );
+      warnSpy.mockRestore();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   // ──────────────────────────────────────────────────────────────

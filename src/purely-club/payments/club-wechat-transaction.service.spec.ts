@@ -64,6 +64,55 @@ describe('ClubWechatTransactionService 服务商模式口径', () => {
     expect(call.query).toBe('sp_mchid=SP0001&sub_mchid=SUB0001');
   });
 
+  it('查单快照带出 sp_mchid / sub_mchid，供回调丢失时补落账回写', async () => {
+    httpService.request.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: {
+        trade_state: 'SUCCESS',
+        transaction_id: '4200002',
+        amount: { total: 1 },
+        sp_mchid: 'SP0001',
+        sub_mchid: 'SUB0001',
+      },
+    });
+
+    const result = await buildService().queryByOutTradeNo({
+      storeId: 1,
+      orderNo: 'RC002',
+    });
+
+    expect(result.found).toBe(true);
+    if (result.found) {
+      expect(result.snapshot.spMchId).toBe('SP0001');
+      expect(result.snapshot.subMchId).toBe('SUB0001');
+    }
+  });
+
+  it('直连模式查单只有 mchid 时，sp/sub 同时回落到该商户号', async () => {
+    httpService.request.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: {
+        trade_state: 'SUCCESS',
+        transaction_id: '4200003',
+        amount: { total: 1 },
+        mchid: '1900000001',
+      },
+    });
+
+    const result = await buildService().queryByOutTradeNo({
+      storeId: 1,
+      orderNo: 'RC003',
+    });
+
+    expect(result.found).toBe(true);
+    if (result.found) {
+      expect(result.snapshot.spMchId).toBe('1900000001');
+      expect(result.snapshot.subMchId).toBe('1900000001');
+    }
+  });
+
   it('关单 body 带 sp_mchid 与 sub_mchid，用于指定关闭哪笔收款', async () => {
     httpService.request.mockResolvedValue({
       ok: true,

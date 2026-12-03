@@ -20,7 +20,6 @@ import {
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import type { ClubNewCustomerQuotaService } from '../shared/club-new-customer-quota.service';
 import type { ClubCurrentStoreContextService } from '../stores/club-current-store-context.service';
-import type { ScanOrderingRealtimeService } from './scan-ordering-realtime.service';
 import type { ClubScanOrderingCartPricingService } from './club-scan-ordering-cart-pricing.service';
 import type { ClubScanOrderingInventoryReservationService } from './club-scan-ordering-inventory-reservation.service';
 import type { CreateClubScanOrderDto } from './dto/club-scan-ordering.dto';
@@ -40,7 +39,6 @@ import {
 import {
   IDEMPOTENCY_SCOPE,
   PAYMENT_TIMEOUT_MS,
-  buildOrderCreatedPayload,
   consumeCartItems,
   createOrderStatusHistoryRow,
   createScanOrderRow,
@@ -58,7 +56,6 @@ export interface CreateOrderFlowDeps {
   currentStoreContextService: ClubCurrentStoreContextService;
   cartPricingService: ClubScanOrderingCartPricingService;
   inventoryReservationService: ClubScanOrderingInventoryReservationService;
-  realtimeService: ScanOrderingRealtimeService;
   logger: Logger;
 }
 
@@ -161,21 +158,10 @@ export const createClubScanOrder = async (
     result.id,
   );
 
-  deps.logger.log(
-    `订单已落库，准备发布 order.created: orderId=${result.id}, storeId=${session.storeId}, sessionId=${session.id}, pid=${process.pid}`,
-  );
+  // 商家端新订单通知不在建单时发：此时订单是 pending_payment，商家端只展示
+  // 支付成功的订单（见 publishPaidOrderCreated，由支付成功链路触发）。
   // 菜单库存不再由 menuVersion 承载：库存 / 销量由 MenuStockService 的 5s
   // 快照独立刷新，下单路径因此无需失效菜单缓存。
-  deps.realtimeService.publishOrderCreated(
-    buildOrderCreatedPayload({
-      session,
-      order: result,
-      pricedItems: pricing.pricedItems,
-      amountFen: pricing.promotionResult.afterPointsPayableAmount,
-      remark: dto.remark,
-      createdAt: now,
-    }),
-  );
   return result;
 };
 

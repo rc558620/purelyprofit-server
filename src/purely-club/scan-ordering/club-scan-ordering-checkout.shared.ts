@@ -14,6 +14,7 @@ import type { PrismaService } from '../../prisma/prisma.service';
 import type { CacheInvalidatorService } from '../../redis/invalidator';
 import type { ScanOrderingPickupNumberService } from './scan-ordering-pickup-number.service';
 import type { ScanOrderingRealtimeService } from './scan-ordering-realtime.service';
+import { publishPaidOrderCreated } from './club-scan-ordering-paid-notice';
 
 /** 落账后需要回给实时网关的订单行（含取餐号与乐观锁版本） */
 export type PaidScanOrder = Awaited<
@@ -28,6 +29,7 @@ export interface ScanOrderPointsSnapshot {
 
 /** 事务提交后广播所需的协作方 */
 export interface ScanOrderPaidPublishDeps {
+  prisma: PrismaService;
   cacheInvalidatorService: CacheInvalidatorService;
   realtimeService: ScanOrderingRealtimeService;
   pickupNumberService: ScanOrderingPickupNumberService;
@@ -81,6 +83,12 @@ export async function publishScanOrderPaid(
     pickupCalledAt: order.pickupCalledAt?.toISOString() ?? null,
     pickupCompletedAt: order.pickupCompletedAt?.toISOString() ?? null,
   });
+
+  // 商家端「新订单」事件只在支付成功后发：未支付订单不进商家队列、也不弹窗播报
+  await publishPaidOrderCreated(
+    { prisma: deps.prisma, realtimeService: deps.realtimeService },
+    order.id,
+  );
 }
 
 /** 按「本人 + 未删除」读回订单，作为支付接口的响应体 */

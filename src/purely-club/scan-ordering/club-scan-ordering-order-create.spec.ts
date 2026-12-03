@@ -555,30 +555,17 @@ describe('ClubScanOrderingOrderService.create 安全防护', () => {
       }),
     );
     expect(prisma.idempotencyRecord.delete).not.toHaveBeenCalled();
-    expect(realtime.publishOrderCreated).toHaveBeenCalledWith(
-      expect.objectContaining({ orderId: 100 }),
-    );
+    // 商家端新订单事件改到支付成功后发布（见 club-scan-ordering-paid-notice），建单不再推送
+    expect(realtime.publishOrderCreated).not.toHaveBeenCalled();
   });
 
-  it('order.created payload 携带门店/订单/状态与通知展示快照（订单号/桌位/商品摘要/金额）', async () => {
-    await service.create(user, IDEMPOTENCY_KEY, dto);
+  it('建单不发布商家端 order.created：未支付订单不进商家队列、也不弹窗播报', async () => {
+    const result = await service.create(user, IDEMPOTENCY_KEY, dto);
 
-    expect(realtime.publishOrderCreated).toHaveBeenCalledWith(
-      expect.objectContaining({
-        storeId: 1,
-        orderId: 100,
-        sessionId: 10,
-        status: 'pending_payment',
-        paymentStatus: 'unpaid',
-        fulfillmentStatus: 'preparing',
-        orderNo: 'SO100',
-        tableName: 'A01',
-        locationLabel: '1楼 · 大厅 · A01',
-        items: [{ productName: '蒜蓉粉丝蒸虾', quantity: 1 }],
-        amountFen: 4800,
-        remark: null,
-      }),
+    expect(result).toEqual(
+      expect.objectContaining({ id: 100, orderNo: 'SO100' }),
     );
+    expect(realtime.publishOrderCreated).not.toHaveBeenCalled();
   });
 
   // ─── 新客额度闸门 ───────────────────────────────────────────────────
@@ -658,61 +645,13 @@ describe('ClubScanOrderingOrderService.create 安全防护', () => {
     expect(realtime.publishOrderCreated).not.toHaveBeenCalled();
   });
 
-  // ─── 事务提交后才发布 order.created（防 Profit 读到未提交订单）────
+  // ─── 建单不发 order.created（改由支付成功链路发布）─────────────
 
-  describe('事务提交后才发布 order.created', () => {
-    it('数据库事务提交之前不发布 order.created', async () => {
-      let resolveTx!: (value: unknown) => void;
-      prisma.$transaction = jest.fn(
-        () =>
-          new Promise((resolve) => {
-            resolveTx = resolve;
-          }),
-      );
+  describe('建单不发布商家端 order.created', () => {
+    it('事务提交完成后仍不发布 order.created', async () => {
+      await service.create(user, IDEMPOTENCY_KEY, dto);
 
-      const createPromise = service.create(user, IDEMPOTENCY_KEY, dto);
-      // 事务仍在等待提交（等待 create 内部多个 await 走到 $transaction）
-      await new Promise((resolve) => setImmediate(resolve));
       expect(realtime.publishOrderCreated).not.toHaveBeenCalled();
-
-      // 事务提交完成
-      resolveTx({
-        id: 100,
-        orderNo: 'SO100',
-        payableAmount: 4800,
-        paymentExpiresAt: new Date(),
-        version: 1,
-      });
-      await createPromise;
-
-      expect(realtime.publishOrderCreated).toHaveBeenCalledTimes(1);
-    });
-
-    it('publishOrderCreated 的调用顺序在事务提交之后', async () => {
-      const callOrder: string[] = [];
-      prisma.$transaction = jest.fn(
-        async (callback: (client: unknown) => unknown) => {
-          callOrder.push('transaction:start');
-          const result = await callback(tx);
-          callOrder.push('transaction:committed');
-          return result;
-        },
-      );
-      const originalImpl = realtime.publishOrderCreated.getMockImplementation();
-      realtime.publishOrderCreated.mockImplementation(() => {
-        callOrder.push('publishOrderCreated');
-      });
-      try {
-        await service.create(user, IDEMPOTENCY_KEY, dto);
-      } finally {
-        realtime.publishOrderCreated.mockImplementation(originalImpl);
-      }
-
-      expect(callOrder).toContain('transaction:committed');
-      expect(callOrder).toContain('publishOrderCreated');
-      expect(callOrder.indexOf('transaction:committed')).toBeLessThan(
-        callOrder.indexOf('publishOrderCreated'),
-      );
     });
 
     it('事务失败时不发布 order.created', async () => {

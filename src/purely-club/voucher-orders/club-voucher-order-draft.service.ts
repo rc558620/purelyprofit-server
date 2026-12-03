@@ -28,7 +28,10 @@ import type {
 } from './club-voucher-order-context.service';
 import { buildVoucherOrderNo } from './club-voucher-order-code.utils';
 import { buildVoucherOrderBreakdownItems } from './club-voucher-order-payment.helper';
-import type { ClubVoucherOrderDraftView } from './club-voucher-order-payment.types';
+import type {
+  ClubVoucherOrderDraftView,
+  VoucherOrderCollectionIdentity,
+} from './club-voucher-order-payment.types';
 import { CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE } from './club-voucher-orders.constants';
 import type { CreateClubVoucherOrderDto } from './dto/club-voucher-order.dto';
 
@@ -53,10 +56,20 @@ export interface VoucherOrderDraftPreparation {
 export type VoucherOrderPaymentParams =
   ClubVoucherOrderDraftView['paymentParams'];
 
-/** 下单前置产出：草稿 + 需要回给前端的支付参数 */
-export interface VoucherOrderDraftPlan {
-  draft: VoucherOrderDraftPreparation;
+/**
+ * 支付意图产出：前端支付参数 + 本次收款主体。
+ *
+ * 两者必须同源：收款主体只能来自真正发起预下单的那一次身份解析，
+ * 否则「微信收到的是 A 商户号的单、订单记的是 B」这种对账缺口无法察觉。
+ */
+interface VoucherOrderPaymentIntent {
   paymentParams: VoucherOrderPaymentParams;
+  collectionIdentity: VoucherOrderCollectionIdentity | null;
+}
+
+/** 下单前置产出：草稿 + 需要回给前端的支付参数 + 待落库的收款主体 */
+export interface VoucherOrderDraftPlan extends VoucherOrderPaymentIntent {
+  draft: VoucherOrderDraftPreparation;
 }
 
 @Injectable()
@@ -76,12 +89,9 @@ export class ClubVoucherOrderDraftService {
     dto: CreateClubVoucherOrderDto,
   ): Promise<VoucherOrderDraftPlan> {
     const draft = await this.buildDraft(currentContext, dto);
-    const paymentParams = await this.resolvePaymentIntent(
-      currentContext,
-      dto,
-      draft,
-    );
-    return { draft, paymentParams };
+    const { paymentParams, collectionIdentity } =
+      await this.resolvePaymentIntent(currentContext, dto, draft);
+    return { draft, paymentParams, collectionIdentity };
   }
 
   /**
@@ -175,7 +185,7 @@ export class ClubVoucherOrderDraftService {
     currentContext: ClubCurrentContext,
     dto: CreateClubVoucherOrderDto,
     draft: VoucherOrderDraftPreparation,
-  ): Promise<VoucherOrderPaymentParams> {
+  ): Promise<VoucherOrderPaymentIntent> {
     // 余额支付：下单即扣款，余额不足直接拒绝（避免落库 unpaid 脏单）
     if (
       draft.paymentMethod === 'balance' &&
@@ -193,7 +203,7 @@ export class ClubVoucherOrderDraftService {
       draft.paymentMethod === 'wechat' &&
       (await this.clubPaymentModeService.isManualConfirmPaidAllowed());
     if (draft.paymentMethod !== 'wechat' || skipWechatPrepay) {
-      return undefined;
+      return { paymentParams: undefined, collectionIdentity: null };
     }
 
     // 微信 JSAPI 真实下单：openid 显式传入优先，未传则按 userId 回查。
@@ -203,16 +213,33 @@ export class ClubVoucherOrderDraftService {
       dto.openid,
     );
     if (!wechatOpenid) {
-      return undefined;
+      return { paymentParams: undefined, collectionIdentity: null };
     }
 
-    return this.clubWechatJsapiService.createJsapiPaymentParams({
-      storeId: draft.context.store.id,
-      orderNo: draft.orderNo,
-      description: `购买${draft.context.product.name}`,
-      amountFen: draft.pricing.paidAmountFen,
-      openid: wechatOpenid,
-    });
+    // 收款身份只解析一次：预下单与落库快照必须同源，避免落库时再解析
+    // 一次拿到「刚被改过」的配置，写出与微信实际受理主体不一致的记录。
+    const target =
+      await this.clubWechatJsapiService.resolvePayableTargetOrThrow(
+        draft.context.store.id,
+      );
+
+    const paymentParams =
+      await this.clubWechatJsapiService.createJsapiPaymentParams({
+        storeId: draft.context.store.id,
+        orderNo: draft.orderNo,
+        description: `购买${draft.context.product.name}`,
+        amountFen: draft.pricing.paidAmountFen,
+        openid: wechatOpenid,
+        target,
+      });
+
+    return {
+      paymentParams,
+      collectionIdentity: {
+        spMchId: target.signMchId,
+        subMchId: target.settleMchId,
+      },
+    };
   }
 
   /**

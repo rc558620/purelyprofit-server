@@ -10,6 +10,7 @@ import { ScanOrderingRealtimeService } from '../scan-ordering/scan-ordering-real
 import type { ClubCurrentContext } from '../stores/club-stores.types';
 import {
   CLUB_VOUCHER_ORDER_NOT_FOUND_MESSAGE,
+  CLUB_VOUCHER_REFUND_PROCESSING_MESSAGE,
   CLUB_VOUCHER_VERIFY_EXPIRED_MESSAGE,
   CLUB_VOUCHER_VERIFY_NOT_ALLOWED_MESSAGE,
 } from './club-voucher-orders.constants';
@@ -45,6 +46,8 @@ export class ClubVoucherOrderVerifyService {
         status: true,
         verifyAt: true,
         expiresAt: true,
+        // 退款占位：退款已发起但尚未落终态时，券绝不能被核销
+        refundNo: true,
       },
     });
     if (!order) {
@@ -72,6 +75,17 @@ export class ClubVoucherOrderVerifyService {
         ),
       );
     }
+    // 退款占位守卫：状态可能还是 pending，但钱已经在退回途中。
+    // 只看 status 会让「退款处理中」的券被核销，退款落终态时又回补库存/积分，
+    // 造成账实两套事实（历史事故：verify → 2 分钟后 refunded）。
+    if (order.refundNo !== null) {
+      throw new BadRequestException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.STATUS_VERIFY_NOT_ALLOWED,
+          CLUB_VOUCHER_REFUND_PROCESSING_MESSAGE,
+        ),
+      );
+    }
     // 过期校验：惰性过期只在列表/详情被读到时才翻转，未翻转的过期券状态仍是 pending，
     // 此处必须按 expiresAt 判定，否则一张过期券可以被成功核销。
     if (order.expiresAt && order.expiresAt < new Date()) {
@@ -85,7 +99,9 @@ export class ClubVoucherOrderVerifyService {
 
     const now = new Date();
     const updated = await this.prisma.clubVoucherOrder.updateMany({
-      where: { id: order.id, status: 'pending' },
+      // 条件更新同时带 refundNo=null：与退款占位在数据库层互斥，
+      // 即使与退款并发也不会出现「已核销又退款」
+      where: { id: order.id, status: 'pending', refundNo: null },
       data: { status: 'used', verifyAt: now },
     });
     if (updated.count !== 1) {

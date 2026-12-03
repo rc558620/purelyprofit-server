@@ -59,6 +59,7 @@ export class ScanOrderingRefundRealtimeService {
       orderId: updated.id,
       storeId: updated.storeId,
       sessionId: updated.sessionId,
+      version: updated.version,
       status: updated.status,
       paymentStatus: updated.paymentStatus,
       fulfillmentStatus: updated.fulfillmentStatus,
@@ -81,6 +82,9 @@ export class ScanOrderingRefundRealtimeService {
       orderId: order.id,
       storeId: order.storeId,
       sessionId: order.sessionId,
+      // 拒单/退款都会推进乐观锁版本：不带 version 时商家端卡片仍是旧版本，
+      // 紧接着的「确认退款完成」必然 409「订单状态已变化」
+      version: order.version,
       status: order.status,
       paymentStatus: order.paymentStatus,
       fulfillmentStatus: order.fulfillmentStatus,

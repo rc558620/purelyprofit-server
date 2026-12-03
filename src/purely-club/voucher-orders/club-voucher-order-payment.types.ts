@@ -7,6 +7,21 @@ export const VOUCHER_CODE_RETRY_TIMES = 3;
 /** 团购券订单状态字面量：复用领域状态值联合 */
 export type VoucherOrderStatus = ClubVoucherOrderStatusValue;
 
+/**
+ * 本次微信预下单实际使用的收款主体快照。
+ *
+ * 落库时点：建单事务内（此时微信已受理这笔 out_trade_no）。
+ * 用途：支付回调若未携带权威商户号，订单仍能回答「这笔钱收在哪个商户号上」，
+ * 退款与对账不必回落到门店**当前**配置（商家换绑后会指向错误主体）。
+ * 回调携带 sp_mchid / sub_mchid 时以回调为准覆盖。
+ */
+export interface VoucherOrderCollectionIdentity {
+  /** 服务商商户号（直连模式为门店商户号） */
+  spMchId: string;
+  /** 资金结算去向商户号（直连模式与 spMchId 同值） */
+  subMchId: string;
+}
+
 /** 团购券订单草稿（unpaid）→ 响应结构 */
 export interface ClubVoucherOrderDraftView {
   id: string;

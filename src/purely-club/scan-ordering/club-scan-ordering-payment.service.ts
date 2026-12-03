@@ -32,6 +32,7 @@ import { ScanOrderingSaleOrderBridgeService } from './scan-ordering-sale-order-b
 import { ScanOrderingPickupNumberService } from './scan-ordering-pickup-number.service';
 import { ClubScanOrderingMarketingCustomerService } from './club-scan-ordering-marketing-customer.service';
 import { CacheInvalidatorService } from '../../redis/invalidator';
+import { publishPaidOrderCreated } from './club-scan-ordering-paid-notice';
 
 /** 支付成功后的订单快照（事务内读取，供事务外发布实时事件使用）。 */
 interface PaidOrderSnapshot {
@@ -302,6 +303,11 @@ export class ClubScanOrderingPaymentService {
       pickupCalledAt: order.pickupCalledAt?.toISOString() ?? null,
       pickupCompletedAt: order.pickupCompletedAt?.toISOString() ?? null,
     });
+    // 商家端「新订单」事件只在支付成功后发：未支付订单不进商家队列、也不弹窗播报
+    await publishPaidOrderCreated(
+      { prisma: this.prisma, realtimeService: this.realtimeService },
+      order.id,
+    );
     return result.result;
   }
 

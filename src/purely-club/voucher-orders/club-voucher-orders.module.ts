@@ -21,6 +21,7 @@ import { ClubVoucherOrderPaymentService } from './club-voucher-order-payment.ser
 import { ClubVoucherOrderSettlementService } from './club-voucher-order-settlement.service';
 import { ClubVoucherOrderQueryService } from './club-voucher-order-query.service';
 import { ClubVoucherOrderRefundService } from './club-voucher-order-refund.service';
+import { ClubVoucherRefundConvergenceService } from './club-voucher-refund-convergence.service';
 import { ClubVoucherOrderVerifyService } from './club-voucher-order-verify.service';
 import { ClubVoucherOrderWechatVerifyService } from './club-voucher-order-wechat-verify.service';
 import { ClubVoucherOrdersController } from './club-voucher-orders.controller';
@@ -50,6 +51,8 @@ import { ClubVoucherOrdersService } from './club-voucher-orders.service';
     ClubVoucherOrderSettlementService,
     ClubVoucherOrderQueryService,
     ClubVoucherOrderRefundService,
+    // 中断退款收敛（补偿任务 / 微信退款通知共用同一实例）
+    ClubVoucherRefundConvergenceService,
     ClubVoucherOrderVerifyService,
     ClubVoucherOrderWechatVerifyService,
     ClubVoucherOrdersService,
@@ -66,6 +69,10 @@ import { ClubVoucherOrdersService } from './club-voucher-orders.service';
     ClubVoucherOrderQueryService,
     // 商家端拒绝接单复用退款链路（含微信原路退回 + 积分返还 + 库存回补）
     ClubVoucherOrderRefundService,
+    // 退款回调与定时补偿收敛中断退款（落终态 / 释放占位）
+    ClubVoucherRefundConvergenceService,
+    // 未支付订单补偿需要回微信查单并补落账（与 C 端「返回商家」查单同一实例）
+    ClubVoucherOrderWechatVerifyService,
     // 微信原路退款由 ClubWechatPayModule 提供（团购券 / 扫码点餐共用同一实例）：
     // 这里整体再导出该模块，避免本模块重复声明 provider 造成双实例
     ClubWechatPayModule,

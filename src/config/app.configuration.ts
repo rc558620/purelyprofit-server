@@ -58,6 +58,25 @@ export interface AppConfig {
   platformPaymentReconcileMinPendingMinutes: number;
   clubVoucherOrderExpiryEnabled: boolean;
   clubVoucherOrderExpiryIntervalMs: number;
+  clubVoucherRefundReconcileEnabled: boolean;
+  clubVoucherRefundReconcileIntervalMs: number;
+  clubVoucherRefundReconcileBatchSize: number;
+  clubVoucherRefundReconcileMinAgeSeconds: number;
+  clubVoucherPaymentReconcileEnabled: boolean;
+  clubVoucherPaymentReconcileIntervalMs: number;
+  clubVoucherPaymentReconcileBatchSize: number;
+  clubVoucherPaymentReconcileWindowMinutes: number;
+  clubVoucherPaymentReconcileMinAgeSeconds: number;
+  scanOrderingPaymentReconcileEnabled: boolean;
+  scanOrderingPaymentReconcileIntervalMs: number;
+  scanOrderingPaymentReconcileBatchSize: number;
+  scanOrderingPaymentReconcileWindowMinutes: number;
+  scanOrderingPaymentReconcileMinAgeSeconds: number;
+  selfOrderingPaymentReconcileEnabled: boolean;
+  selfOrderingPaymentReconcileIntervalMs: number;
+  selfOrderingPaymentReconcileBatchSize: number;
+  selfOrderingPaymentReconcileWindowMinutes: number;
+  selfOrderingPaymentReconcileMinAgeSeconds: number;
 }
 
 /**
@@ -305,6 +324,166 @@ export function resolveAppConfig(): AppConfig {
     clubVoucherOrderExpiryIntervalMs: parsePositiveInt(
       process.env.CLUB_VOUCHER_ORDER_EXPIRY_INTERVAL_MS,
       300_000,
+    ),
+    /**
+     * 团购券中断退款补偿开关。
+     *
+     * 退款断在「占位已写、终态未落」时订单会永久停在 pending，
+     * 该任务主动查单收敛（SUCCESS 落终态 / CLOSED 释放占位 / ABNORMAL 告警）。
+     * 对应环境变量：CLUB_VOUCHER_REFUND_RECONCILE_ENABLED
+     */
+    clubVoucherRefundReconcileEnabled:
+      (process.env.CLUB_VOUCHER_REFUND_RECONCILE_ENABLED ?? 'true') === 'true',
+    /**
+     * 中断退款补偿执行间隔（毫秒），默认 30 秒。
+     *
+     * 不能太低：每轮都会对残留订单调一次微信查单接口，属于商户侧配额消耗；
+     * 也不能太高：商家端在此期间一直显示待接单。
+     * 对应环境变量：CLUB_VOUCHER_REFUND_RECONCILE_INTERVAL_MS
+     */
+    clubVoucherRefundReconcileIntervalMs: parsePositiveInt(
+      process.env.CLUB_VOUCHER_REFUND_RECONCILE_INTERVAL_MS,
+      30_000,
+    ),
+    /**
+     * 单轮最多收敛的订单数，默认 50（防止一次异常数据把单轮拖成长任务）。
+     * 对应环境变量：CLUB_VOUCHER_REFUND_RECONCILE_BATCH_SIZE
+     */
+    clubVoucherRefundReconcileBatchSize: parsePositiveInt(
+      process.env.CLUB_VOUCHER_REFUND_RECONCILE_BATCH_SIZE,
+      50,
+    ),
+    /**
+     * 占位写入后的冷却秒数，默认 20。
+     *
+     * 必须是正数：用户刚点退款时 requestRefund 可能还在途，
+     * 补偿任务此时插手会与正常链路抢同一笔。
+     * 对应环境变量：CLUB_VOUCHER_REFUND_RECONCILE_MIN_AGE_SECONDS
+     */
+    clubVoucherRefundReconcileMinAgeSeconds: parsePositiveInt(
+      process.env.CLUB_VOUCHER_REFUND_RECONCILE_MIN_AGE_SECONDS,
+      20,
+    ),
+    /**
+     * 团购券未支付订单补偿开关（服务端主动查单补落账）。
+     *
+     * 支付回调不可达时，订单此前只能等用户「返回商家」触发 C 端查单才落账，
+     * 表现为「支付成功但商家端订单不出现」。开启后由服务端主动查单。
+     * 对应环境变量：CLUB_VOUCHER_PAYMENT_RECONCILE_ENABLED
+     */
+    clubVoucherPaymentReconcileEnabled:
+      (process.env.CLUB_VOUCHER_PAYMENT_RECONCILE_ENABLED ?? 'true') === 'true',
+    /**
+     * 未支付订单补偿执行间隔（毫秒），默认 15 秒。
+     * 对应环境变量：CLUB_VOUCHER_PAYMENT_RECONCILE_INTERVAL_MS
+     */
+    clubVoucherPaymentReconcileIntervalMs: parsePositiveInt(
+      process.env.CLUB_VOUCHER_PAYMENT_RECONCILE_INTERVAL_MS,
+      15_000,
+    ),
+    /**
+     * 单轮最多核对的未支付订单数，默认 20。
+     * 对应环境变量：CLUB_VOUCHER_PAYMENT_RECONCILE_BATCH_SIZE
+     */
+    clubVoucherPaymentReconcileBatchSize: parsePositiveInt(
+      process.env.CLUB_VOUCHER_PAYMENT_RECONCILE_BATCH_SIZE,
+      20,
+    ),
+    /**
+     * 只核对最近 N 分钟内创建的未支付草稿，默认 30 分钟。
+     * 对应环境变量：CLUB_VOUCHER_PAYMENT_RECONCILE_WINDOW_MINUTES
+     */
+    clubVoucherPaymentReconcileWindowMinutes: parsePositiveInt(
+      process.env.CLUB_VOUCHER_PAYMENT_RECONCILE_WINDOW_MINUTES,
+      30,
+    ),
+    /**
+     * 创建后至少等待多少秒才核对，默认 10 秒（避免与在途支付抢同一笔）。
+     * 对应环境变量：CLUB_VOUCHER_PAYMENT_RECONCILE_MIN_AGE_SECONDS
+     */
+    clubVoucherPaymentReconcileMinAgeSeconds: parsePositiveInt(
+      process.env.CLUB_VOUCHER_PAYMENT_RECONCILE_MIN_AGE_SECONDS,
+      10,
+    ),
+    /**
+     * 扫码点餐未支付订单补偿：支付回调不可达时由服务端主动查单补落账。
+     * 未开启时商家端要等顾客点「返回商家」才收到新订单通知。
+     * 对应环境变量：SCAN_ORDERING_PAYMENT_RECONCILE_ENABLED
+     */
+    scanOrderingPaymentReconcileEnabled:
+      (process.env.SCAN_ORDERING_PAYMENT_RECONCILE_ENABLED ?? 'true') ===
+      'true',
+    /**
+     * 补偿执行间隔（毫秒），默认 10 秒。
+     * 对应环境变量：SCAN_ORDERING_PAYMENT_RECONCILE_INTERVAL_MS
+     */
+    scanOrderingPaymentReconcileIntervalMs: parsePositiveInt(
+      process.env.SCAN_ORDERING_PAYMENT_RECONCILE_INTERVAL_MS,
+      10_000,
+    ),
+    /**
+     * 单轮最多核对的未支付订单数，默认 20。
+     * 对应环境变量：SCAN_ORDERING_PAYMENT_RECONCILE_BATCH_SIZE
+     */
+    scanOrderingPaymentReconcileBatchSize: parsePositiveInt(
+      process.env.SCAN_ORDERING_PAYMENT_RECONCILE_BATCH_SIZE,
+      20,
+    ),
+    /**
+     * 只核对最近 N 分钟内创建的未支付订单，默认 30 分钟。
+     * 对应环境变量：SCAN_ORDERING_PAYMENT_RECONCILE_WINDOW_MINUTES
+     */
+    scanOrderingPaymentReconcileWindowMinutes: parsePositiveInt(
+      process.env.SCAN_ORDERING_PAYMENT_RECONCILE_WINDOW_MINUTES,
+      30,
+    ),
+    /**
+     * 创建后至少等待多少秒才核对，默认 10 秒（避免与在途支付抢同一笔）。
+     * 对应环境变量：SCAN_ORDERING_PAYMENT_RECONCILE_MIN_AGE_SECONDS
+     */
+    scanOrderingPaymentReconcileMinAgeSeconds: parsePositiveInt(
+      process.env.SCAN_ORDERING_PAYMENT_RECONCILE_MIN_AGE_SECONDS,
+      10,
+    ),
+    /**
+     * 自助下单未支付订单补偿：支付回调不可达时由服务端主动查单补落账。
+     * 未开启时商家端要等顾客点「返回商家」才收到加单通知。
+     * 对应环境变量：SELF_ORDERING_PAYMENT_RECONCILE_ENABLED
+     */
+    selfOrderingPaymentReconcileEnabled:
+      (process.env.SELF_ORDERING_PAYMENT_RECONCILE_ENABLED ?? 'true') ===
+      'true',
+    /**
+     * 补偿执行间隔（毫秒），默认 10 秒。
+     * 对应环境变量：SELF_ORDERING_PAYMENT_RECONCILE_INTERVAL_MS
+     */
+    selfOrderingPaymentReconcileIntervalMs: parsePositiveInt(
+      process.env.SELF_ORDERING_PAYMENT_RECONCILE_INTERVAL_MS,
+      10_000,
+    ),
+    /**
+     * 单轮最多核对的未支付订单数，默认 20。
+     * 对应环境变量：SELF_ORDERING_PAYMENT_RECONCILE_BATCH_SIZE
+     */
+    selfOrderingPaymentReconcileBatchSize: parsePositiveInt(
+      process.env.SELF_ORDERING_PAYMENT_RECONCILE_BATCH_SIZE,
+      20,
+    ),
+    /**
+     * 只核对最近 N 分钟内创建的未支付订单，默认 30 分钟。
+     * 对应环境变量：SELF_ORDERING_PAYMENT_RECONCILE_WINDOW_MINUTES
+     */
+    selfOrderingPaymentReconcileWindowMinutes: parsePositiveInt(
+      process.env.SELF_ORDERING_PAYMENT_RECONCILE_WINDOW_MINUTES,
+      30,
+    ),
+    /**
+     * 创建后至少等待多少秒才核对，默认 10 秒（避免与在途支付抢同一笔）。
+     * 对应环境变量：SELF_ORDERING_PAYMENT_RECONCILE_MIN_AGE_SECONDS
+     */
+    selfOrderingPaymentReconcileMinAgeSeconds: parsePositiveInt(
+      process.env.SELF_ORDERING_PAYMENT_RECONCILE_MIN_AGE_SECONDS,
+      10,
     ),
   };
 }

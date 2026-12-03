@@ -13,6 +13,7 @@ import { ClubPaymentCallbackSignatureService } from './club-payment-callback-sig
 import { ClubPaymentLockService } from './club-payment-lock.service';
 import { ClubPaymentsController } from './club-payments.controller';
 import { ClubPaymentsService } from './club-payments.service';
+import { ClubVoucherRefundNotifyService } from './club-voucher-refund-notify.service';
 import { ClubWechatCallbackDecryptorService } from './club-wechat-callback-decryptor.service';
 import { ClubWechatPayModule } from './club-wechat-pay.module';
 import { ClubPaymentCallbackQueueModule } from './club-payment-callback-queue.module';
@@ -49,6 +50,8 @@ import { ClubPaymentCallbackQueueModule } from './club-payment-callback-queue.mo
     ClubWechatCallbackDecryptorService,
     // 扫码点餐落账服务由 ClubScanOrderingModule 提供并导出，此处不重复注册，避免双实例
     ClubPaymentsService,
+    // 团购券退款结果回调：复用 ClubVoucherOrdersModule 导出的退款服务（同一实例）
+    ClubVoucherRefundNotifyService,
   ],
   exports: [ClubPaymentLockService, ClubPaymentCallbackDispatchService],
 })

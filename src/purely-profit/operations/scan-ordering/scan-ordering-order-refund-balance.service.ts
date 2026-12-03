@@ -218,6 +218,8 @@ export class ScanOrderingOrderRefundBalanceService {
           id: true,
           storeId: true,
           sessionId: true,
+          // 退款会推进乐观锁版本，实时事件必须带上，否则商家端卡片版本滞后
+          version: true,
           status: true,
           paymentStatus: true,
           fulfillmentStatus: true,

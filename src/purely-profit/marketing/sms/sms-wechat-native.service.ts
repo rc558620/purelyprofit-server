@@ -9,6 +9,7 @@ import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   PlatformWechatNativeService,
+  type PlatformWechatOrderSnapshot,
   type WechatCloseOrderResult,
 } from '../../payments/platform-wechat-native.service';
 
@@ -48,6 +49,18 @@ export class SmsWechatNativeService {
    */
   async closeNativeOrder(orderNo: string): Promise<WechatCloseOrderResult> {
     return this.platformNativeService.closeNativeOrder(orderNo, BIZ_TYPE);
+  }
+
+  /**
+   * 主动查单（对账补入账用）。
+   *
+   * 与扫码点餐/自助下单的补偿同口径：以微信侧结果为唯一事实来源。
+   * 此前短信链路完全没有查单能力，回调一丢就只能人工补单。
+   */
+  async queryNativeOrder(
+    orderNo: string,
+  ): Promise<PlatformWechatOrderSnapshot | null> {
+    return this.platformNativeService.queryNativeOrder(orderNo, BIZ_TYPE);
   }
 
   /**

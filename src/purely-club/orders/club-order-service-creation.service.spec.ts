@@ -199,17 +199,19 @@ describe('ClubOrderServiceCreationService（并行化后契约不变）', () => 
         paymentParams: { paySign: 'sign' },
       }),
     );
-    expect(contextService.buildDraftMetadata).toHaveBeenCalledWith(
-      ORDER_CONTEXT.product,
-      expect.objectContaining({
+    expect(contextService.buildDraftMetadata).toHaveBeenCalledWith({
+      product: ORDER_CONTEXT.product,
+      pricing: expect.objectContaining({
         totalReduceFen: 500,
         // 单件活动优惠 × 数量 + 整单满减 = 1000 × 1 + 500
         discountAmountFen: 1500,
       }),
-      0,
-      0,
-      1,
-    );
+      pointsDeductFen: 0,
+      pointsUsed: 0,
+      quantity: 1,
+      // 未传 paymentMethod 时按 wechat 固化，兼容旧版本小程序
+      paymentMethod: 'wechat',
+    });
     expect(quotaService.consumeForOrder).toHaveBeenCalledWith(
       11,
       201,

@@ -133,4 +133,19 @@ export class ClubOrdersController {
   ): Promise<ClubServiceOrderResponseDto> {
     return this.clubOrdersService.confirmOrderPaid(currentContext, orderId);
   }
+
+  @Post(':id/pay-by-balance')
+  @ApiOperation({
+    summary: '使用储值余额支付服务订单',
+    description:
+      '仅对下单时显式选择 balance 的订单放行：校验并在同一事务内扣减储值余额、扣库存、发积分。' +
+      '微信支付订单必须通过微信回调落账，不能走本接口。',
+  })
+  @ApiOkResponse({ type: ClubServiceOrderResponseDto })
+  payOrderByBalance(
+    @CurrentClubContext() currentContext: ClubCurrentContext,
+    @Param('id') orderId: string,
+  ): Promise<ClubServiceOrderResponseDto> {
+    return this.clubOrdersService.payOrderByBalance(currentContext, orderId);
+  }
 }

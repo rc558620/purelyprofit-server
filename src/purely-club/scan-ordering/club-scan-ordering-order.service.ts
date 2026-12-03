@@ -13,7 +13,6 @@ import { ClubNewCustomerQuotaService } from '../shared/club-new-customer-quota.s
 import { ClubCurrentStoreContextService } from '../stores/club-current-store-context.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ScanOrderingUnpaidOrderClosureService } from './scan-ordering-unpaid-order-closure.service';
-import { ScanOrderingRealtimeService } from './scan-ordering-realtime.service';
 import { ClubScanOrderingCartPricingService } from './club-scan-ordering-cart-pricing.service';
 import { ClubScanOrderingCheckoutService } from './club-scan-ordering-checkout.service';
 import { ClubScanOrderingOrderHistoryService } from './club-scan-ordering-order-history.service';
@@ -46,7 +45,6 @@ export class ClubScanOrderingOrderService {
     private readonly prisma: PrismaService,
     private readonly quotaService: ClubNewCustomerQuotaService,
     private readonly unpaidOrderClosureService: ScanOrderingUnpaidOrderClosureService,
-    private readonly realtimeService: ScanOrderingRealtimeService,
     private readonly cartPricingService: ClubScanOrderingCartPricingService,
     private readonly checkoutService: ClubScanOrderingCheckoutService,
     private readonly inventoryReservationService: ClubScanOrderingInventoryReservationService,
@@ -65,7 +63,6 @@ export class ClubScanOrderingOrderService {
       currentStoreContextService: this.currentStoreContextService,
       cartPricingService: this.cartPricingService,
       inventoryReservationService: this.inventoryReservationService,
-      realtimeService: this.realtimeService,
       logger: this.logger,
     };
   }

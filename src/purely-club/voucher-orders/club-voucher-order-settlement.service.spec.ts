@@ -96,18 +96,30 @@ describe('ClubVoucherOrderSettlementService 落账券码', () => {
     $queryRaw: jest.fn(),
   });
 
+  const realtimeService = {
+    publishVoucherOrderCreated: jest.fn(),
+    // 落账后补发的 C 端状态事件（晚到支付时详情页据此回源）
+    publishVoucherOrderStatusChanged: jest.fn(),
+  };
+  const cacheInvalidatorService = {
+    invalidateMarketingCustomerDerived: jest.fn(),
+    invalidateMembersDerived: jest.fn(),
+  };
+
   const buildService = (prisma: Record<string, unknown>) =>
     new ClubVoucherOrderSettlementService(
       prisma as unknown as PrismaService,
       {} as ClubPaymentModeService,
-      {
-        invalidateMarketingCustomerDerived: jest.fn(),
-        invalidateMembersDerived: jest.fn(),
-      } as unknown as CacheInvalidatorService,
-      {
-        publishVoucherOrderCreated: jest.fn(),
-      } as unknown as ScanOrderingRealtimeService,
+      cacheInvalidatorService as unknown as CacheInvalidatorService,
+      realtimeService as unknown as ScanOrderingRealtimeService,
     );
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    cacheInvalidatorService.invalidateMarketingCustomerDerived.mockResolvedValue(
+      undefined,
+    );
+  });
 
   it('券码在事务外查重，事务内不再按券码回查', async () => {
     const tx = buildTx();
@@ -127,6 +139,38 @@ describe('ClubVoucherOrderSettlementService 落账券码', () => {
       ).not.toHaveProperty('voucherCode');
     }
     expect(view.voucherCode).toMatch(/^[A-Z0-9]+$/);
+  });
+
+  it('落账成功日志带出收款主体，一行即可验收 sp/sub 是否落库', async () => {
+    const tx = buildTx();
+    tx.clubVoucherOrder.update.mockImplementation(
+      (args: { data: { voucherCode: string } }) => ({
+        ...order,
+        status: 'pending',
+        voucherCode: args.data.voucherCode,
+        spMchId: '1004668090',
+        subMchId: '1004782093',
+      }),
+    );
+    const prisma = {
+      clubVoucherOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+    const service = buildService(prisma);
+    const logSpy = jest.spyOn(
+      (service as unknown as { logger: { log: (message: string) => void } })
+        .logger,
+      'log',
+    );
+
+    await service.completePayment(order.id, 9900);
+
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining('sp_mch_id=1004668090'),
+    );
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining('sub_mch_id=1004782093'),
+    );
   });
 
   it('并发抢码（P2002）时换码重跑落账，行为与改造前一致', async () => {
@@ -157,5 +201,112 @@ describe('ClubVoucherOrderSettlementService 落账券码', () => {
       buildService(prisma).completePayment(order.id, 9900),
     ).rejects.toThrow('db down');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('建单已预留库存时只消费预留，不再二次扣减商品库存', async () => {
+    const reservedOrder = { ...order, quantity: 2, stockReservedQuantity: 2 };
+    const tx = buildTx();
+    tx.clubVoucherOrder.findUnique.mockResolvedValue(reservedOrder);
+    const prisma = {
+      clubVoucherOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+
+    await buildService(prisma).completePayment(order.id, 9900);
+
+    // 建单已扣过一次库存，落账再扣就会双扣；这里必须只清零预留标记
+    expect(tx.marketingProduct.updateMany).not.toHaveBeenCalled();
+    expect(tx.clubVoucherOrder.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: order.id,
+        stockReservedQuantity: { gte: 2 },
+      },
+      data: { stockReservedQuantity: { decrement: 2 } },
+    });
+  });
+
+  it('建单已预占积分时落账不再二次扣减', async () => {
+    // 建单时已扣（pointsReservedAt 非空），落账再扣就是重复扣
+    const reservedOrder = {
+      ...order,
+      pointsUsed: 100,
+      pointsDeductFen: 500,
+      pointsReservedAt: new Date('2026-11-29T00:00:00.000Z'),
+    };
+    const tx = buildTx();
+    tx.clubVoucherOrder.findUnique.mockResolvedValue(reservedOrder);
+    const prisma = {
+      clubVoucherOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+
+    await buildService(prisma).completePayment(order.id, 9900);
+
+    expect(tx.marketingPointsRecord.create).not.toHaveBeenCalled();
+    expect(tx.marketingCustomer.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('历史订单（未预占）仍在落账时扣减积分，避免老单白拿', async () => {
+    const legacyOrder = {
+      ...order,
+      pointsUsed: 100,
+      pointsDeductFen: 500,
+      pointsReservedAt: null,
+    };
+    const tx = buildTx();
+    tx.clubVoucherOrder.findUnique.mockResolvedValue(legacyOrder);
+    const prisma = {
+      clubVoucherOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+
+    await buildService(prisma).completePayment(order.id, 9900);
+
+    expect(tx.marketingCustomer.updateMany).toHaveBeenCalledWith({
+      where: { id: order.customerId, points: { gte: 100 } },
+      data: { points: { decrement: 100 } },
+    });
+    expect(tx.marketingPointsRecord.create).toHaveBeenCalled();
+  });
+
+  it('落账后先广播商家新单与 C 端状态，缓存失效失败也不影响广播', async () => {
+    const tx = buildTx();
+    const prisma = {
+      clubVoucherOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+    cacheInvalidatorService.invalidateMarketingCustomerDerived.mockRejectedValue(
+      new Error('redis down'),
+    );
+
+    await expect(
+      buildService(prisma).completePayment(order.id, 9900),
+    ).resolves.toBeDefined();
+
+    // 新单通知是商家弹窗/语音的唯一来源：失效抛错不能把它挡住，
+    // 否则 job 重试时幂等命中（paidOrder=null）会让这次广播永久丢失
+    expect(realtimeService.publishVoucherOrderCreated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderNo: order.orderNo,
+        storeId: order.storeId,
+      }),
+    );
+    // C 端详情只监听 status_changed：晚到落账必须补发，否则券码要重新进页面才显示
+    expect(
+      realtimeService.publishVoucherOrderStatusChanged,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderNo: order.orderNo,
+        status: 'pending',
+        // 商家端已收到 created，不必为同一笔单再刷一次列表
+        customerOnly: true,
+      }),
+    );
+    const createdAt =
+      realtimeService.publishVoucherOrderCreated.mock.invocationCallOrder[0];
+    const invalidatedAt =
+      cacheInvalidatorService.invalidateMarketingCustomerDerived.mock
+        .invocationCallOrder[0];
+    expect(createdAt).toBeLessThan(invalidatedAt);
   });
 });

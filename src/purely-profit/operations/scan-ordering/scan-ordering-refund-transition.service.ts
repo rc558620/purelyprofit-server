@@ -52,12 +52,17 @@ export class ScanOrderingRefundTransitionService {
     return this.realtimeService.loadRefundedOrder(tx, input.orderId);
   }
 
-  /** 乐观锁置订单为退款中并记录状态历史，冲突时抛异常。
-   * @param fromStatus 订单当前状态（商家拒单为 pending_acceptance，系统超时可传 preparing）。 */
+  /**
+   * 乐观锁置订单为退款中并记录状态历史，冲突时抛异常。
+   *
+   * @returns 流转后的订单版本（原版本 + 1）：自动退款链路紧接着要用它完成闭环，
+   *   继续用旧版本会命中 0 行、把「已调用微信退款」的订单卡在退款中。
+   * @param fromStatus 订单当前状态（商家拒单为 pending_acceptance，系统超时可传 preparing）。
+   */
   async markOrderRefunding(
     input: RefundTransitionTarget,
     fromStatus: ScanOrderStatus = ScanOrderStatus.pending_acceptance,
-  ): Promise<void> {
+  ): Promise<number> {
     const result = await this.prisma.scanOrders.updateMany({
       where: this.pendingAcceptanceWhere(input, fromStatus),
       data: {
@@ -77,6 +82,8 @@ export class ScanOrderingRefundTransitionService {
       toStatus: ScanOrderStatus.refunding,
       reason: input.reason,
     });
+    // 条件更新命中即说明没有并发写入，新版本必然是原版本 + 1
+    return input.version + 1;
   }
 
   /** 事务内写入操作订单状态历史。

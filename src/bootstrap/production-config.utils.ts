@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { ConfigService } from '@nestjs/config';
+import { findNotifyUrlProblem } from './pay-notify-url.utils';
 import { appendWechatPartnerErrors } from './wechat-partner-config.validator';
 
 function getTrimmedConfigValue(
@@ -173,12 +174,9 @@ export function validateProductionConfiguration(
     );
   }
 
-  if (
-    !wechatNotifyUrl ||
-    !wechatNotifyUrl.startsWith('https://') ||
-    wechatNotifyUrl.includes('yourdomain.com')
-  ) {
-    errors.push('wechat.payNotifyUrl 生产环境必须是可访问的 HTTPS 正式地址');
+  const wechatNotifyUrlProblem = findNotifyUrlProblem(wechatNotifyUrl);
+  if (wechatNotifyUrlProblem) {
+    errors.push(`wechat.payNotifyUrl 生产环境${wechatNotifyUrlProblem}`);
   }
 
   // 服务商模式：C 端门店收款（链路 a）专用配置校验，与上面 b/c 链路的校验互不影响
@@ -196,13 +194,10 @@ export function validateProductionConfiguration(
     errors.push('club.paymentModeSwitchEnabled 生产环境必须为 false');
   }
 
-  if (
-    !profitWechatPayNotifyUrl ||
-    !profitWechatPayNotifyUrl.startsWith('https://') ||
-    profitWechatPayNotifyUrl.includes('yourdomain.com')
-  ) {
+  const profitNotifyUrlProblem = findNotifyUrlProblem(profitWechatPayNotifyUrl);
+  if (profitNotifyUrlProblem) {
     errors.push(
-      'profit.wechatPayNotifyUrl（PROFIT_WECHAT_PAY_NOTIFY_URL）生产环境必须是可访问的 HTTPS 正式地址',
+      `profit.wechatPayNotifyUrl（PROFIT_WECHAT_PAY_NOTIFY_URL）生产环境${profitNotifyUrlProblem}`,
     );
   }
 
@@ -222,13 +217,10 @@ export function validateProductionConfiguration(
 
   // 短信充值回调地址：漏配时服务能正常启动，直到商家真去充值才 500，
   // 属于「上线后才发现」的典型事故，必须前移到启动校验
-  if (
-    !smsWechatPayNotifyUrl ||
-    !smsWechatPayNotifyUrl.startsWith('https://') ||
-    smsWechatPayNotifyUrl.includes('yourdomain.com')
-  ) {
+  const smsNotifyUrlProblem = findNotifyUrlProblem(smsWechatPayNotifyUrl);
+  if (smsNotifyUrlProblem) {
     errors.push(
-      'sms.wechatPayNotifyUrl（SMS_WECHAT_PAY_NOTIFY_URL）生产环境必须是可访问的 HTTPS 正式地址，否则短信充值无法下单',
+      `sms.wechatPayNotifyUrl（SMS_WECHAT_PAY_NOTIFY_URL）生产环境${smsNotifyUrlProblem}，否则短信充值无法下单`,
     );
   }
 

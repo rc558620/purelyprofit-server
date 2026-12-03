@@ -87,6 +87,9 @@ export class ScanOrderingAcceptanceExpirationService
       this.running = true;
       await this.expireAcceptanceOrders();
       await this.expirePreparingOrders();
+      // 先收敛「已受理未终态」的退款（查单），再重试「发起失败」的退款：
+      // 顺序反了会把已受理的退款再发一次
+      await this.reconcileRefundResults();
       await this.retryRefundingOrders();
     } catch (error: unknown) {
       this.logger.error(
@@ -160,6 +163,30 @@ export class ScanOrderingAcceptanceExpirationService
     return value && Number.isFinite(value) && value > 0 ? value : fallback;
   }
 
+  /**
+   * 退款结果收敛：微信已受理（PROCESSING）的退款按查单结果推进。
+   *
+   * 扫码点餐没有退款结果回调入口，「已退款」只能靠这里收口：
+   * SUCCESS → 落已退款；ABNORMAL/CLOSED → 任务失败 + 告警；NOT_FOUND → 回到可重试。
+   */
+  private async reconcileRefundResults(): Promise<void> {
+    try {
+      const summary =
+        await this.refundHandlingService.reconcileProcessingRefunds();
+      if (summary.scanned > 0) {
+        this.logger.log(
+          `[scan-order-refund] 退款查单收敛 scanned=${summary.scanned} ` +
+            `settled=${summary.settled} pending=${summary.pending} failed=${summary.failed}`,
+        );
+      }
+    } catch (error: unknown) {
+      // 收敛失败不能阻断本轮超时退款
+      this.logger.error(
+        `退款结果查单收敛失败: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   private async retryRefundingOrders(): Promise<void> {
     const retryDelayMs = this.getPositiveConfig(
       'scanOrdering.acceptanceExpirationRetryDelayMs',
@@ -171,7 +198,9 @@ export class ScanOrderingAcceptanceExpirationService
     );
     const candidates = await this.prisma.scanOrderRefundTask.findMany({
       where: {
-        triggerType: 'system_timeout',
+        // 系统超时与商家拒单都走自动退款：微信退款调用失败时统一靠这里重试，
+        // 商家端已不再提供「确认退款完成」人工兜底入口
+        triggerType: { in: ['system_timeout', 'merchant_reject'] },
         status: 'manual_pending',
         retryCount: { lt: maxRetries },
         updatedAt: { lte: new Date(Date.now() - retryDelayMs) },

@@ -39,6 +39,13 @@ const PREPAY_ATTEMPT_TTL_SECONDS = 15 * 60;
 const PREPAY_SEQ_KEY_PREFIX = 'club:prepay:seq:';
 const PREPAY_LOCK_KEY_PREFIX = 'club:prepay:lock:';
 const PREPAY_ATTEMPT_KEY_PREFIX = 'club:prepay:attempt:';
+/**
+ * 已下发给前端的尝试单号集合（按基准订单号聚合）。
+ *
+ * 为什么必须有：微信查单只能按 out_trade_no 回源，而每次取参都换新单号。
+ * 不记录就永远只能查基准单号，用户真正付款的那一笔查不到、补不上账。
+ */
+const PREPAY_ATTEMPT_NOS_KEY_PREFIX = 'club:prepay:attempt-nos:';
 
 /** 取参失败原因：由调用方映射成本域的错误码 */
 export type ClubPrepayFailureReason = 'in_flight' | 'exhausted';
@@ -143,6 +150,7 @@ export class ClubPrepayAttemptService {
       attemptSeq,
     );
     const attemptKey = `${PREPAY_ATTEMPT_KEY_PREFIX}${merchantPaymentNo}`;
+    await this.rememberAttemptNo(params.baseOrderNo, merchantPaymentNo);
     await this.persistAttempt(attemptKey, params.baseOrderNo, 'creating');
 
     try {
@@ -168,6 +176,53 @@ export class ClubPrepayAttemptService {
         error,
       );
       throw error;
+    }
+  }
+
+  /**
+   * 列出该订单已下发的尝试单号（新的在前），供「微信侧主动核对」逐笔回源。
+   *
+   * 只存单号、不存映射：查单接口本来就按 out_trade_no 直查，单号自身也能反解
+   * 基准订单号，支付回调不依赖这里（Redis 抖动不影响落账）。
+   */
+  async listAttemptOrderNos(baseOrderNo: string): Promise<string[]> {
+    const key = `${PREPAY_ATTEMPT_NOS_KEY_PREFIX}${baseOrderNo}`;
+    try {
+      const list = await this.redisService.smembers(key);
+      // 单号形如 `{base}-P{nn}`（序号两位补零），字典序倒序即按尝试先后倒序
+      return list.sort((a, b) => b.localeCompare(a));
+    } catch (error) {
+      this.logger.warn(
+        `读取支付尝试单号失败 orderNo=${baseOrderNo}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return [];
+    }
+  }
+
+  /**
+   * 记录本次下发的尝试单号；失败只告警，不阻断取参。
+   *
+   * 记录的时点必须在调用微信**之前**：远程下单超时不代表微信侧没建单，
+   * 用户仍可能完成支付，漏记会让这一笔既查不到也补不上账。
+   */
+  private async rememberAttemptNo(
+    baseOrderNo: string,
+    merchantPaymentNo: string,
+  ): Promise<void> {
+    try {
+      await this.redisService.sadd(
+        `${PREPAY_ATTEMPT_NOS_KEY_PREFIX}${baseOrderNo}`,
+        merchantPaymentNo,
+        PREPAY_ATTEMPT_TTL_SECONDS,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `记录支付尝试单号失败 orderNo=${baseOrderNo} merchantOrderNo=${merchantPaymentNo}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
     }
   }
 

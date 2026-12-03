@@ -7,6 +7,7 @@ import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AlertService } from '../../shared/alert/alert.service';
 import { Money } from '../../shared/money.utils';
 import { RedisService } from '../../redis/redis.service';
 import { CacheInvalidatorService } from '../../redis/invalidator';
@@ -106,6 +107,8 @@ describe('ClubOrdersService', () => {
   const clubOrderPreviewService = {
     previewServiceOrder: jest.fn(),
   };
+
+  const alertService = { send: jest.fn() };
 
   const clubOrderDraftsService = {
     createDraft: jest.fn(),
@@ -298,6 +301,7 @@ describe('ClubOrdersService', () => {
           useValue: { verifyAndSettle: jest.fn() },
         },
         { provide: PrismaService, useValue: prismaService },
+        { provide: AlertService, useValue: alertService },
         // 首单资格的「已有消费」长 TTL 缓存：本 spec 一律按未命中处理
         {
           provide: RedisService,
@@ -403,6 +407,8 @@ describe('ClubOrdersService', () => {
         metadata: {
           productId: 18,
           productName: '黄金焕肤疗程',
+          // 未指定支付方式时按微信固化，避免历史链路被当成余额支付二次扣款
+          paymentMethod: 'wechat',
           originalAmountFen: 68800,
           coverImage: 'https://cdn.example.com/products/18.png',
           memberBaselineFen: 49900,
@@ -1043,8 +1049,68 @@ describe('ClubOrdersService', () => {
     );
   });
 
-  it('confirmOrderPaid 真实写入消费流水并更新顾客累计消费', async () => {
+  it('payOrderByBalance 只对余额支付草稿放行并真实扣款', async () => {
+    const baseDraft = createServiceDraft();
+    const draft = {
+      ...baseDraft,
+      metadata: { ...baseDraft.metadata, paymentMethod: 'balance' as const },
+    };
+    clubOrderDraftsService.getDraft.mockResolvedValue(draft);
+    prismaService.marketingCustomer.findFirst.mockResolvedValueOnce({
+      id: 36,
+      balance: 100000,
+      totalSpent: 52000,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValueOnce({
+      id: 18,
+      stock: 20,
+    });
+    clubOrderDraftsService.markPaid.mockResolvedValue({
+      ...draft,
+      status: 'paid',
+      paidAtMs: Date.now(),
+    });
+
+    await expect(
+      service.payOrderByBalance(currentContext, 'SV123'),
+    ).resolves.toEqual(expect.objectContaining({ id: 'SV123' }));
+
+    // 余额支付入口不经过 confirm-paid 的模式闸门，但必须真实走扣款 SQL
+    expect(prismaService.$queryRaw).toHaveBeenCalled();
+    expect(clubOrderDraftsService.markPaid).toHaveBeenCalledWith(
+      draft,
+      undefined,
+    );
+  });
+
+  it('createServiceOrderPaymentParams 拒绝已选择储值余额的订单', async () => {
     const draft = createServiceDraft();
+    clubOrderDraftsService.getDraft.mockResolvedValue({
+      ...draft,
+      metadata: { ...draft.metadata, paymentMethod: 'balance' as const },
+    });
+
+    await expect(
+      service.createServiceOrderPaymentParams(currentContext, draft.orderNo),
+    ).rejects.toThrow('该订单已选择储值余额支付，不能发起微信支付');
+  });
+
+  it('payOrderByBalance 拒绝微信支付草稿，避免把微信单改成余额结算', async () => {
+    clubOrderDraftsService.getDraft.mockResolvedValue(createServiceDraft());
+
+    await expect(
+      service.payOrderByBalance(currentContext, 'SV123'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(prismaService.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('confirmOrderPaid 真实写入消费流水并更新顾客累计消费', async () => {
+    const baseDraft = createServiceDraft();
+    // 显式余额支付草稿：本用例校验的就是余额扣款链路
+    const draft = {
+      ...baseDraft,
+      metadata: { ...baseDraft.metadata, paymentMethod: 'balance' as const },
+    };
     clubOrderDraftsService.getDraft.mockResolvedValue(draft);
     prismaService.marketingCustomer.findFirst.mockResolvedValueOnce({
       id: 36,
@@ -1084,6 +1150,8 @@ describe('ClubOrdersService', () => {
         // 下单时未快照商品成本价（metadata.costPriceFen 为空）
         costAmount: null,
         promotionId: null,
+        // 结算幂等键：同一订单重复落账会撞唯一索引并整体回滚
+        orderNo: 'SV123',
       },
     });
     // BUG-1 修复后：余额扣减、累计消费与次数在同一条带 balance >= amountFen
@@ -1204,10 +1272,11 @@ describe('ClubOrdersService', () => {
         storeId: 11,
         customerId: 66,
         amount: 49900,
+        balancePaid: 0,
+        payType: 'wechat',
       }),
     });
-    // BUG-1 修复后：扣款与指标在同一条带 balance >= amountFen 的条件 UPDATE 内原子完成
-    expect(prismaService.$queryRaw).toHaveBeenCalled();
+    // 微信支付的钱在渠道侧已收讫：落账只记台账/指标，不得再扣储值余额
     expect(clubOrderDraftsService.markPaid).toHaveBeenCalledWith(draft, {
       paymentConfirmationSource: 'wechat_callback',
       paymentTransactionId: 'wx_txn_wechat_001',
@@ -1224,6 +1293,58 @@ describe('ClubOrdersService', () => {
       service.confirmOrderPaid(currentContext, 'SV123'),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(clubOrderDraftsService.getDraft).not.toHaveBeenCalled();
+  });
+
+  it('Redis 未写回时从已提交消费流水恢复首笔微信流水，并对第二笔告警', async () => {
+    const draft = createServiceDraft();
+    clubOrderDraftsService.getDraftByOrderId.mockResolvedValue(draft);
+    prismaService.marketingCustomer.findFirst.mockResolvedValueOnce({
+      id: 36,
+      balance: 0,
+      totalSpent: 49900,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValueOnce({
+      id: 18,
+      stock: 20,
+    });
+    prismaService.marketingConsumption.create.mockRejectedValueOnce(
+      Object.assign(new Error('unique violation'), {
+        code: 'P2002',
+        meta: {
+          modelName: 'MarketingConsumption',
+          driverAdapterError: {
+            cause: { constraint: { fields: ['order_no'] } },
+          },
+        },
+      }),
+    );
+    prismaService.marketingConsumption.findFirst.mockResolvedValueOnce({
+      paymentTransactionId: 'wx-original',
+    });
+    clubOrderDraftsService.markPaid.mockImplementationOnce(async (saved) => ({
+      ...saved,
+      status: 'paid',
+    }));
+
+    await expect(
+      service.confirmOrderPaidByCallback(draft.orderNo, {
+        amountFen: draft.amountFen,
+        transactionId: 'wx-later',
+        paidAtMs: Date.now(),
+        callbackReceivedAtMs: Date.now(),
+      }),
+    ).resolves.toMatchObject({ paymentTransactionId: 'wx-original' });
+    expect(prismaService.marketingConsumption.findFirst).toHaveBeenCalledWith({
+      where: { orderNo: draft.orderNo },
+      select: { paymentTransactionId: true },
+    });
+    expect(prismaService.marketingProduct.updateMany).not.toHaveBeenCalled();
+    expect(prismaService.$queryRaw).not.toHaveBeenCalled();
+    expect(alertService.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        suppressKey: `club-service-duplicate-paid:${draft.orderNo}:wx-later`,
+      }),
+    );
   });
 
   it('confirmOrderPaidByCallback 校验金额后驱动回调落账', async () => {
@@ -1279,6 +1400,52 @@ describe('ClubOrdersService', () => {
         callbackReceivedAtMs: 1773558663000,
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('截止前付款、回调晚到的服务订单仍要落账', async () => {
+    // 本地按「读草稿的时刻」判过期，钱却是截止前收的：不能因为回调晚到就永久不落账
+    const draft = { ...createServiceDraft(), status: 'expired' as const };
+    clubOrderDraftsService.getDraftByOrderId.mockResolvedValue(draft);
+    prismaService.marketingCustomer.findFirst.mockResolvedValueOnce({
+      id: 36,
+      balance: 0,
+      totalSpent: 52000,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValueOnce({
+      id: 18,
+      stock: 20,
+    });
+    clubOrderDraftsService.markPaid.mockResolvedValue({
+      ...draft,
+      status: 'paid',
+      paymentConfirmationSource: 'wechat_callback',
+    });
+
+    await expect(
+      service.confirmOrderPaidByCallback('SV123', {
+        amountFen: 49900,
+        transactionId: 'wx_txn_late',
+        paidAtMs: Date.now() - 60_000,
+        callbackReceivedAtMs: Date.now(),
+      }),
+    ).resolves.toMatchObject({ status: 'paid' });
+    expect(prismaService.marketingConsumption.create).toHaveBeenCalled();
+  });
+
+  it('余额支付入口不能把已过期订单重新激活（豁免只给微信回调）', async () => {
+    clubOrderDraftsService.getDraft.mockResolvedValue({
+      ...createServiceDraft(),
+      status: 'expired' as const,
+      metadata: {
+        ...createServiceDraft().metadata,
+        paymentMethod: 'balance',
+      },
+    });
+
+    await expect(
+      service.payOrderByBalance(currentContext, 'SV123'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(prismaService.$transaction).not.toHaveBeenCalled();
   });
 
   it('confirmOrderPaid 对已支付订单直接返回，不重复落账', async () => {

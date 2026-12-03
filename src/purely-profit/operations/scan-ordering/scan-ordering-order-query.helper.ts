@@ -12,9 +12,14 @@ import type { PrismaService } from '../../../prisma/prisma.service';
 import type { ListScanOrderingOrdersDto } from './dto/scan-ordering-order-query.dto';
 import type { ScanOrderListItemSource } from './scan-ordering-order.mapper';
 
-/** 默认列表状态（无显式状态筛选时）：进行中未完结订单，跨天仍可见。 */
+/**
+ * 默认列表状态（无显式状态筛选时）：进行中未完结订单，跨天仍可见。
+ *
+ * 不含 `pending_payment`：商家端只展示 C 端支付成功的订单。
+ * 未支付订单由 C 端支付超时关单回收（含预留库存与在途支付尝试），
+ * 商家既看不到也无法操作，避免出现「待支付卡片点接单/拒单必然 409」。
+ */
 const DEFAULT_LIST_STATUSES = [
-  'pending_payment',
   'pending_acceptance',
   'preparing',
   'served',

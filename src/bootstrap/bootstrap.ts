@@ -57,6 +57,7 @@ function resolveCorsOrigin(corsOrigin: string): true | string[] {
  *
  * 命中的路由：
  *  - /club/payments/wechat/callback — purelyClub C 端订单回调
+ *  - /club/payments/wechat/refund-callback — purelyClub C 端退款结果回调
  *  - /marketing/sms/wechat/callback — B 端短信钱包充值回调（独立路由，不复用上面那条）
  *  - /profit/payments/wechat/callback — 平台收款统一回调（会员 / 额度等）
  *
@@ -65,6 +66,7 @@ function resolveCorsOrigin(corsOrigin: string): true | string[] {
 function setupRawBodyForWechatCallback(app: NestFastifyApplication): void {
   const WECHAT_CALLBACK_PATHS = [
     '/club/payments/wechat/callback',
+    '/club/payments/wechat/refund-callback',
     '/marketing/sms/wechat/callback',
     '/profit/payments/wechat/callback',
   ];

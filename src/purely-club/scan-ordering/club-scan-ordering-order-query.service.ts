@@ -27,6 +27,38 @@ const IN_FLIGHT_ORDER_STATUSES: ScanOrderStatus[] = [
   ScanOrderStatus.served,
 ];
 
+/**
+ * 会话可见性判定的订单状态 = 在途 + 退款中。
+ *
+ * `refunding` 不在「在途」语义里（这一单已经拒掉、不再履约），但它是**未闭环**：
+ * 钱还没确认退回，顾客必须能看到「退款中」。若按在途口径排除，会话一旦过期/
+ * 离桌归档，这笔退款中的订单会在「退款中 → 已退款」这段窗口里从两端都消失
+ * （当前订单不给、历史记录也只会收 rejected/cancelled/completed）。
+ */
+const SESSION_VISIBILITY_ORDER_STATUSES: ScanOrderStatus[] = [
+  ...IN_FLIGHT_ORDER_STATUSES,
+  ScanOrderStatus.refunding,
+];
+
+/**
+ * 追踪页可见订单状态：在途状态去掉 `pending_payment`，并补上 `refunding`。
+ *
+ * 未支付订单不再展示给任何人（商家端列表同样已排除）：顾客取消支付后订单会立刻
+ * 被关单，取消/超时之外残留的未支付单也只等支付超时任务回收，因此不该出现在
+ * 「订单详情」里，更不该提供「继续支付」入口。会话可见性仍按
+ * {@link IN_FLIGHT_ORDER_STATUSES} 判定（未支付订单仍占用桌台/库存）。
+ *
+ * `refunding` 必须可见：商家拒单/退款发起后到「已退款」之间有一段真实窗口
+ * （微信常回 PROCESSING，服务端要等回调或查单收敛），顾客此时最需要看到
+ * 「退款中」而不是订单凭空消失。此前漏了它，C 端只剩「待接单 → 已退款」两态。
+ */
+const VISIBLE_ORDER_STATUSES: ScanOrderStatus[] = [
+  ScanOrderStatus.pending_acceptance,
+  ScanOrderStatus.preparing,
+  ScanOrderStatus.served,
+  ScanOrderStatus.refunding,
+];
+
 /** 轮次复用窗口：与 upsertSession 复用 diningRoundId 的时间窗口同口径 */
 const ACTIVE_ROUND_WINDOW_MS = 4 * 60 * 60 * 1000;
 
@@ -52,7 +84,7 @@ export function buildCurrentRoundSessionWhere(
         orders: {
           some: {
             deletedAt: null,
-            status: { in: IN_FLIGHT_ORDER_STATUSES },
+            status: { in: SESSION_VISIBILITY_ORDER_STATUSES },
           },
         },
       },
@@ -112,7 +144,7 @@ export function buildSessionVisibilityWhere(
         orders: {
           some: {
             deletedAt: null,
-            status: { in: IN_FLIGHT_ORDER_STATUSES },
+            status: { in: SESSION_VISIBILITY_ORDER_STATUSES },
           },
         },
       },
@@ -188,7 +220,7 @@ export class ClubScanOrderingOrderQueryService {
               ? { status: query.status as ScanOrderStatus }
               : {
                   OR: [
-                    { status: { in: IN_FLIGHT_ORDER_STATUSES } },
+                    { status: { in: VISIBLE_ORDER_STATUSES } },
                     // 已退款不再参与桌台履约或清桌校验，但顾客在本次有效用餐
                     // 会话中仍需能查看退款结果并继续点餐。
                     {

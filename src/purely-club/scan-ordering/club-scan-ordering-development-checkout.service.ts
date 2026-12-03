@@ -72,6 +72,7 @@ export class ClubScanOrderingDevelopmentCheckoutService {
 
     await publishScanOrderPaid(
       {
+        prisma: this.prisma,
         cacheInvalidatorService: this.cacheInvalidatorService,
         realtimeService: this.realtimeService,
         pickupNumberService: this.pickupNumberService,

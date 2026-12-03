@@ -44,6 +44,8 @@ interface PersistServiceOrderParams {
   amounts: ClubServiceOrderAmounts;
   orderNo: string;
   paymentParams?: ClubWechatPaymentParamsDto;
+  /** 本单支付方式：余额支付不预下单，结算由 pay-by-balance 入口完成 */
+  paymentMethod: 'wechat' | 'balance';
   /** 本次建单是否已同步向微信预下单（false 时草稿不带任何支付参数） */
   prepayInline: boolean;
 }
@@ -89,9 +91,12 @@ export class ClubOrderServiceCreationService {
     }
 
     const context = await this.resolveOrderContext(currentContext, dto);
+    // 支付方式在建单时固化：结算链路据此决定「扣储值余额」还是「仅微信流水」
+    const paymentMethod = dto.paymentMethod ?? 'wechat';
     // prepay=false：建单不碰微信，支付参数改由取参接口按需获取。
     // 默认 true 保持历史行为不变，老版本小程序无需同步发布。
-    const prepayInline = dto.prepay !== false;
+    // 余额支付永远不预下单：预下单会生成一个用户根本不会去支付的微信单。
+    const prepayInline = dto.prepay !== false && paymentMethod === 'wechat';
 
     // 两条互不依赖的分支并行：
     // 1) 活动快照 → 算价 → 满减 → 积分抵扣（新客额度闸门在其内部与快照并行）；
@@ -140,6 +145,7 @@ export class ClubOrderServiceCreationService {
         amounts,
         orderNo,
         paymentParams,
+        paymentMethod,
         prepayInline,
       });
     } catch (error) {
@@ -287,6 +293,7 @@ export class ClubOrderServiceCreationService {
       amounts,
       orderNo,
       paymentParams,
+      paymentMethod,
       prepayInline,
     } = params;
 
@@ -298,9 +305,9 @@ export class ClubOrderServiceCreationService {
       customerId: context.customer.id,
       title: `购买${context.product.name}`,
       amountFen: amounts.finalAmountFen,
-      metadata: this.clubOrderServiceContextService.buildDraftMetadata(
-        context.product,
-        {
+      metadata: this.clubOrderServiceContextService.buildDraftMetadata({
+        product: context.product,
+        pricing: {
           ...amounts.pricing,
           totalReduceFen: amounts.orderReduceFen,
           // 订单总优惠 = 单件活动优惠 × 数量 + 整单满减（单次），保证与原价、应付勾稽
@@ -308,10 +315,11 @@ export class ClubOrderServiceCreationService {
             amounts.pricing.discountAmountFen * amounts.quantity +
             amounts.orderReduceFen,
         },
-        amounts.pointsDeductFen,
-        amounts.pointsUsed,
-        amounts.quantity,
-      ),
+        pointsDeductFen: amounts.pointsDeductFen,
+        pointsUsed: amounts.pointsUsed,
+        quantity: amounts.quantity,
+        paymentMethod,
+      }),
       orderNo,
       paymentParams,
       // 未预下单时不要生成开发态 mock 参数：否则前端会拿伪 prepay_id 拉起收银台

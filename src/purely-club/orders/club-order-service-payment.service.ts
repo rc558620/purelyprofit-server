@@ -1,5 +1,11 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import { CLUB_ORDER_ERROR_CODE, clubOrderError } from './club-orders.errors';
+import { AlertService } from '../../shared/alert/alert.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
 import type {
   ClubOrderDraftPayload,
@@ -18,6 +24,8 @@ import type {
 
 @Injectable()
 export class ClubOrderServicePaymentService {
+  private readonly logger = new Logger(ClubOrderServicePaymentService.name);
+
   private readonly paymentConfirmationOrchestrator: ClubPaymentConfirmationOrchestrator<
     ClubCurrentContext,
     ClubOrderDraftPayload<ClubServiceOrderMetadata, 'service'>,
@@ -29,6 +37,7 @@ export class ClubOrderServicePaymentService {
     private readonly clubOrderSettlementService: ClubOrderSettlementService,
     private readonly clubOrderServiceQueryService: ClubOrderServiceQueryService,
     private readonly clubPrepayAttemptService: ClubPrepayAttemptService,
+    private readonly alertService: AlertService,
   ) {
     this.paymentConfirmationOrchestrator =
       new ClubPaymentConfirmationOrchestrator({
@@ -66,6 +75,14 @@ export class ClubOrderServicePaymentService {
       orderNo,
     );
     this.assertDraftPayable(draft);
+    if (draft.metadata.paymentMethod === 'balance') {
+      throw new BadRequestException(
+        clubOrderError(
+          CLUB_ORDER_ERROR_CODE.STATUS_CONFIRM_NOT_ALLOWED,
+          '该订单已选择储值余额支付，不能发起微信支付',
+        ),
+      );
+    }
 
     const result = await this.clubPrepayAttemptService.createPaymentParams({
       baseOrderNo: draft.orderNo,
@@ -130,13 +147,79 @@ export class ClubOrderServicePaymentService {
     );
   }
 
-  confirmOrderPaidByCallback(
+  /**
+   * 储值余额支付服务订单。
+   *
+   * 不能复用 `:id/confirm-paid`：那是「跳过真实扣款」的开发态兜底闸门，
+   * 生产环境恒禁用；余额支付是真实资金路径，需要独立入口并校验
+   * 「本单确实选择了余额支付」，否则任何人都能把微信单改成余额结算。
+   */
+  async payOrderByBalance(
+    currentContext: ClubCurrentContext,
+    orderNo: string,
+  ): Promise<ClubServiceOrderResponseDto> {
+    const draft = await this.clubOrderServiceQueryService.getServiceDraft(
+      currentContext,
+      orderNo,
+    );
+    if ((draft.metadata.paymentMethod ?? 'wechat') !== 'balance') {
+      throw new BadRequestException(
+        clubOrderError(
+          CLUB_ORDER_ERROR_CODE.STATUS_CONFIRM_NOT_ALLOWED,
+          '该订单不是储值余额支付，请通过微信支付完成',
+        ),
+      );
+    }
+    // paymentMeta 留空：结算据此按草稿固化的余额渠道扣款（而不是微信回调）
+    return this.clubOrderSettlementService.completePaidDraft(draft);
+  }
+
+  async confirmOrderPaidByCallback(
     orderNo: string,
     params: ClubPaymentCallbackSettlementParams,
   ): Promise<ClubServiceOrderResponseDto> {
-    return this.paymentConfirmationOrchestrator.confirmOrderPaidByCallback(
+    const result =
+      await this.paymentConfirmationOrchestrator.confirmOrderPaidByCallback(
+        orderNo,
+        params,
+      );
+    await this.alertIfDuplicatePayment(
       orderNo,
-      params,
+      result.paymentTransactionId,
+      params.transactionId,
     );
+    return result;
+  }
+
+  /** 结算返回首笔已落账的微信流水，额外收款交人工核对和退款。 */
+  private async alertIfDuplicatePayment(
+    orderNo: string,
+    settledTransactionId: string | null,
+    transactionId: string,
+  ): Promise<void> {
+    if (!settledTransactionId || settledTransactionId === transactionId) return;
+
+    try {
+      this.logger.error(
+        `服务订单重复支付：orderNo=${orderNo} 已落账流水=${settledTransactionId} ` +
+          `新回调流水=${transactionId}`,
+      );
+      await this.alertService.send({
+        level: 'error',
+        title: '服务订单重复支付，需人工退款',
+        content:
+          `orderNo=${orderNo}：已落账流水 ${settledTransactionId}，` +
+          `又收到另一笔支付成功回调 ${transactionId}，` +
+          '请到商户平台核对并在原收款主体上原路退款',
+        suppressKey: `club-service-duplicate-paid:${orderNo}:${transactionId}`,
+      });
+    } catch (error) {
+      // 已落账时，告警通道故障不应打回支付回调
+      this.logger.warn(
+        `重复支付探测失败 orderNo=${orderNo}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 }

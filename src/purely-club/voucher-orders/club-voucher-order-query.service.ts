@@ -49,6 +49,8 @@ const VOUCHER_ORDER_LIST_SELECT = {
   usedAt: true,
   verifyAt: true,
   refundAt: true,
+  // 退款占位：C 端据此展示「退款处理中」并禁用核销
+  refundNo: true,
 } satisfies Prisma.ClubVoucherOrderSelect;
 
 /** 详情在列表字段基础上补齐支付/核销/退款信息（breakdownItems 仅详情需要） */

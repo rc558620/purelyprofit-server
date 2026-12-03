@@ -94,6 +94,17 @@ export class ClubOrdersService {
     );
   }
 
+  /** 储值余额支付服务订单（真实资金路径，与开发态 confirm-paid 分离） */
+  payOrderByBalance(
+    currentContext: ClubCurrentContext,
+    orderId: string,
+  ): Promise<ClubServiceOrderResponseDto> {
+    return this.clubOrderServicePaymentService.payOrderByBalance(
+      currentContext,
+      orderId,
+    );
+  }
+
   confirmOrderPaidByCallback(
     orderId: string,
     params: {

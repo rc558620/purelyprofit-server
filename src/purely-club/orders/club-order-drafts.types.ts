@@ -18,6 +18,14 @@ export interface ClubRechargeOrderMetadata {
 export interface ClubServiceOrderMetadata {
   productId: number;
   productName: string;
+  /**
+   * 本单实际支付方式（下单时固化）。
+   *
+   * 服务商品历史上只有微信支付，落账链路因此无条件扣储值余额；
+   * 现在两种支付方式并存，结算必须按此字段分流：wechat 只记流水/扣库存/发积分，
+   * balance 才扣余额。缺失（历史草稿）按 wechat 处理，避免老单被二次扣款。
+   */
+  paymentMethod?: 'balance' | 'wechat';
   originalAmountFen: number;
   /** 商品成本价快照（分，下单时固化；空表示商品未设置成本价） */
   costPriceFen: number | null;

@@ -117,11 +117,17 @@ export class ClubPaymentsService {
       callbackReceivedAtMs,
     });
 
-    // 任务名与 jobId 同源、只由 orderNo 决定：同一订单的重复回调（含不同
-    // transactionId）会被 BullMQ 去重，不再并行跑两遍落账全链路。
+    // 任务名与 jobId 同源：同一笔支付（同一 out_trade_no）的重复回调被 BullMQ 去重，
+    // 不再并行跑两遍落账全链路。
+    // ⚠️ 必须用**回调里的原始单号**而不是基准单号：按需取参会下发 `{orderNo}-P{nn}`，
+    //    同一订单可能存在两笔不同交易的支付成功回调。按基准单号去重会把第二笔
+    //    直接丢弃 —— 钱已收、本地无单，且没有任何告警。
+    //    同一尝试号的重投仍然按单号去重（行为不变）。
     // 重试 / 退避 / 保留策略统一在队列 module 的默认任务选项里定义，
     // 此处不再重复声明，避免 per-job 参数静默覆盖默认值。
-    const jobKey = buildClubPaymentCallbackJobKey(orderNo);
+    const jobKey = buildClubPaymentCallbackJobKey(
+      attemptSeq === null ? orderNo : rawOrderNo,
+    );
     await this.paymentCallbackQueue.add(
       jobKey,
       { orderNo, settlementParams },
@@ -209,6 +215,19 @@ export class ClubPaymentsService {
       this.logger.warn(
         `订单 ${orderNo} 为服务购买单（仅有草稿、无落库表）：资金归属校验已通过，` +
           '但商户号无法落库，将来若发生退款会回落到门店当前配置，需人工核对',
+      );
+      return;
+    }
+
+    /*
+     * 回调一个商户号都没带时不要写库：订单上已有建单时记录的收款主体快照，
+     * 用 null 覆盖等于主动销毁退款定位依据。服务商模式下的回调解密后必然带
+     * sp_mchid / sub_mchid（微信官方字段），为空说明报文结构与预期不符，必须告警。
+     */
+    if (!callbackIdentity.signMchId && !callbackIdentity.settleMchId) {
+      this.logger.error(
+        `订单 ${orderNo} 的支付回调未携带 sp_mchid / sub_mch_id（partner=${this.identityService.isPartnerMode()}），` +
+          '已跳过商户号落库；退款将按建单时记录的收款主体发起，请核对回调报文与解密密钥',
       );
       return;
     }

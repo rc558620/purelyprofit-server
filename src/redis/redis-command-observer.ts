@@ -18,6 +18,7 @@ export interface RedisObservationOptions {
  * 避免把耗时埋点与慢日志重复写进每一个读写方法。
  */
 export interface RedisOpsContext {
+  /** 当前可用连接。必须用 getter：客户端被外部关闭（status=end）时可自愈换新，见 createRedisOpsContext */
   readonly client: Redis;
   observe<T>(
     command: string,
@@ -67,12 +68,21 @@ export class RedisCommandObserver {
   }
 }
 
-/** 构造命令执行上下文，供 RedisService 在连接就绪后注入各命令分组 */
+/**
+ * 构造命令执行上下文，供 RedisService 在连接就绪后注入各命令分组。
+ *
+ * `getClient` 而不是直接传 client：ioredis 一旦进入 `end`（例如进程关闭流程里
+ * 已 quit），后续每条命令都会抛 `Connection is closed.` 且永不恢复，
+ * 表现为「队列任务一直跑、但所有 Redis 操作静默失败」。用 getter 让每次命令都
+ * 拿到当前可用连接，RedisService 在检测到 end 时可以重建连接而无需改调用方。
+ */
 export const createRedisOpsContext = (
-  client: Redis,
+  getClient: () => Redis,
   observer: RedisCommandObserver,
 ): RedisOpsContext => ({
-  client,
+  get client(): Redis {
+    return getClient();
+  },
   observe: <T>(
     command: string,
     execute: () => Promise<T>,

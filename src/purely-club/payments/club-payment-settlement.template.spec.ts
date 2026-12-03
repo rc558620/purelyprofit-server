@@ -3,7 +3,10 @@ import type { CacheInvalidatorService } from '../../redis/invalidator';
 import type { ClubOrderDraftPayload } from '../orders/club-order-drafts.types';
 import type { ClubOrderDraftsService } from '../orders/club-order-drafts.service';
 import type { ClubPaymentLockService } from './club-payment-lock.service';
-import { ClubPaymentSettlementTemplate } from './club-payment-settlement.template';
+import {
+  ClubPaymentSettlementTemplate,
+  ClubSettlementAlreadyAppliedError,
+} from './club-payment-settlement.template';
 
 interface TestMetadata {
   productName: string;
@@ -17,6 +20,8 @@ class TestSettlement extends ClubPaymentSettlementTemplate<
 > {
   protected readonly memberNotFoundMessage = '会员不存在';
   public receivedRules: unknown = 'unset';
+  /** 非 null 时落账回调按该错误失败（用于验证幂等命中的处理分支） */
+  public persistError: Error | null = null;
 
   constructor(
     prisma: PrismaService,
@@ -41,6 +46,7 @@ class TestSettlement extends ClubPaymentSettlementTemplate<
   ): Promise<void> {
     this.calls.push('persist');
     this.receivedRules = rules;
+    if (this.persistError) return Promise.reject(this.persistError);
     return Promise.resolve();
   }
 
@@ -235,5 +241,67 @@ describe('ClubPaymentSettlementTemplate 落账后缓存失效', () => {
     ).resolves.toEqual({ ok: true });
     expect(drafts.markPaid).toHaveBeenCalledTimes(1);
     expect(lock.releaseLock).toHaveBeenCalledWith('SV-e2e-1', 'lock-token');
+  });
+});
+
+/**
+ * 结算幂等：事务已提交、Redis 支付状态未写入后的重放。
+ *
+ * 子类在事务内识别出「本单已结算」时抛哨兵异常（事务整体回滚），
+ * 基类必须把它当作幂等命中：既不重复扣款，也不抛给支付回调（微信会持续重投）。
+ */
+describe('ClubPaymentSettlementTemplate 结算幂等命中', () => {
+  const prisma = {
+    $transaction: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
+      callback({}),
+    ),
+  };
+  const drafts = { markPaid: jest.fn((draft: unknown) => draft) };
+  const invalidator = {
+    invalidateMarketingCustomerDerived: jest.fn().mockResolvedValue(undefined),
+    invalidateMembersDerived: jest.fn().mockResolvedValue(undefined),
+  };
+  const lock = {
+    acquireLock: jest.fn().mockResolvedValue('lock-token'),
+    releaseLock: jest.fn().mockResolvedValue(undefined),
+  };
+
+  const buildService = (): TestSettlement =>
+    new TestSettlement(
+      prisma as unknown as PrismaService,
+      drafts as unknown as ClubOrderDraftsService,
+      invalidator as unknown as CacheInvalidatorService,
+      lock as unknown as ClubPaymentLockService,
+      [],
+      undefined,
+    );
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('判定已结算时按幂等命中处理：不抛错，仍补齐已支付状态', async () => {
+    const service = buildService();
+    service.persistError = new ClubSettlementAlreadyAppliedError('SV-e2e-1');
+
+    await expect(
+      service.completePaidDraft(buildDraft('pending')),
+    ).resolves.toEqual({ ok: true });
+    // 已支付状态必须补写：否则草稿永远停在 pending，前端一直显示待支付
+    expect(drafts.markPaid).toHaveBeenCalledTimes(1);
+    expect(
+      invalidator.invalidateMarketingCustomerDerived,
+    ).toHaveBeenCalledTimes(1);
+    expect(lock.releaseLock).toHaveBeenCalledWith('SV-e2e-1', 'lock-token');
+  });
+
+  it('其它事务异常仍然抛出，不能被当成幂等命中', async () => {
+    const service = buildService();
+    service.persistError = new Error('db down');
+
+    await expect(
+      service.completePaidDraft(buildDraft('pending')),
+    ).rejects.toThrow('db down');
+    expect(drafts.markPaid).not.toHaveBeenCalled();
   });
 });

@@ -48,6 +48,15 @@ export interface WechatTransactionSnapshot {
   paidAtMs: number | null;
   /** 微信侧实际收款金额（分），用于与本地订单金额比对 */
   amountFen: number | null;
+  /**
+   * 服务商商户号（服务商模式查单返回 sp_mchid；直连模式回落 mchid）。
+   *
+   * 查单补偿是「回调丢失」时的唯一信息来源，必须把收款主体一起带出来，
+   * 否则补落账的订单永远缺 sp_mch_id，退款只能按门店当前配置猜收款账户。
+   */
+  spMchId?: string | null;
+  /** 子商户号（服务商模式 sub_mchid；直连模式回落 mchid） */
+  subMchId?: string | null;
 }
 
 export type WechatTransactionQueryResult =
@@ -69,6 +78,12 @@ interface WechatTransactionResponse {
   transaction_id?: string;
   success_time?: string;
   amount?: { total?: number };
+  /** 直连模式：收款商户号 */
+  mchid?: string;
+  /** 服务商模式：服务商商户号 */
+  sp_mchid?: string;
+  /** 服务商模式：子商户号（真实收款方） */
+  sub_mchid?: string;
 }
 
 const KNOWN_TRADE_STATES: readonly WechatTradeState[] = [
@@ -222,11 +237,17 @@ export class ClubWechatTransactionService {
       ? Date.parse(payload.success_time)
       : null;
 
+    const mchId = payload?.mchid?.trim() || null;
+
     return {
       tradeState: tradeState ?? 'UNKNOWN',
       transactionId: payload?.transaction_id ?? null,
       paidAtMs: Number.isFinite(paidAtMs) ? paidAtMs : null,
       amountFen: payload?.amount?.total ?? null,
+      // 直连模式响应只有 mchid（签名主体与收款方同号）；服务商模式为 sp_mchid + sub_mchid。
+      // 两者都可能缺失（旧版本商户配置），由调用方按「无权威商户号」处理。
+      spMchId: payload?.sp_mchid?.trim() || mchId,
+      subMchId: payload?.sub_mchid?.trim() || mchId,
     };
   }
 }

@@ -11,6 +11,7 @@ import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { ScanOrderingRealtimeService } from '../../../purely-club/scan-ordering/scan-ordering-realtime.service';
 import { ScanOrderingPickupNumberService } from '../../../purely-club/scan-ordering/scan-ordering-pickup-number.service';
 import { ScanOrderingSaleOrderBridgeService } from '../../../purely-club/scan-ordering/scan-ordering-sale-order-bridge.service';
+import { ScanOrderingUnpaidOrderClosureService } from '../../../purely-club/scan-ordering/scan-ordering-unpaid-order-closure.service';
 import { ScanOrderingOrderStockService } from './scan-ordering-order-stock.service';
 import { ScanOrderingOrderTransitionEngineService } from './scan-ordering-order-transition.service';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
@@ -73,6 +74,10 @@ describe('ScanOrderingOrderTransitionEngineService 出餐事件 payload', () => 
     invalidateSalesDerived: jest.fn(),
   };
 
+  const unpaidOrderClosureService = {
+    close: jest.fn(),
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
     publishOrderStatusChanged = realtimeService.publishOrderStatusChanged;
@@ -104,6 +109,10 @@ describe('ScanOrderingOrderTransitionEngineService 出餐事件 payload', () => 
         {
           provide: CacheInvalidatorService,
           useValue: cacheInvalidatorService,
+        },
+        {
+          provide: ScanOrderingUnpaidOrderClosureService,
+          useValue: unpaidOrderClosureService,
         },
       ],
     }).compile();
@@ -206,5 +215,54 @@ describe('ScanOrderingOrderTransitionEngineService 出餐事件 payload', () => 
       NotFoundException,
     );
     expect(publishOrderStatusChanged).not.toHaveBeenCalled();
+  });
+
+  // ─── cancelOrder：取消未支付订单（复用未支付关单服务） ─────────
+
+  it('取消待支付订单：委托未支付关单服务，归还库存/关闭在途支付由关单服务统一处理', async () => {
+    commerceAccessService.resolveSingleStoreId.mockResolvedValue(42);
+    prismaService.scanOrders.findFirst.mockResolvedValue({ id: 1020 });
+    unpaidOrderClosureService.close.mockResolvedValue({
+      orderId: 1020,
+      storeId: 42,
+      sessionId: null,
+      status: 'cancelled',
+      paymentStatus: 'unpaid',
+      fulfillmentStatus: 'closed',
+    });
+
+    await service.cancelOrder(mockUser, 1020, 0, '商家取消待支付订单');
+
+    expect(unpaidOrderClosureService.close).toHaveBeenCalledWith({
+      orderId: 1020,
+      expectedVersion: 0,
+      operatorType: 'merchant',
+      operatorId: mockUser.id,
+      reason: '商家取消待支付订单',
+    });
+    // 不再走通用 transition：否则不会释放预留库存、也不会关闭在途支付尝试
+    expect(updateMany).not.toHaveBeenCalled();
+    // 关单服务内部已推送状态事件，这里不能重复推送
+    expect(publishOrderStatusChanged).not.toHaveBeenCalled();
+  });
+
+  it('取消非本店订单：抛 NotFoundException 且不触达关单服务', async () => {
+    commerceAccessService.resolveSingleStoreId.mockResolvedValue(42);
+    prismaService.scanOrders.findFirst.mockResolvedValue(null);
+
+    await expect(
+      service.cancelOrder(mockUser, 999, 0, '商家取消待支付订单'),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(unpaidOrderClosureService.close).not.toHaveBeenCalled();
+  });
+
+  it('取消时状态已被并发推进（关单落空）：抛 ConflictException', async () => {
+    commerceAccessService.resolveSingleStoreId.mockResolvedValue(42);
+    prismaService.scanOrders.findFirst.mockResolvedValue({ id: 1020 });
+    unpaidOrderClosureService.close.mockResolvedValue(null);
+
+    await expect(
+      service.cancelOrder(mockUser, 1020, 0, '商家取消待支付订单'),
+    ).rejects.toBeInstanceOf(ConflictException);
   });
 });

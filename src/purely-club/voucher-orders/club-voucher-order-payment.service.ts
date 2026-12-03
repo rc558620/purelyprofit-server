@@ -4,11 +4,17 @@
 // 「算价与支付意图」在 ClubVoucherOrderDraftService，
 // 「支付成功落账」在 ClubVoucherOrderSettlementService。
 // 对外方法签名保持不变，controller / 回调 / 队列调用点零改动。
-import { ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import {
   CLUB_VOUCHER_ERROR_CODE,
   clubVoucherError,
 } from './club-voucher-orders.errors';
+import { CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE } from './club-voucher-orders.constants';
 import { Prisma } from '@prisma/client';
 import { PrismaService, TX_TIMEOUT_MEDIUM } from '../../prisma/prisma.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
@@ -19,8 +25,13 @@ import type {
   VoucherOrderDraftPreparation,
 } from './club-voucher-order-draft.service';
 import { buildVoucherOrderCreateInput } from './club-voucher-order-payment.helper';
-import type { ClubVoucherOrderDraftView } from './club-voucher-order-payment.types';
+import type {
+  ClubVoucherOrderDraftView,
+  VoucherOrderCollectionIdentity,
+} from './club-voucher-order-payment.types';
 import { ClubVoucherOrderSettlementService } from './club-voucher-order-settlement.service';
+import { deductPointsForSettlement } from '../orders/club-order-settlement-points.utils';
+import { releaseUnpaidVoucherByOrderNo } from './club-voucher-unpaid-release.helper';
 import type {
   ClubVoucherOrderResponseDto,
   CreateClubVoucherOrderDto,
@@ -31,6 +42,8 @@ const VOUCHER_ORDER_IDEMPOTENCY_SCOPE = 'club:voucher-order:create';
 
 @Injectable()
 export class ClubVoucherOrderPaymentService {
+  private readonly logger = new Logger(ClubVoucherOrderPaymentService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly idempotencyService: ClubOrderIdempotencyService,
@@ -152,12 +165,15 @@ export class ClubVoucherOrderPaymentService {
     plan: VoucherOrderDraftPlan,
     idempotency: string | null,
   ): Promise<ClubVoucherOrderResponseDto> {
+    let createdOrderId: number | null = null;
     try {
       const created = await this.createOrderRecord(
         currentContext,
         plan.draft,
         idempotency,
+        plan.collectionIdentity,
       );
+      createdOrderId = created.id;
 
       // 余额支付：同一请求内完成落账（扣余额 + 生成券码 + 扣库存 + 起算有效期）
       if (plan.draft.paymentMethod === 'balance') {
@@ -188,6 +204,14 @@ export class ClubVoucherOrderPaymentService {
         }
       }
 
+      // 余额支付失败（余额不足 / 并发占用）：扣款事务已回滚，钱没扣、券没出，
+      // 必须立刻释放建单时预占的库存与积分，不能等 30 分钟的过期扫描
+      // （最后一件库存会被白占半小时）。
+      // 释放本身带「仍是 unpaid」条件：即使异常发生在提交之后，也不会误释放已付款订单。
+      if (createdOrderId !== null && plan.draft.paymentMethod === 'balance') {
+        await this.releaseAfterSettlementFailure(plan.draft.orderNo);
+      }
+
       // 建单失败必须释放幂等占位，否则用户 15 分钟内用同一个键重试只会被 409 拦住
       if (idempotency) {
         await this.releaseIdempotency(currentContext.user.id, idempotency);
@@ -197,14 +221,44 @@ export class ClubVoucherOrderPaymentService {
   }
 
   /**
+   * 结算失败后的兜底释放：自身失败只告警，绝不能盖掉原始业务错误。
+   *
+   * 释放不了（DB 抖动）时订单仍是 unpaid 且预留未变，过期扫描会兜底。
+   */
+  private async releaseAfterSettlementFailure(orderNo: string): Promise<void> {
+    try {
+      const released = await releaseUnpaidVoucherByOrderNo(
+        this.prisma,
+        orderNo,
+      );
+      if (released) {
+        this.logger.warn(
+          `余额结算失败，已立即释放库存与积分预占: orderNo=${orderNo}`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `余额结算失败后释放预留也失败，等待过期扫描兜底: orderNo=${orderNo}, reason=${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  /**
    * 订单落库与额度扣减必须在同一事务：扣不到额度（并发下被别人抢走最后一个）就回滚，
    * 保证「服务的新客数」严格等于「扣掉的额度」。老客在扣减处直接放行。
    * 余额结算刻意留在事务外——它自带事务且要发实时通知。
+   *
+   * 库存同理：建单即在同一事务内原子预留（条件扣减），扣不到就整单回滚。
+   * 这样「最后一张券」只可能有一笔订单建成，不会再出现两笔都付款成功、
+   * 后一笔在支付回调里因缺货永远拿不到券。
    */
   private createOrderRecord(
     currentContext: ClubCurrentContext,
     draft: VoucherOrderDraftPreparation,
     idempotency: string | null,
+    collectionIdentity: VoucherOrderCollectionIdentity | null,
   ): Promise<{ id: number }> {
     return this.prisma.$transaction(
       async (tx) => {
@@ -224,12 +278,22 @@ export class ClubVoucherOrderPaymentService {
               pricing: draft.pricing,
               breakdownItems: draft.breakdownItems,
               paymentMethod: draft.paymentMethod,
+              collectionIdentity,
             }),
             // 幂等键随单落库，(user_id, idempotency_key) 唯一键是并发兜底
             idempotencyKey: idempotency,
+            // 未支付前该数量视为「已预留」，落账消费、超时回补
+            stockReservedQuantity: draft.quantity,
           },
           select: { id: true },
         });
+
+        await this.reserveStock(tx, draft);
+
+        // 积分抵扣与库存同口径：建单即原子预占。
+        // 改造前积分到落账才扣，两笔未支付订单可以各自用同一份积分算价，
+        // 第二笔付钱后落账因积分不足回滚 —— 钱收了却拿不到券。
+        await this.reservePoints(tx, draft, order.id);
 
         await this.quotaConsume(tx, currentContext, draft);
 
@@ -237,6 +301,66 @@ export class ClubVoucherOrderPaymentService {
       },
       { timeout: TX_TIMEOUT_MEDIUM },
     );
+  }
+
+  /**
+   * 原子预留库存：`stock >= 数量` 与扣减写进同一条 UPDATE，
+   * 并发下只有一单能抢到最后一件；失败抛业务异常让整个事务回滚。
+   */
+  private async reserveStock(
+    tx: Prisma.TransactionClient,
+    draft: VoucherOrderDraftPreparation,
+  ): Promise<void> {
+    const reserved = await tx.marketingProduct.updateMany({
+      where: {
+        id: draft.context.product.id,
+        storeId: draft.context.store.id,
+        stock: { gte: draft.quantity },
+      },
+      data: { stock: { decrement: draft.quantity } },
+    });
+    if (reserved.count !== 1) {
+      throw new BadRequestException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.RULE_STOCK_NOT_ENOUGH,
+          CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE,
+        ),
+      );
+    }
+  }
+
+  /**
+   * 原子预占积分：条件扣减 + 流水 + 预占标记，与建单同事务。
+   *
+   * 扣不到（并发下被别人先花掉）就整单回滚 —— 订单、库存预留、新客额度一并撤销，
+   * 用户在**建单阶段**就看到「积分不足」，不会出现「付了钱落账失败」。
+   * 落账侧据此标记跳过二次扣减（见 ClubVoucherOrderSettlementService）。
+   */
+  private async reservePoints(
+    tx: Prisma.TransactionClient,
+    draft: VoucherOrderDraftPreparation,
+    orderId: number,
+  ): Promise<void> {
+    const pointsUsed = draft.pricing.pointsUsed;
+    if (pointsUsed <= 0) {
+      return;
+    }
+
+    await deductPointsForSettlement(
+      tx,
+      {
+        storeId: draft.context.store.id,
+        description: draft.context.product.name,
+        paidAmountFen: draft.pricing.paidAmountFen,
+      },
+      draft.context.customer.id,
+      pointsUsed,
+    );
+
+    await tx.clubVoucherOrder.update({
+      where: { id: orderId },
+      data: { pointsReservedAt: new Date() },
+    });
   }
 
   /** 新客额度扣减：与订单落库同事务，扣不到就整单回滚 */

@@ -188,6 +188,15 @@ export class VoucherOrderListItemDto {
     enum: ['owner', 'manager', 'staff'],
   })
   rejectedByStaffRole!: 'owner' | 'manager' | 'staff' | null;
+
+  /**
+   * 退款处理中：退款已发起但渠道尚未回终态。
+   *
+   * 此时 status 仍是 pending，但券已被退款占位锁定（不可核销/开台），
+   * 前端据此展示「退款处理中」并禁用确认/拒绝。
+   */
+  @ApiProperty({ description: '退款处理中（渠道未回终态）' })
+  refunding!: boolean;
 }
 
 /** 商家端团购券订单分页列表响应 */
