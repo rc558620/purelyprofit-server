@@ -12,6 +12,10 @@
  * - exhausted = DB exhausted 或（active 的次数卡剩余次数 <= 0）
  * - active    = DB active 且未过期且次数未用尽（否则同一张卡会同时命中「生效中」与「已过期」）
  * - 其余状态  = 直接比对 DB 状态
+ *
+ * voided（已作废）是**纯 DB 终态**：所有派生分支都只从 status = active 出发，
+ * 因此作废卡不会落入 expired / exhausted / active 任何一个 Tab，
+ * 只能被「已作废」筛选项或「全部」命中——这正是作废必须单独列出的原因。
  */
 import type { Prisma } from '@prisma/client';
 import type { MemberCardStatusValue } from './member-card.constants';
@@ -63,5 +67,6 @@ export function buildMemberCardStatusWhere(
     };
   }
 
+  // frozen / refunded / voided：终态或处置态，直接比对 DB 状态，不做任何派生
   return { status };
 }

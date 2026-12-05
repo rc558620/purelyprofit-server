@@ -49,4 +49,21 @@ describe('buildMemberCardStatusWhere', () => {
       status: 'refunded',
     });
   });
+
+  it('已作废：直接比对数据库状态，不做任何派生', () => {
+    expect(buildMemberCardStatusWhere('voided', now)).toEqual({
+      status: 'voided',
+    });
+  });
+
+  it('已作废必须单独列出：不被 expired / exhausted / active 任一派生分支捕获', () => {
+    // 派生分支全部从 status = active 出发，作废是 DB 终态，因此三个 Tab 都查不到它
+    const expired = buildMemberCardStatusWhere('expired', now);
+    const exhausted = buildMemberCardStatusWhere('exhausted', now);
+    const active = buildMemberCardStatusWhere('active', now);
+
+    expect(JSON.stringify(expired)).not.toContain('voided');
+    expect(JSON.stringify(exhausted)).not.toContain('voided');
+    expect(JSON.stringify(active)).not.toContain('voided');
+  });
 });

@@ -3,11 +3,13 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import QRCode from 'qrcode';
 import { randomBytes } from 'node:crypto';
+import { recordHealthCheck } from '../../../observability';
 import { reportScanQrBaseUrlStatus } from '../../../shared/scan-qr-base-url-status.utils';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
@@ -27,14 +29,39 @@ const SCAN_ORDERING_QR_CODE_SIZE = 240;
 const QR_CODE_MANAGE_PERMISSION = 'scan-ordering:table-manage';
 
 /**
+ * 启动自检最多扫描的密文条数。
+ *
+ * 密钥轮换事故总是「旧密文先坏」，按 id 升序取最旧的一批命中率最高；
+ * 500 次 AES-GCM 解密是毫秒级，不会拖慢启动。
+ */
+const SCAN_QR_KEY_AUDIT_SCAN_LIMIT = 500;
+
+/**
+ * 自检项标识：/healthz、/metrics 与告警规则按此名匹配，发布后不要改名。
+ * `error` 表示「密钥与历史桌码不匹配」，需要人工介入（找回旧密钥或轮换桌码）。
+ */
+const SCAN_ORDERING_QR_KEY_HEALTH_CHECK = 'scan-ordering-qr-encryption-key';
+
+/**
+ * 自检复检间隔。
+ *
+ * 启动自检只是快照：运营在商家端轮换、或执行 `scan:qr:keys --reencrypt` 之后，
+ * 状态不该等到下次重启才变绿（否则告警会长期停留在错误结论上）。
+ * 500 条上限的扫描是毫秒级，5 分钟一次对数据库没有压力。
+ */
+const SCAN_QR_KEY_AUDIT_REFRESH_MS = 300_000;
+
+/**
  * 扫码点餐桌码管理服务：编排「权限校验 → 存取 → 出图」。
  *
  * 存取细节在 `ScanOrderingQrStore`，加解密与密钥配置在
  * `ScanOrderingQrTokenService`，本类只保留跨步骤的业务编排。
  */
 @Injectable()
-export class ScanOrderingQrService implements OnModuleInit {
+export class ScanOrderingQrService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ScanOrderingQrService.name);
+  private auditTimer: NodeJS.Timeout | null = null;
+  private auditInFlight = false;
 
   constructor(
     private readonly commerceAccessService: CommerceAccessService,
@@ -49,9 +76,121 @@ export class ScanOrderingQrService implements OnModuleInit {
    * 只告警不阻断启动：这些配置目前允许缺省（缺省即回退历史行为），
    * 但它们一旦出错，后果是**已印刷物料不可逆失效**，必须能被看见。
    */
-  onModuleInit(): void {
+  async onModuleInit(): Promise<void> {
     this.reportQrBaseUrlStatus();
     this.qrTokenService.reportEncryptionKeyStatus();
+    await this.auditStoredCiphertexts();
+    this.scheduleAuditRefresh();
+  }
+
+  onModuleDestroy(): void {
+    if (this.auditTimer) {
+      clearInterval(this.auditTimer);
+      this.auditTimer = null;
+    }
+  }
+
+  /** 周期复检：让运营修复数据后，不需要重启即可恢复绿色。 */
+  private scheduleAuditRefresh(): void {
+    if (this.auditTimer) {
+      return;
+    }
+    this.auditTimer = setInterval(() => {
+      void this.auditStoredCiphertexts();
+    }, SCAN_QR_KEY_AUDIT_REFRESH_MS);
+    // 不阻止进程退出（测试 / 缩容时无副作用）
+    this.auditTimer.unref();
+  }
+
+  /**
+   * 启动期密文自检：扫最旧的一批密文，把「密钥换过、旧桌码解不开」从
+   * 「商家点重新下载才 500」提前到启动即可见。
+   *
+   * 结论同时登记到 /healthz、/metrics 的自检项，供告警规则消费；
+   * 数据库异常不应阻断启动（扫码走摘要，不受影响）。
+   */
+  private async auditStoredCiphertexts(): Promise<void> {
+    // 周期任务与手动触发可能重叠，只保留一次在途扫描
+    if (this.auditInFlight) {
+      return;
+    }
+    this.auditInFlight = true;
+    try {
+      await this.reportCiphertextHealth();
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      recordHealthCheck({
+        name: SCAN_ORDERING_QR_KEY_HEALTH_CHECK,
+        status: 'unknown',
+        details: `audit failed: ${message}`,
+      });
+      this.logger.warn(`桌码密文自检未执行（不影响启动）：${message}`);
+    } finally {
+      this.auditInFlight = false;
+    }
+  }
+
+  private async reportCiphertextHealth(): Promise<void> {
+    if (!this.qrTokenService.hasAvailableKeys()) {
+      recordHealthCheck({
+        name: SCAN_ORDERING_QR_KEY_HEALTH_CHECK,
+        status: 'unknown',
+        details: 'no encryption key configured',
+      });
+      return;
+    }
+
+    const rows = await this.qrStore.findCiphertextRows(
+      SCAN_QR_KEY_AUDIT_SCAN_LIMIT,
+    );
+    const undecryptableTableIds: number[] = [];
+    const hashMismatchTableIds: number[] = [];
+    for (const row of rows) {
+      if (!row.tokenCiphertext) {
+        continue;
+      }
+      const verdict = this.qrTokenService.verifyStoredToken(
+        row.tokenCiphertext,
+        row.tokenHash,
+      );
+      if (verdict === 'undecryptable') {
+        undecryptableTableIds.push(row.tableId);
+      } else if (verdict === 'hash-mismatch') {
+        hashMismatchTableIds.push(row.tableId);
+      }
+    }
+
+    const failedCount =
+      undecryptableTableIds.length + hashMismatchTableIds.length;
+    if (failedCount === 0) {
+      recordHealthCheck({
+        name: SCAN_ORDERING_QR_KEY_HEALTH_CHECK,
+        status: 'ok',
+        details: `scanned=${rows.length} undecryptable=0 hashMismatch=0`,
+      });
+      return;
+    }
+
+    const affectedTableIds = [
+      ...new Set([...undecryptableTableIds, ...hashMismatchTableIds]),
+    ];
+    recordHealthCheck({
+      name: SCAN_ORDERING_QR_KEY_HEALTH_CHECK,
+      status: 'error',
+      details:
+        `scanned=${rows.length} undecryptable=${undecryptableTableIds.length} ` +
+        `hashMismatch=${hashMismatchTableIds.length} ` +
+        `tableIds=${affectedTableIds.slice(0, 10).join(',')}` +
+        `${affectedTableIds.length > 10 ? ',...' : ''}`,
+    });
+    this.logger.error(
+      `桌码密钥自检失败：抽查 ${rows.length} 条有效桌码密文，` +
+        `解不开 ${undecryptableTableIds.length} 条、密文与摘要错位 ${hashMismatchTableIds.length} 条，` +
+        `tableId: ${affectedTableIds.slice(0, 10).join(', ')}` +
+        `${affectedTableIds.length > 10 ? ' ...' : ''}。` +
+        '修复：旧密钥仍可用时填 SCAN_ORDERING_QR_TOKEN_ENCRYPTION_KEY_PREVIOUS 后执行 ' +
+        'pnpm scan:qr:keys --reencrypt --apply；密钥已丢失则只能在商家端「轮换二维码」重生',
+    );
   }
 
   async rotateQrCode(
@@ -80,6 +219,7 @@ export class ScanOrderingQrService implements OnModuleInit {
     const token = this.qrTokenService.decryptToken(qrCode.tokenCiphertext, {
       tableId,
       qrCodeId: qrCode.id,
+      tokenHash: qrCode.tokenHash,
     });
     return this.toQrCodeResponse(qrCode.id, tableId, qrCode.version, token);
   }

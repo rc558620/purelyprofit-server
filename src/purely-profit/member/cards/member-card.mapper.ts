@@ -14,6 +14,18 @@ export interface MemberCardCustomerSnapshot {
   phone: string | null;
 }
 
+/**
+ * 作废审计快照（由 void 流水批量反查得到）。
+ *
+ * 不冗余到 member_cards 表：作废信息可由流水唯一推导，冗余列在
+ * 「流水写入失败但卡状态已改」这类异常下会永久漂移，且无法自证正确性。
+ */
+export interface MemberCardVoidSnapshot {
+  voidedAt: number;
+  reason: string;
+  operatorName: string | null;
+}
+
 /** 可用团购券的最小字段集（只取开台抵扣需要的列，不读任何明细） */
 export interface MemberVoucherAssetSnapshot {
   voucherCode: string | null;
@@ -29,11 +41,16 @@ export interface MemberVoucherAssetSnapshot {
  * 手机号走 resolveDisplayPhone 明文透出（商家端对账 / 回访需要完整号码），
  * 占位手机号（club_wechat:xxx）与脏数据归一化后为空，此时不下发该字段，
  * 避免前端把占位值当真实号码展示。
+ *
+ * 作废信息（voidedAt / voidReason / voidOperatorName）只在传入 voidSnapshot 时下发：
+ * 它属门店内部审计信息，仅商家端可见，会员端契约走 club-cards.mapper，
+ * 不得携带原因与员工身份。
  */
 export function mapMemberCard(
   row: MemberCard,
   customer: MemberCardCustomerSnapshot | undefined,
   nowMs: number,
+  voidSnapshot?: MemberCardVoidSnapshot,
 ): MemberCardDto {
   return {
     id: String(row.id),
@@ -53,6 +70,15 @@ export function mapMemberCard(
     sourceType: row.sourceType,
     remainingDays: calcRemainingDays(row.expiresAt, nowMs),
     createdAt: row.createdAt.getTime(),
+    ...(voidSnapshot
+      ? {
+          voidedAt: voidSnapshot.voidedAt,
+          voidReason: voidSnapshot.reason,
+          ...(voidSnapshot.operatorName
+            ? { voidOperatorName: voidSnapshot.operatorName }
+            : {}),
+        }
+      : {}),
   };
 }
 

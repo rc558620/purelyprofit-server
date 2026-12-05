@@ -67,12 +67,16 @@ export interface MemberCardReserveResult {
 /**
  * 卡状态 → 可直接展示的中文拦截原因（避免前端自拼枚举文案）。
  * 结账侧（space-session-checkout-card.shared）复用同一份文案，防止开台/结账两处漂移。
+ *
+ * voided 必须显式列出：作废是权益终止终态，落到「当前不可用」兜底会让
+ * 收银员无法区分「卡数据异常」与「门店已作废」，进而反复重试。
  */
 export const MEMBER_CARD_STATUS_REASONS: Record<string, string> = {
   expired: '该会员卡已过期',
   exhausted: '该会员卡次数已用尽',
   frozen: '该会员卡已冻结，无法使用',
   refunded: '该会员卡已退款，无法使用',
+  voided: '该会员卡已作废，无法使用',
 };
 
 /** ISO 星期（周一=1 … 周日=7），与 card plan 的 usableWeekdays 口径一致 */

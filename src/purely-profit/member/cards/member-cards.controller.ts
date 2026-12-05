@@ -37,6 +37,7 @@ import {
   MemberCardsResponseDto,
   MemberCardTransactionsResponseDto,
 } from './dto/member-card.response.dto';
+import { VoidMemberCardDto } from './dto/void-member-card.dto';
 import { MemberCardIdentifyService } from './member-card-identify.service';
 import { MemberCardsWriteService } from './member-cards-write.service';
 import { MemberCardsService } from './member-cards.service';
@@ -137,5 +138,26 @@ export class MemberCardsController {
     @Body() dto: AdjustMemberCardTimesDto,
   ): Promise<MemberCardDto> {
     return this.memberCardsWriteService.adjustTimes(user, id, dto);
+  }
+
+  // 权限归属：作废是不可逆的权益终止，独立于可逆的调次（member-card:manage），
+  // 仅店主与非餐饮店长持有 member-card:void；收银员与财务一律 403。
+  // 前端隐藏入口只是体验层，越权请求由本装饰器 + PermissionsGuard 拒绝。
+  @Post(':id/void')
+  @RequirePermissions('member-card:void')
+  @ApiOperation({
+    summary: '门店作废会员卡',
+    description:
+      '终止卡权益（不是退款）：不发起微信退款 / 储值退款 / 银行转账，不改动关联售卡订单的支付状态、实付金额、支付时间与交易号。' +
+      '原因必填，写入不可变审计流水；存在未结账场次或未释放预扣时拒绝。' +
+      '线下补偿请按门店流程另行处理。所需权限：member-card:void',
+  })
+  @ApiOkResponse({ type: MemberCardDto })
+  voidCard(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: VoidMemberCardDto,
+  ): Promise<MemberCardDto> {
+    return this.memberCardsWriteService.voidCard(user, id, dto);
   }
 }

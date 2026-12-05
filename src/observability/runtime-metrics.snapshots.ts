@@ -1,3 +1,4 @@
+import { getHealthChecks } from './health-checks.state';
 import type { MetricsSnapshot } from './metrics-snapshot.protocol';
 import type { HealthSnapshot } from './observability.protocol';
 import { buildMetricsSummary } from './runtime-metrics.summary';
@@ -378,6 +379,7 @@ export function getRuntimeMetricsSnapshot(): MetricsSnapshot {
     sql: sqlSnapshot,
     redis: redisSnapshot,
     cachePrewarm: cachePrewarmSnapshot,
+    checks: getHealthChecks(),
   };
 }
 
@@ -393,5 +395,6 @@ export function getHealthSnapshot(): HealthSnapshot {
       sqlQueries: runtimeMetricsState.sql.totalQueries,
       redisCalls: runtimeMetricsState.redis.totalCalls,
     },
+    checks: getHealthChecks(),
   };
 }

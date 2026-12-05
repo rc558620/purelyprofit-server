@@ -5,6 +5,7 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -12,11 +13,13 @@ import * as QRCode from 'qrcode';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { recordHealthCheck } from '../../../observability';
 import { isProductionEnvironment } from '../../../shared/qr-public-url.utils';
 import { reportScanQrBaseUrlStatus } from '../../../shared/scan-qr-base-url-status.utils';
 import {
   buildSpaceQrTokenSecrets,
   decryptSpaceQrToken,
+  hashSpaceQrToken,
   resolveSpaceQrTokenKeys,
 } from '../../../shared/space-qr-token-codec.utils';
 import {
@@ -60,9 +63,28 @@ const SPACE_QR_IMAGE_CACHE_TTL_SECONDS = 1800;
 /** 提前刷新窗口：命中超过 10 分钟时后台重渲染，摊开失效时刻 */
 const SPACE_QR_IMAGE_CACHE_REFRESH_AFTER_MS = 600_000;
 
+/**
+ * 启动期密文自检最多扫描的条数。
+ *
+ * 按 `id` 升序取最旧的一批：密钥轮换事故总是「旧密文先坏」，先扫旧的命中率最高，
+ * 同时把超大表的启动开销钉死在 500 次 AES-GCM 解密（微秒级）。
+ */
+const SPACE_QR_KEY_AUDIT_SCAN_LIMIT = 500;
+
+/**
+ * 自检项标识：`/healthz`、`/metrics` 与告警规则都按这个名字匹配，发布后不要改名。
+ * 状态为 `error` 表示「密钥与历史密文不匹配」，需要人工介入（找回旧密钥或轮换）。
+ */
+const SPACE_QR_KEY_HEALTH_CHECK = 'space-qr-encryption-key';
+
+/** 自检复检间隔：运营执行 reencrypt / 轮换后，不必等重启即可恢复绿色。 */
+const SPACE_QR_KEY_AUDIT_REFRESH_MS = 300_000;
+
 @Injectable()
-export class SpaceQrCodeService implements OnModuleInit {
+export class SpaceQrCodeService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SpaceQrCodeService.name);
+  private auditTimer: NodeJS.Timeout | null = null;
+  private auditInFlight = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -80,12 +102,33 @@ export class SpaceQrCodeService implements OnModuleInit {
    * 与桌码共用 `reportScanQrBaseUrlStatus`（同一份 `SCAN_QR_BASE_URL`），
    * 按域名取值去重，两处 service 只播报一次。
    */
-  onModuleInit(): void {
+  async onModuleInit(): Promise<void> {
     reportScanQrBaseUrlStatus(
       this.logger,
       this.configService.get<string>('club.scanQrBaseUrl'),
     );
     this.reportEncryptionKeyStatus();
+    await this.auditStoredCiphertexts();
+    this.scheduleAuditRefresh();
+  }
+
+  onModuleDestroy(): void {
+    if (this.auditTimer) {
+      clearInterval(this.auditTimer);
+      this.auditTimer = null;
+    }
+  }
+
+  /** 周期复检：让运营修复密钥 / 数据后，不需要重启即可恢复绿色。 */
+  private scheduleAuditRefresh(): void {
+    if (this.auditTimer) {
+      return;
+    }
+    this.auditTimer = setInterval(() => {
+      void this.auditStoredCiphertexts();
+    }, SPACE_QR_KEY_AUDIT_REFRESH_MS);
+    // 不阻止进程退出（测试 / 缩容时无副作用）
+    this.auditTimer.unref();
   }
 
   /**
@@ -93,7 +136,7 @@ export class SpaceQrCodeService implements OnModuleInit {
    *
    * 未显式配置 `SPACE_QR_TOKEN_ENCRYPTION_KEY` 时密钥由 JWT_SECRET 派生，
    * JWT_SECRET 轮换会让历史空间码的密文全部解不开 —— 扫码不受影响（走摘要），
-   * 但商家端「预览 / 下载」会退化到历史明文列；等明文列删除后就无法再出图。
+   * 但明文列已删除，商家端「预览 / 下载」只能靠轮换空间码恢复（已印物料作废）。
    */
   private reportEncryptionKeyStatus(): void {
     if (this.configService.get<string>('space.qrTokenEncryptionKey')) {
@@ -102,7 +145,7 @@ export class SpaceQrCodeService implements OnModuleInit {
 
     const message =
       '未配置 SPACE_QR_TOKEN_ENCRYPTION_KEY，空间码加密密钥由 JWT_SECRET 派生：' +
-      'JWT_SECRET 轮换后历史空间码将无法解密，商家端重新出图会回退历史明文列。' +
+      'JWT_SECRET 轮换后历史空间码将无法解密，商家端重新出图会失败且只能轮换空间码。' +
       '请显式配置 32 字节 Base64 密钥（轮换期间可用 ' +
       'SPACE_QR_TOKEN_ENCRYPTION_KEY_PREVIOUS 保留旧密钥）';
 
@@ -111,6 +154,91 @@ export class SpaceQrCodeService implements OnModuleInit {
       return;
     }
     this.logger.warn(message);
+  }
+
+  /**
+   * 启动期密文自检：把「密钥换过、旧密文解不开」从线上事故降级为启动告警。
+   *
+   * 该故障的隐蔽性在于：扫码走 `tokenHash` 完全正常，只有商家点「预览 / 下载」
+   * 才会 500 —— 往往要等到有人在店里重新打印时才暴露。这里在启动时主动验一遍。
+   *
+   * 只告警、不阻断启动：扫码链路不依赖本密钥，让服务起不来比少一张图更糟。
+   */
+  private async auditStoredCiphertexts(): Promise<void> {
+    // 周期任务与手动触发可能重叠，只保留一次在途扫描
+    if (this.auditInFlight) {
+      return;
+    }
+    this.auditInFlight = true;
+    try {
+      await this.reportUndecryptableCiphertexts();
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      // 「检查没跑完」既不能当成正常也不能当成异常结论，单独登记为 unknown 供告警区分
+      recordHealthCheck({
+        name: SPACE_QR_KEY_HEALTH_CHECK,
+        status: 'unknown',
+        details: `audit failed: ${message}`,
+      });
+      this.logger.warn(`空间码密文自检未执行（不影响启动）：${message}`);
+    } finally {
+      this.auditInFlight = false;
+    }
+  }
+
+  private async reportUndecryptableCiphertexts(): Promise<void> {
+    const keys = resolveSpaceQrTokenKeys(
+      readSpaceQrTokenKeyConfig(this.configService),
+    );
+    if (keys.length === 0) {
+      recordHealthCheck({
+        name: SPACE_QR_KEY_HEALTH_CHECK,
+        status: 'unknown',
+        details: 'no encryption key configured',
+      });
+      return;
+    }
+
+    const rows = await this.prisma.spaceQrCode.findMany({
+      where: { tokenCiphertext: { not: null } },
+      select: { spaceId: true, tokenCiphertext: true },
+      orderBy: { id: 'asc' },
+      take: SPACE_QR_KEY_AUDIT_SCAN_LIMIT,
+    });
+
+    const undecryptableSpaceIds = rows
+      .filter(
+        (row) =>
+          row.tokenCiphertext !== null &&
+          decryptSpaceQrToken(row.tokenCiphertext, keys) === null,
+      )
+      .map((row) => row.spaceId);
+    if (undecryptableSpaceIds.length === 0) {
+      recordHealthCheck({
+        name: SPACE_QR_KEY_HEALTH_CHECK,
+        status: 'ok',
+        details: `scanned=${rows.length} undecryptable=0`,
+      });
+      return;
+    }
+
+    recordHealthCheck({
+      name: SPACE_QR_KEY_HEALTH_CHECK,
+      status: 'error',
+      details:
+        `scanned=${rows.length} undecryptable=${undecryptableSpaceIds.length} ` +
+        `spaceIds=${undecryptableSpaceIds.slice(0, 10).join(',')}` +
+        `${undecryptableSpaceIds.length > 10 ? ',...' : ''}`,
+    });
+    this.logger.error(
+      `空间码密钥自检失败：抽查 ${rows.length} 条历史密文，` +
+        `${undecryptableSpaceIds.length} 条无法用当前密钥解密` +
+        `（SPACE_QR_TOKEN_ENCRYPTION_KEY / _PREVIOUS / JWT_SECRET 派生均失败），` +
+        `spaceId: ${undecryptableSpaceIds.slice(0, 10).join(', ')}` +
+        `${undecryptableSpaceIds.length > 10 ? ' ...' : ''}。` +
+        '修复：找回旧密钥填入 SPACE_QR_TOKEN_ENCRYPTION_KEY_PREVIOUS（无需轮换，已印物料保持有效），' +
+        '或执行 pnpm space:qr:keys --rotate-broken --apply 重新生成（已印二维码立即失效）',
+    );
   }
 
   async getPreview(
@@ -278,7 +406,7 @@ export class SpaceQrCodeService implements OnModuleInit {
     const qrCode = await this.findOrCreateQrCodeCiphertext(space);
 
     return {
-      token: this.restoreToken(qrCode.tokenCiphertext),
+      token: this.restoreToken(qrCode.tokenCiphertext, qrCode.tokenHash),
       tokenHash: qrCode.tokenHash,
       space,
     };
@@ -337,8 +465,15 @@ export class SpaceQrCodeService implements OnModuleInit {
    *
    * 解不开必须显式报错而不是出图：密钥轮换后静默出一张空/错内容的图，
    * 商家端显示成功、印出来才扫不出来，那是最难排查的一类事故。
+   *
+   * 解出来的 token 还要和 `tokenHash` 对账：摘要才是扫码查表的键。两者错位时
+   * 图能扫、但会落到别的空间，比出不了图更严重，同样必须拦住。
+   * `tokenHash` 为空的行是「摘要列上线前」的历史数据，没有可比对目标，放行。
    */
-  private restoreToken(tokenCiphertext: string | null): string {
+  private restoreToken(
+    tokenCiphertext: string | null,
+    tokenHash: string | null,
+  ): string {
     if (!tokenCiphertext) {
       throw new InternalServerErrorException(
         '空间码密文缺失，无法重新出图，请轮换空间码后重新下载',
@@ -356,6 +491,13 @@ export class SpaceQrCodeService implements OnModuleInit {
           '配置，或轮换空间码后重新下载',
       );
     }
+
+    if (tokenHash && hashSpaceQrToken(token) !== tokenHash) {
+      throw new InternalServerErrorException(
+        '空间码密文与摘要不一致：出图会指向错误空间，请轮换空间码后重新下载',
+      );
+    }
+
     return token;
   }
 

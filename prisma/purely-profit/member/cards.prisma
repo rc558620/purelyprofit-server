@@ -246,13 +246,20 @@ enum MemberCardKind {
   times
 }
 
-/// 持卡状态：生效中 / 已过期 / 次数用尽 / 已冻结 / 已退款
+/// 持卡状态：生效中 / 已过期 / 次数用尽 / 已冻结 / 已退款 / 已作废
+///
+/// voided（已作废）与 refunded（已退款）是两个**互不替代**的终态：
+/// - refunded 表示资金已按支付链路退回，会员卡退款能力当前未落地（无写入路径）；
+/// - voided 表示门店与顾客线下协商后**终止卡权益**，系统不发起任何退款 / 转账，
+///   也不改动关联售卡订单的支付状态、实付金额、支付时间与交易号。
+/// 两者禁止互相转换：已退款卡不可再作废，已作废卡也不会被置为已退款。
 enum MemberCardStatus {
   active
   expired
   exhausted
   frozen
   refunded
+  voided
 }
 
 /// 卡来源：C 端下单 / 员工线下办卡 / 赠送 / 历史迁移
@@ -282,7 +289,11 @@ enum MemberCardOrderStatus {
 }
 
 /// 流水变更类型：reserve=开台预扣 consume=结账确认 release=取消释放
-/// purchase=购卡 refund=退款 expire=到期 adjust=手动调整 gift=赠送
+/// purchase=购卡 refund=退款 expire=到期 adjust=手动调整 gift=赠送 void=门店作废
+///
+/// void 是权益终止事件而非资金事件：deltaTimes 恒为 0（作废不改变已用 / 剩余次数），
+/// 作废原因写入 remark，操作人与时间由 operatorStaffId / operatorName / createdAt 快照，
+/// 关联售卡订单写入 relatedOrderId 用于追溯一单多卡的作废范围。
 enum MemberCardChangeType {
   reserve
   consume
@@ -292,6 +303,7 @@ enum MemberCardChangeType {
   expire
   adjust
   gift
+  void
 }
 
 /// 流水状态：仅 reserve 会停留在 pending

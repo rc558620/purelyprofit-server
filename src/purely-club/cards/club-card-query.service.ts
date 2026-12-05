@@ -219,7 +219,10 @@ export class ClubCardQueryService {
     now: Date,
   ): Prisma.MemberCardWhereInput[] {
     // 已退款的卡不属于「我的卡包」：前端状态枚举也没有 refunded，
-    // 不显式筛选时默认隐藏，按状态筛选时才放开
+    // 不显式筛选时默认隐藏，按状态筛选时才放开。
+    //
+    // 作废卡（voided）**不隐藏**：它保留为不可用历史卡，会员需要能看到
+    // 「这张卡为什么不能用了」，卡凭空消失会被当成系统丢数据。
     return [
       status
         ? (buildMemberCardStatusWhere(toDbCardStatus(status), now) ?? {})

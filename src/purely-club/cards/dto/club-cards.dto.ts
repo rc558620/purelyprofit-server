@@ -204,9 +204,11 @@ export class ClubMemberCardUsageRecordDto {
   id: string;
 
   @ApiProperty({
-    enum: ['issue', 'consume', 'release', 'adjust', 'expire'],
+    enum: ['issue', 'consume', 'release', 'adjust', 'expire', 'void'],
     example: 'consume',
-    description: 'adjust=门店手动调次，expire=到期失效，均与办卡区分展示',
+    description:
+      'adjust=门店手动调次，expire=到期失效，void=门店作废，均与办卡区分展示。' +
+      '作废记录只返回固定文案，不下发门店内部原因与操作人',
   })
   type: ClubMemberCardUsageTypeValue;
 
@@ -244,8 +246,11 @@ export class ClubMemberCardDto {
   kind: (typeof CLUB_CARD_KINDS)[number];
 
   @ApiProperty({
-    enum: ['active', 'expired', 'usedUp', 'frozen', 'refunded'],
+    enum: ['active', 'expired', 'usedUp', 'frozen', 'refunded', 'voided'],
     example: 'active',
+    description:
+      'voided=门店已作废（权益终止，卡不可再用于开台核销）；' +
+      '该状态不代表退款，系统不执行也不确认线下转账',
   })
   status: ClubMemberCardStatusValue;
 

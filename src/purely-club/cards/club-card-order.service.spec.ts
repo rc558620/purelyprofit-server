@@ -97,7 +97,8 @@ describe('ClubCardOrderService（并行化后契约不变）', () => {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
     },
-    memberCard: { findFirst: jest.fn() },
+    // count：订单卡片处置聚合（卡总数 / 作废卡数）用
+    memberCard: { findFirst: jest.fn(), count: jest.fn().mockResolvedValue(0) },
   };
   const contextService = {
     assertStoreMatches: jest.fn(),

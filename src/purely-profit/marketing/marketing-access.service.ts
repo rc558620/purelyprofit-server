@@ -13,7 +13,8 @@ export type MarketingPermission =
   | 'marketing:view'
   | 'marketing:manage'
   | 'member-card:view'
-  | 'member-card:manage';
+  | 'member-card:manage'
+  | 'member-card:void';
 
 @Injectable()
 export class MarketingAccessService {

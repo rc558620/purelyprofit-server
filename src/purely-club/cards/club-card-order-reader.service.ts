@@ -86,6 +86,7 @@ export class ClubCardOrderReaderService {
     return toOrderView({
       order,
       cardId: await this.findFirstCardId(order.id),
+      cardAggregate: await this.findCardAggregate(order.id),
     });
   }
 
@@ -108,6 +109,22 @@ export class ClubCardOrderReaderService {
       select: { id: true },
     });
     return card ? String(card.id) : null;
+  }
+
+  /**
+   * 订单关联卡的处置聚合（卡总数 / 作废卡数）。
+   *
+   * 只统计数量，**不返回作废原因与操作人**：会员端不得看到门店内部备注与员工身份。
+   * 作废不改动订单支付状态，因此该聚合与订单 `status` 独立表达。
+   */
+  async findCardAggregate(
+    orderId: number,
+  ): Promise<{ cardCount: number; voidedCardCount: number }> {
+    const [cardCount, voidedCardCount] = await Promise.all([
+      this.prisma.memberCard.count({ where: { orderId } }),
+      this.prisma.memberCard.count({ where: { orderId, status: 'voided' } }),
+    ]);
+    return { cardCount, voidedCardCount };
   }
 
   private buildOrderNotFoundError(): NotFoundException {

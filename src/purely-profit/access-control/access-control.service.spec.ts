@@ -103,6 +103,8 @@ describe('AccessControlService', () => {
       // 会员卡：店长可只读持卡/售卡订单，并维护卡模板与手动调次
       'member-card:view',
       'member-card:manage',
+      // 会员卡作废：不可逆的权益终止，仅店主与非餐饮店长持有
+      'member-card:void',
       'commission:view',
       'commission:manage',
       'service-call:view',

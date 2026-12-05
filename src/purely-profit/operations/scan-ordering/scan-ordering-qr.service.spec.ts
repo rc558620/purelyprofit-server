@@ -5,9 +5,25 @@ import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RedisService } from '../../../redis/redis.service';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
+import { getHealthChecks, resetHealthChecks } from '../../../observability';
+import { isProductionEnvironment } from '../../../shared/qr-public-url.utils';
 import { ScanOrderingQrService } from './scan-ordering-qr.service';
 import { ScanOrderingQrStore } from './scan-ordering-qr.store';
 import { ScanOrderingQrTokenService } from './scan-ordering-qr-token.service';
+
+// 用 mock 切换生产环境判定，避免在测试中改写环境变量（业务代码不得直接读取环境变量）。
+jest.mock('../../../shared/qr-public-url.utils', () => {
+  const actual = jest.requireActual<
+    typeof import('../../../shared/qr-public-url.utils')
+  >('../../../shared/qr-public-url.utils');
+  const isProduction = jest.fn(() => false);
+  return {
+    ...actual,
+    isProductionEnvironment: isProduction,
+    resolveAllowPrivateNetwork: (override?: boolean): boolean =>
+      override ?? !isProduction(),
+  };
+});
 
 /**
  * 桌码二维码「长期有效性」保护测试。
@@ -70,8 +86,12 @@ describe('ScanOrderingQrService - 已印刷物料保护', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(isProductionEnvironment).mockReturnValue(false);
+    resetHealthChecks();
     commerceAccessService.resolveSingleStoreId.mockResolvedValue(1);
     prismaService.scanOrderingTable.findFirst.mockResolvedValue({ id: 1 });
+    // 启动自检默认「库里没有历史密文」，避免污染各用例的日志断言
+    prismaService.scanOrderingTableQrCode.findMany.mockResolvedValue([]);
   });
 
   describe('载荷为空时拒绝出图', () => {
@@ -83,6 +103,7 @@ describe('ScanOrderingQrService - 已印刷物料保护', () => {
         id: 10,
         version: 1,
         // 非法 token：buildScanOrderingTableQrPayload 会返回空串
+        tokenHash: createHash('sha256').update('short').digest('hex'),
         tokenCiphertext: encrypt('short', key),
       });
 
@@ -101,6 +122,7 @@ describe('ScanOrderingQrService - 已印刷物料保护', () => {
       prismaService.scanOrderingTableQrCode.findFirst.mockResolvedValue({
         id: 10,
         version: 1,
+        tokenHash: createHash('sha256').update(TABLE_TOKEN).digest('hex'),
         tokenCiphertext: encrypt(TABLE_TOKEN, previousKey),
       });
 
@@ -119,6 +141,7 @@ describe('ScanOrderingQrService - 已印刷物料保护', () => {
       prismaService.scanOrderingTableQrCode.findFirst.mockResolvedValue({
         id: 10,
         version: 1,
+        tokenHash: createHash('sha256').update(TABLE_TOKEN).digest('hex'),
         tokenCiphertext: encrypt(TABLE_TOKEN, randomBytes(32)),
       });
 
@@ -154,17 +177,48 @@ describe('ScanOrderingQrService - 已印刷物料保护', () => {
       );
       logger.mockRestore();
     });
+
+    it('密文与 tokenHash 错位时拒绝出图（图能扫但会解析到别的桌码）', async () => {
+      const currentKey = randomBytes(32);
+      prismaService.scanOrderingTableQrCode.findFirst.mockResolvedValue({
+        id: 10,
+        version: 1,
+        tokenHash: createHash('sha256')
+          .update('another-table-token')
+          .digest('hex'),
+        tokenCiphertext: encrypt(TABLE_TOKEN, currentKey),
+      });
+
+      const logger = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+      const service = await buildService({
+        'scanOrdering.qrTokenEncryptionKey': currentKey.toString('base64'),
+      });
+
+      let caught: unknown;
+      try {
+        await service.getCurrentQrCode({} as never, 1);
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(InternalServerErrorException);
+      const response = (
+        caught as InternalServerErrorException
+      ).getResponse() as { message: string; code: string };
+      expect(response.code).toBe('SCAN_QR_TOKEN_HASH_MISMATCH');
+      expect(response.message).toContain('轮换二维码');
+      expect(logger).toHaveBeenCalledWith(
+        expect.stringContaining('密文与摘要错位'),
+      );
+      logger.mockRestore();
+    });
   });
 
   describe('onModuleInit 配置告警', () => {
-    const originalNodeEnv = process.env.NODE_ENV;
-
-    afterEach(() => {
-      process.env.NODE_ENV = originalNodeEnv;
-    });
-
     it('域名非法被静默回退时记 error', async () => {
-      process.env.NODE_ENV = 'production';
+      jest.mocked(isProductionEnvironment).mockReturnValue(true);
       const logger = jest
         .spyOn(Logger.prototype, 'error')
         .mockImplementation(() => undefined);
@@ -173,7 +227,7 @@ describe('ScanOrderingQrService - 已印刷物料保护', () => {
         'club.scanQrBaseUrl': 'http://localhost:3000',
         'scanOrdering.qrTokenEncryptionKey': randomBytes(32).toString('base64'),
       });
-      service.onModuleInit();
+      await service.onModuleInit();
 
       expect(logger).toHaveBeenCalledWith(
         expect.stringContaining('SCAN_QR_BASE_URL'),
@@ -182,7 +236,7 @@ describe('ScanOrderingQrService - 已印刷物料保护', () => {
     });
 
     it('生产环境未显式配置加密密钥时记 error', async () => {
-      process.env.NODE_ENV = 'production';
+      jest.mocked(isProductionEnvironment).mockReturnValue(true);
       const logger = jest
         .spyOn(Logger.prototype, 'error')
         .mockImplementation(() => undefined);
@@ -191,12 +245,173 @@ describe('ScanOrderingQrService - 已印刷物料保护', () => {
         'club.scanQrBaseUrl': 'https://scan.purelyprofit.com',
         'jwt.secret': JWT_SECRET,
       });
-      service.onModuleInit();
+      await service.onModuleInit();
 
       expect(logger).toHaveBeenCalledWith(
         expect.stringContaining('SCAN_ORDERING_QR_TOKEN_ENCRYPTION_KEY'),
       );
       logger.mockRestore();
+    });
+  });
+
+  describe('onModuleInit 密文自检（密钥轮换事故提前暴露）', () => {
+    const currentKey = randomBytes(32);
+    const hashOf = (token: string): string =>
+      createHash('sha256').update(token).digest('hex');
+
+    it('历史桌码解不开时记 error，并登记健康检查 error', async () => {
+      prismaService.scanOrderingTableQrCode.findMany.mockResolvedValue([
+        {
+          id: 1,
+          tableId: 41,
+          tokenHash: hashOf(TABLE_TOKEN),
+          tokenCiphertext: encrypt(TABLE_TOKEN, randomBytes(32)),
+        },
+        {
+          id: 2,
+          tableId: 42,
+          tokenHash: hashOf(TABLE_TOKEN),
+          tokenCiphertext: encrypt(TABLE_TOKEN, currentKey),
+        },
+      ]);
+      const logger = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+
+      const service = await buildService({
+        'club.scanQrBaseUrl': 'https://scan.purelyprofit.com',
+        'scanOrdering.qrTokenEncryptionKey': currentKey.toString('base64'),
+      });
+      await service.onModuleInit();
+
+      expect(logger).toHaveBeenCalledWith(
+        expect.stringContaining('桌码密钥自检失败'),
+      );
+      expect(logger).toHaveBeenCalledWith(
+        expect.stringContaining('tableId: 41'),
+      );
+      // 只审计当前有效桌码：已作废的历史版本按设计留在旧密钥下，不应永远报警
+      expect(
+        prismaService.scanOrderingTableQrCode.findMany,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { tokenCiphertext: { not: null }, status: 'active' },
+        }),
+      );
+      expect(getHealthChecks()).toContainEqual(
+        expect.objectContaining({
+          name: 'scan-ordering-qr-encryption-key',
+          status: 'error',
+          details: expect.stringContaining('undecryptable=1'),
+        }),
+      );
+      logger.mockRestore();
+    });
+
+    it('密文与摘要错位时登记 error（能出图但会扫错桌）', async () => {
+      prismaService.scanOrderingTableQrCode.findMany.mockResolvedValue([
+        {
+          id: 2,
+          tableId: 42,
+          tokenHash: hashOf('another-table-token'),
+          tokenCiphertext: encrypt(TABLE_TOKEN, currentKey),
+        },
+      ]);
+      const logger = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+
+      const service = await buildService({
+        'club.scanQrBaseUrl': 'https://scan.purelyprofit.com',
+        'scanOrdering.qrTokenEncryptionKey': currentKey.toString('base64'),
+      });
+      await service.onModuleInit();
+
+      expect(getHealthChecks()).toContainEqual(
+        expect.objectContaining({
+          name: 'scan-ordering-qr-encryption-key',
+          status: 'error',
+          details: expect.stringContaining('hashMismatch=1'),
+        }),
+      );
+      logger.mockRestore();
+    });
+
+    it('全部桌码可解密时登记 ok', async () => {
+      prismaService.scanOrderingTableQrCode.findMany.mockResolvedValue([
+        {
+          id: 2,
+          tableId: 42,
+          tokenHash: hashOf(TABLE_TOKEN),
+          tokenCiphertext: encrypt(TABLE_TOKEN, currentKey),
+        },
+      ]);
+      const logger = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+
+      const service = await buildService({
+        'club.scanQrBaseUrl': 'https://scan.purelyprofit.com',
+        'scanOrdering.qrTokenEncryptionKey': currentKey.toString('base64'),
+      });
+      await service.onModuleInit();
+
+      expect(logger).not.toHaveBeenCalled();
+      expect(getHealthChecks()).toContainEqual(
+        expect.objectContaining({
+          name: 'scan-ordering-qr-encryption-key',
+          status: 'ok',
+        }),
+      );
+      logger.mockRestore();
+    });
+
+    it('周期性复检：修复后无需重启即可恢复绿色', async () => {
+      const service = await buildService({
+        'club.scanQrBaseUrl': 'https://scan.purelyprofit.com',
+        'scanOrdering.qrTokenEncryptionKey': currentKey.toString('base64'),
+      });
+      jest.useFakeTimers();
+      try {
+        await service.onModuleInit();
+        const callsAfterInit =
+          prismaService.scanOrderingTableQrCode.findMany.mock.calls.length;
+
+        await jest.advanceTimersByTimeAsync(300_000);
+
+        expect(
+          prismaService.scanOrderingTableQrCode.findMany.mock.calls.length,
+        ).toBe(callsAfterInit + 1);
+      } finally {
+        service.onModuleDestroy();
+        jest.useRealTimers();
+      }
+    });
+
+    it('自检查询失败只记 warn，不阻断启动', async () => {
+      prismaService.scanOrderingTableQrCode.findMany.mockRejectedValue(
+        new Error('db down'),
+      );
+      const warnLogger = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+
+      const service = await buildService({
+        'club.scanQrBaseUrl': 'https://scan.purelyprofit.com',
+        'scanOrdering.qrTokenEncryptionKey': currentKey.toString('base64'),
+      });
+
+      await expect(service.onModuleInit()).resolves.toBeUndefined();
+      expect(warnLogger).toHaveBeenCalledWith(
+        expect.stringContaining('db down'),
+      );
+      expect(getHealthChecks()).toContainEqual(
+        expect.objectContaining({
+          name: 'scan-ordering-qr-encryption-key',
+          status: 'unknown',
+        }),
+      );
+      warnLogger.mockRestore();
     });
   });
 });

@@ -19,7 +19,11 @@ import type {
   MemberCardTransactionsResponseDto,
 } from './dto/member-card.response.dto';
 import { MEMBER_CARD_CUSTOMER_SEARCH_LIMIT } from './member-card.constants';
-import { mapMemberCard, mapMemberCardTransaction } from './member-card.mapper';
+import {
+  mapMemberCard,
+  mapMemberCardTransaction,
+  type MemberCardVoidSnapshot,
+} from './member-card.mapper';
 import { buildMemberCardStatusWhere } from './member-card-status.query';
 
 /**
@@ -217,10 +221,59 @@ export class MemberCardsService {
       select: { id: true, name: true, phone: true },
     });
     const customerMap = new Map(customers.map((item) => [item.id, item]));
+    const voidMap = await this.loadVoidSnapshots(rows);
 
     return rows.map((row) =>
-      mapMemberCard(row, customerMap.get(row.customerId), nowMs),
+      mapMemberCard(
+        row,
+        customerMap.get(row.customerId),
+        nowMs,
+        voidMap.get(row.id),
+      ),
     );
+  }
+
+  /**
+   * 批量读取作废审计快照（只查已作废的卡，未作废卡不产生任何 IO）。
+   *
+   * 作废是幂等终态，一张卡至多一条有效 void 流水；按 cardId 取最新一条即可。
+   * 原因与操作人属门店内部审计信息，只在商家端 DTO 下发。
+   */
+  private async loadVoidSnapshots(
+    rows: MemberCard[],
+  ): Promise<Map<number, MemberCardVoidSnapshot>> {
+    const voidedIds = rows
+      .filter((row) => row.status === 'voided')
+      .map((row) => row.id);
+    if (voidedIds.length === 0) {
+      return new Map();
+    }
+
+    const voids = await this.prisma.memberCardTransaction.findMany({
+      where: { cardId: { in: voidedIds }, changeType: 'void' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        cardId: true,
+        remark: true,
+        operatorName: true,
+        createdAt: true,
+      },
+    });
+
+    const map = new Map<number, MemberCardVoidSnapshot>();
+    for (const row of voids) {
+      // 倒序遍历，先写入的即最新一条；后续同卡记录不覆盖
+      if (map.has(row.cardId)) {
+        continue;
+      }
+      map.set(row.cardId, {
+        voidedAt: row.createdAt.getTime(),
+        reason: row.remark ?? '',
+        operatorName: row.operatorName,
+      });
+    }
+
+    return map;
   }
 
   private async buildCardDto(card: MemberCard): Promise<MemberCardDto> {

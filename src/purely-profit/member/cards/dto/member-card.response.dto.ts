@@ -140,6 +140,31 @@ export class MemberCardDto {
   })
   @IsInt()
   createdAt: number;
+
+  @ApiPropertyOptional({
+    example: 1716000000000,
+    description: '作废时间（毫秒时间戳），仅已作废卡有值',
+  })
+  @IsOptional()
+  @IsInt()
+  voidedAt?: number;
+
+  @ApiPropertyOptional({
+    example: '顾客协商一致，门店已按线下流程另行补偿',
+    description: '作废原因（门店内部审计信息，仅商家端可见，不得下发会员端）',
+  })
+  @IsOptional()
+  @IsString()
+  voidReason?: string;
+
+  @ApiPropertyOptional({
+    example: '李四',
+    description:
+      '作废操作人姓名快照（门店内部审计信息，仅商家端可见，不得下发会员端）',
+  })
+  @IsOptional()
+  @IsString()
+  voidOperatorName?: string;
 }
 
 /** 核销流水：只读追加记录，`relatedSpaceName` 为台位名称快照 */

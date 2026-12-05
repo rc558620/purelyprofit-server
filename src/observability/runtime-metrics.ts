@@ -1,4 +1,9 @@
 export {
+  getHealthChecks,
+  recordHealthCheck,
+  resetHealthChecks,
+} from './health-checks.state';
+export {
   recordCachePrewarmCycle,
   recordHttpRequest,
   recordRedisOperation,

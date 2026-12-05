@@ -117,6 +117,10 @@ export const GENERAL_MANAGER_SUB_ACCOUNT_PERMISSIONS = [
   // 会员卡（空间管理设置面板入口：持卡/售卡订单只读 + 卡模板维护与手动调次）
   'member-card:view',
   'member-card:manage',
+  // 会员卡作废：不可逆的权益终止，仅店主（通配）与非餐饮店长持有。
+  // 收银员 / 财务 / 餐饮店长一律不授予——作废涉及线下补偿协商，
+  // 误操作无法回滚，不能与可逆的调次共用 member-card:manage。
+  'member-card:void',
   // 服务人员提成（配置与明细，非餐饮门店店长专用）
   'commission:view',
   'commission:manage',

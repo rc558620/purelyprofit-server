@@ -98,6 +98,8 @@ describe('AppController', () => {
           sqlQueries: 0,
           redisCalls: 0,
         },
+        // 自检项是告警判定依据：进程存活时也要能看到业务侧检查结论
+        checks: expect.any(Array),
       });
     });
 

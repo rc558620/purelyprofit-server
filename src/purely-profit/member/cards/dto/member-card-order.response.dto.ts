@@ -13,9 +13,11 @@ import {
   MEMBER_CARD_KIND_VALUES,
   MEMBER_CARD_ORDER_SOURCE_VALUES,
   MEMBER_CARD_ORDER_STATUS_VALUES,
+  MEMBER_CARD_ORDER_VOID_STATUS_VALUES,
   type MemberCardKindValue,
   type MemberCardOrderSourceValue,
   type MemberCardOrderStatusValue,
+  type MemberCardOrderVoidStatusValue,
 } from '../member-card.constants';
 
 /**
@@ -24,7 +26,10 @@ import {
  * - 卡名称 / 卡类型为下单时的快照，模板改名不影响历史单据；
  * - `amount` 为本单实付（元），与 `quantity` 相乘关系不保证（线下折扣 / 赠送）；
  * - `customerPhone` 为完整号码，未留号码时不下发；
- * - `paidAt` 仅已支付单据有值，未支付单据前端回落 `createdAt` 展示。
+ * - `paidAt` 仅已支付单据有值，未支付单据前端回落 `createdAt` 展示；
+ * - `cardCount` / `voidedCardCount` / `voidStatus` 是**卡片处置聚合**，
+ *   与 `status`（支付事实）完全独立：作废不回写订单支付状态，
+ *   一单多卡部分作废时 `status` 仍如实显示原支付状态。
  */
 export class MemberCardOrderDto {
   @ApiProperty({ example: '1', description: '售卡订单 ID' })
@@ -66,10 +71,31 @@ export class MemberCardOrderDto {
   @ApiProperty({
     example: 'paid',
     enum: MEMBER_CARD_ORDER_STATUS_VALUES,
-    description: '订单状态',
+    description: '订单支付状态（作废不会改动此字段）',
   })
   @IsIn(MEMBER_CARD_ORDER_STATUS_VALUES)
   status: MemberCardOrderStatusValue;
+
+  @ApiProperty({
+    example: 2,
+    description: '本单已生成的关联卡总数（未落账订单为 0）',
+  })
+  @IsInt()
+  cardCount: number;
+
+  @ApiProperty({ example: 1, description: '本单关联卡中已作废的卡数量' })
+  @IsInt()
+  voidedCardCount: number;
+
+  @ApiProperty({
+    example: 'partial',
+    enum: MEMBER_CARD_ORDER_VOID_STATUS_VALUES,
+    description:
+      '卡片处置聚合：none=无作废卡 / partial=部分作废 / all=全部作废。' +
+      '该字段表达卡片处置，不代表订单退款',
+  })
+  @IsIn(MEMBER_CARD_ORDER_VOID_STATUS_VALUES)
+  voidStatus: MemberCardOrderVoidStatusValue;
 
   @ApiPropertyOptional({ example: '张三', description: '顾客姓名快照' })
   @IsOptional()

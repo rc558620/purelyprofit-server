@@ -50,6 +50,28 @@ health="$(curl -fsS --max-time "${TIMEOUT_SECONDS}" "${BASE_URL}/healthz")" ||
   fail '/healthz 请求失败'
 printf '%s\n' "${health}"
 
+# 启动自检项（如「空间码加密密钥与历史密文是否匹配」）：error 直接阻断上线，
+# unknown 说明检查没跑完，需人工确认但不阻断（依赖是否就绪由 /readyz 兜底）。
+printf '%s' "${health}" | node -e '
+  const chunks = [];
+  process.stdin.on("data", (chunk) => chunks.push(chunk));
+  process.stdin.on("end", () => {
+    const payload = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+    const checks = payload.checks ?? [];
+
+    const failed = checks.filter((item) => item.status === "error");
+    if (failed.length > 0) {
+      console.error(`自检项异常: ${JSON.stringify(failed)}`);
+      process.exit(1);
+    }
+
+    const unknown = checks.filter((item) => item.status === "unknown");
+    if (unknown.length > 0) {
+      console.error(`自检项未完成（需人工确认）: ${JSON.stringify(unknown)}`);
+    }
+  });
+'
+
 # ── 3. 依赖就绪检查 ──────────────────────────────────────────────────────
 log '==> 检查 /readyz'
 ready="$(curl -fsS --max-time "${TIMEOUT_SECONDS}" "${BASE_URL}/readyz")" ||

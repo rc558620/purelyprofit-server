@@ -6,6 +6,7 @@ import * as QRCode from 'qrcode';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { getHealthChecks, resetHealthChecks } from '../../../observability';
 import {
   decryptSpaceQrToken,
   encryptSpaceQrToken,
@@ -42,6 +43,7 @@ describe('SpaceQrCodeService - 已印刷物料保护', () => {
     spaceQrCode: {
       upsert: jest.fn(),
       findUnique: jest.fn(),
+      findMany: jest.fn(),
       create: jest.fn(),
     },
   };
@@ -95,6 +97,7 @@ describe('SpaceQrCodeService - 已印刷物料保护', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    resetHealthChecks();
     prisma.space.findFirst.mockResolvedValue({
       id: 7,
       name: 'A03',
@@ -106,6 +109,8 @@ describe('SpaceQrCodeService - 已印刷物料保护', () => {
       tokenHash: hashSpaceQrToken(SPACE_TOKEN),
     });
     mockStoredQrCode(SPACE_TOKEN);
+    // 启动自检默认「库里没有历史密文」，避免污染各用例的日志断言
+    prisma.spaceQrCode.findMany.mockResolvedValue([]);
     toDataURL.mockResolvedValue('data:image/png;base64,stub');
     toBuffer.mockResolvedValue(Buffer.from('stub'));
   });
@@ -313,6 +318,31 @@ describe('SpaceQrCodeService - 已印刷物料保护', () => {
         content: `${BASE_URL}/p/${SPACE_TOKEN}`,
       });
     });
+
+    it('密文与 tokenHash 错位时拒绝出图（图能扫但会进错空间）', async () => {
+      prisma.spaceQrCode.findUnique.mockResolvedValue({
+        tokenCiphertext: encryptSpaceQrToken(SPACE_TOKEN, KEY),
+        tokenHash: hashSpaceQrToken('another-space-token'),
+      });
+      const service = await buildService({ 'club.scanQrBaseUrl': BASE_URL });
+
+      await expect(service.getPreview(user, 7)).rejects.toThrow(
+        /密文与摘要不一致/,
+      );
+      expect(toDataURL).not.toHaveBeenCalled();
+    });
+
+    it('tokenHash 为空的历史行不做摘要比对，仍可出图', async () => {
+      prisma.spaceQrCode.findUnique.mockResolvedValue({
+        tokenCiphertext: encryptSpaceQrToken(SPACE_TOKEN, KEY),
+        tokenHash: null,
+      });
+      const service = await buildService({ 'club.scanQrBaseUrl': BASE_URL });
+
+      await expect(service.getPreview(user, 7)).resolves.toMatchObject({
+        content: `${BASE_URL}/p/${SPACE_TOKEN}`,
+      });
+    });
   });
 
   describe('onModuleInit 配置告警', () => {
@@ -322,7 +352,7 @@ describe('SpaceQrCodeService - 已印刷物料保护', () => {
         .mockImplementation(() => undefined);
 
       const service = await buildService({ 'club.scanQrBaseUrl': '' });
-      service.onModuleInit();
+      await service.onModuleInit();
 
       expect(logger).toHaveBeenCalledWith(
         expect.stringContaining('SCAN_QR_BASE_URL'),
@@ -339,7 +369,7 @@ describe('SpaceQrCodeService - 已印刷物料保护', () => {
       const service = await buildService({
         'club.scanQrBaseUrl': 'scan.purelyprofit.com',
       });
-      service.onModuleInit();
+      await service.onModuleInit();
 
       expect(logger).toHaveBeenCalledWith(
         expect.stringContaining('SCAN_QR_BASE_URL'),
@@ -357,7 +387,7 @@ describe('SpaceQrCodeService - 已印刷物料保护', () => {
         'space.qrTokenEncryptionKey': '',
         'jwt.secret': 'test-jwt-secret',
       });
-      service.onModuleInit();
+      await service.onModuleInit();
 
       expect(logger).toHaveBeenCalledWith(
         expect.stringContaining('SPACE_QR_TOKEN_ENCRYPTION_KEY'),
@@ -377,7 +407,7 @@ describe('SpaceQrCodeService - 已印刷物料保护', () => {
         'club.scanQrBaseUrl': BASE_URL,
         'space.qrTokenEncryptionKey': KEY.toString('base64'),
       });
-      service.onModuleInit();
+      await service.onModuleInit();
 
       expect(logger).not.toHaveBeenCalledWith(
         expect.stringContaining('SPACE_QR_TOKEN_ENCRYPTION_KEY'),
@@ -387,6 +417,94 @@ describe('SpaceQrCodeService - 已印刷物料保护', () => {
       );
       logger.mockRestore();
       errorLogger.mockRestore();
+    });
+  });
+
+  describe('onModuleInit 密文自检（密钥轮换事故提前暴露）', () => {
+    it('历史密文解不开时记 error，并给出受影响空间与修复命令', async () => {
+      prisma.spaceQrCode.findMany.mockResolvedValue([
+        {
+          spaceId: 3,
+          tokenCiphertext: encryptSpaceQrToken(SPACE_TOKEN, randomBytes(32)),
+        },
+        { spaceId: 4, tokenCiphertext: encryptSpaceQrToken(SPACE_TOKEN, KEY) },
+      ]);
+      const errorLogger = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+
+      const service = await buildService({
+        'club.scanQrBaseUrl': BASE_URL,
+        'space.qrTokenEncryptionKey': KEY.toString('base64'),
+      });
+      await service.onModuleInit();
+
+      expect(errorLogger).toHaveBeenCalledWith(
+        expect.stringContaining('空间码密钥自检失败'),
+      );
+      expect(errorLogger).toHaveBeenCalledWith(
+        expect.stringContaining('spaceId: 3'),
+      );
+      expect(errorLogger).toHaveBeenCalledWith(
+        expect.stringContaining('pnpm space:qr:keys --rotate-broken'),
+      );
+      expect(getHealthChecks()).toContainEqual(
+        expect.objectContaining({
+          name: 'space-qr-encryption-key',
+          status: 'error',
+        }),
+      );
+      errorLogger.mockRestore();
+    });
+
+    it('密文全部可由当前密钥解密时不记 error', async () => {
+      prisma.spaceQrCode.findMany.mockResolvedValue([
+        { spaceId: 3, tokenCiphertext: encryptSpaceQrToken(SPACE_TOKEN, KEY) },
+      ]);
+      const errorLogger = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => undefined);
+
+      const service = await buildService({
+        'club.scanQrBaseUrl': BASE_URL,
+        'space.qrTokenEncryptionKey': KEY.toString('base64'),
+      });
+      await service.onModuleInit();
+
+      expect(errorLogger).not.toHaveBeenCalled();
+      expect(getHealthChecks()).toContainEqual(
+        expect.objectContaining({
+          name: 'space-qr-encryption-key',
+          status: 'ok',
+        }),
+      );
+      errorLogger.mockRestore();
+    });
+
+    it('自检查询失败只记 warn，不阻断启动', async () => {
+      prisma.spaceQrCode.findMany.mockRejectedValue(new Error('db down'));
+      const warnLogger = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+
+      const service = await buildService({
+        'club.scanQrBaseUrl': BASE_URL,
+        'space.qrTokenEncryptionKey': KEY.toString('base64'),
+      });
+
+      await expect(service.onModuleInit()).resolves.toBeUndefined();
+      expect(warnLogger).toHaveBeenCalledWith(
+        expect.stringContaining('db down'),
+      );
+      // 检查没跑完不等于检查通过：登记为 unknown，告警规则应与 error 区分处理
+      expect(getHealthChecks()).toContainEqual(
+        expect.objectContaining({
+          name: 'space-qr-encryption-key',
+          status: 'unknown',
+          details: expect.stringContaining('db down'),
+        }),
+      );
+      warnLogger.mockRestore();
     });
   });
 });

@@ -81,6 +81,26 @@ const hasPendingReserveTimes = async (
 };
 
 /**
+ * 对持卡行加排他锁，串行化「结账核销」与「门店作废」。
+ *
+ * 为什么必须加锁：「确认预扣」分支只改流水状态 + 递增 usedTimes，
+ * 不带任何卡状态条件；「当场扣次」虽有 status = active 条件，
+ * 但只读复核（resolveCheckoutMemberCard）在 READ COMMITTED 下读到的是
+ * 作废提交前的快照。两侧都不加锁就会出现「卡已作废、结账仍核销成功」。
+ * 加锁后与作废事务在同一张卡上串行：作废先提交则结账必然读到 voided 而拒绝；
+ * 结账先提交则作废等待后必然看到 pending 预扣 / 活动场次而拒绝。
+ */
+const lockMemberCardRow = async (
+  tx: Prisma.TransactionClient,
+  cardId: number,
+  storeId: number,
+): Promise<void> => {
+  await tx.$queryRaw<Array<{ id: number }>>`
+    SELECT id FROM member_cards WHERE id = ${cardId} AND store_id = ${storeId} FOR UPDATE
+  `;
+};
+
+/**
  * 结账前复核会员卡（只读）。
  *
  * 与开台侧 assertMemberCardUsable 的差异：结账不再校验星期 / 人数 / 空间类型
@@ -108,6 +128,9 @@ export async function resolveCheckoutMemberCard(
   if (params.customerId === null) {
     throw new BadRequestException('该场次未识别会员，无法使用会员卡抵扣');
   }
+
+  // 先锁卡行再复核：与门店作废互斥，避免「复核通过后卡被作废、结账仍核销成功」
+  await lockMemberCardRow(tx, cardId, params.storeId);
 
   const card = await tx.memberCard.findFirst({
     where: { id: cardId },
@@ -146,7 +169,8 @@ export async function resolveCheckoutMemberCard(
       : false;
 
   // 开台绑定的卡允许「操作中自然到期 / 被巡检置为 expired」后按开台时刻确认；
-  // 冻结、退款仍拒绝：这两类状态需要先释放预扣，不能继续核销。
+  // 冻结、退款、**作废**仍拒绝：这三类都是需要先释放预扣的处置态，不能继续核销。
+  // 作废尤其不能放行——它是权益终止终态，放行等于让已作废的卡继续产生核销事实。
   const expiredAfterOpen =
     boundAtOpen && card.status === 'expired' && card.expiresAt !== null;
   if (card.status !== 'active' && !expiredAfterOpen) {
@@ -203,6 +227,10 @@ export async function resolveCheckoutMemberCard(
  *
  * 条件更新只命中 pending 行：结账重试 / 并发二次确认时命中 0 行，
  * 不会重复递增 usedTimes，也不会改 already-done 流水的销售单号。
+ *
+ * 卡行更新带 status: { not: 'voided' } 作为防御纵深：正常链路已由
+ * resolveCheckoutMemberCard 的行锁 + 状态复核拦住作废卡，这里再挡一层，
+ * 保证即使调用方绕过复核直接调本函数，作废卡也不会被确认核销。
  */
 const confirmMemberCardReservation = async (
   tx: Prisma.TransactionClient,
@@ -226,10 +254,13 @@ const confirmMemberCardReservation = async (
     return;
   }
 
-  await tx.memberCard.updateMany({
-    where: { id: params.snapshot.cardId },
+  const updated = await tx.memberCard.updateMany({
+    where: { id: params.snapshot.cardId, status: { not: 'voided' } },
     data: { usedTimes: { increment: confirmedTimes } },
   });
+  if (updated.count !== 1) {
+    throw new ConflictException('该会员卡已作废，无法结账核销');
+  }
 };
 
 /**

@@ -8,6 +8,7 @@ import { isProductionEnvironment } from '../../../shared/qr-public-url.utils';
 import {
   buildScanOrderingQrTokenSecrets,
   decryptScanOrderingQrToken,
+  hashScanOrderingQrToken,
   resolveScanOrderingQrTokenKeys,
   type ScanOrderingQrTokenKeyConfig,
   type ScanOrderingQrTokenSecrets,
@@ -29,6 +30,12 @@ const QR_TOKEN_UNRECOVERABLE_MESSAGE =
 /** 桌码密文不可还原的错误码（便于前端分支与工单检索）。 */
 const SCAN_QR_TOKEN_UNRECOVERABLE_CODE = 'SCAN_QR_TOKEN_UNRECOVERABLE';
 
+/** 密文能解开但与 tokenHash 错位：图能扫、却解析到别的桌码，必须拒绝出图。 */
+const QR_TOKEN_HASH_MISMATCH_MESSAGE =
+  '当前桌码与解析记录不一致，请「轮换二维码」后重新下载';
+
+const SCAN_QR_TOKEN_HASH_MISMATCH_CODE = 'SCAN_QR_TOKEN_HASH_MISMATCH';
+
 /** 桌码加密 / 生成失败的错误码。 */
 const SCAN_QR_TOKEN_ENCRYPT_FAILED_CODE = 'SCAN_QR_TOKEN_ENCRYPT_FAILED';
 
@@ -42,7 +49,15 @@ interface CryptoFailure {
 export interface ScanOrderingQrTokenDecryptContext {
   tableId: number;
   qrCodeId: number;
+  /** 库里存的摘要：扫码查表用它，解密结果必须与之一致 */
+  tokenHash: string;
 }
+
+/** 启动自检对单条密文的结论。 */
+export type ScanOrderingQrTokenVerification =
+  | 'ok'
+  | 'undecryptable'
+  | 'hash-mismatch';
 
 /**
  * 桌码 token 的密钥与编解码服务。
@@ -141,7 +156,56 @@ export class ScanOrderingQrTokenService {
         code: SCAN_QR_TOKEN_UNRECOVERABLE_CODE,
       });
     }
+
+    // 摘要才是扫码查表的键：解出来的 token 与它错位，等于出一张「扫得到但进错桌」的图
+    if (hashScanOrderingQrToken(token) !== context.tokenHash) {
+      this.logger.error(
+        `桌码密文与摘要错位：tableId=${context.tableId} qrCodeId=${context.qrCodeId}，` +
+          '密文解出的 token 的 sha256 与 tokenHash 不一致；只能轮换该桌码重生',
+      );
+      throw new InternalServerErrorException({
+        message: QR_TOKEN_HASH_MISMATCH_MESSAGE,
+        code: SCAN_QR_TOKEN_HASH_MISMATCH_CODE,
+      });
+    }
     return token;
+  }
+
+  /** 是否存在任何可用候选密钥（当前 / 上一代 / JWT 派生）。 */
+  hasAvailableKeys(): boolean {
+    return resolveScanOrderingQrTokenKeys(this.readTokenKeyConfig()).length > 0;
+  }
+
+  /**
+   * 启动自检用：判断一条已落库的密文是否可用，不抛异常、不产生错误日志。
+   *
+   * 与 `decryptToken` 共用同一套密钥解析与摘要口径，避免自检结论与实际出图
+   * 行为不一致。
+   */
+  verifyStoredToken(
+    ciphertext: string,
+    tokenHash: string,
+  ): ScanOrderingQrTokenVerification {
+    const token = this.tryDecryptToken(ciphertext);
+    if (!token) {
+      return 'undecryptable';
+    }
+    return hashScanOrderingQrToken(token) === tokenHash
+      ? 'ok'
+      : 'hash-mismatch';
+  }
+
+  private tryDecryptToken(ciphertext: string): string | null {
+    try {
+      return decryptScanOrderingQrToken(
+        ciphertext,
+        resolveScanOrderingQrTokenKeys(this.readTokenKeyConfig()),
+      );
+    } catch (error) {
+      // 密钥配置本身非法（长度不对等）：自检只能记为不可用，细节落日志
+      this.logger.warn(`桌码密文自检解密异常：${(error as Error).message}`);
+      return null;
+    }
   }
 
   /**

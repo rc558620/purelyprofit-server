@@ -16,6 +16,7 @@ import {
 import type {
   ClubMemberCardOrderStatusValue,
   ClubMemberCardOrderView,
+  ClubMemberCardOrderVoidStatusValue,
   ClubMemberCardPlanView,
   ClubMemberCardSnapshot,
   ClubMemberCardStatusValue,
@@ -32,6 +33,7 @@ const CARD_STATUS_MAP: Record<MemberCardStatus, ClubMemberCardStatusValue> = {
   exhausted: 'usedUp',
   frozen: 'frozen',
   refunded: 'refunded',
+  voided: 'voided',
 };
 
 /** 前端状态展示文案（后端直返，前端不再自行推导） */
@@ -41,6 +43,7 @@ const CARD_STATUS_TEXT_MAP: Record<ClubMemberCardStatusValue, string> = {
   usedUp: '次数用尽',
   frozen: '已冻结',
   refunded: '已退款',
+  voided: '已作废',
 };
 
 /** 售卡订单状态 → 前端订单状态（closed 与「待支付超时」同义） */
@@ -207,7 +210,7 @@ export const toCardView = (params: {
 /**
  * 使用记录类型：数据库变更类型收敛到前端展示类型。
  *
- * adjust / expire 必须单独成类：它们会被门店侧真实写入（手动调次）
+ * adjust / expire / void 必须单独成类：它们会被门店侧真实写入（手动调次 / 作废）
  * 或未来由到期任务写入，混进 issue 会让卡详情出现
  * 「办卡」标签 + 「次数调整」描述这种自相矛盾的记录。
  */
@@ -226,11 +229,20 @@ export const toUsageTypeValue = (
   if (changeType === 'expire') {
     return 'expire';
   }
+  if (changeType === 'void') {
+    return 'void';
+  }
   // purchase / gift / refund：均为「卡内次数入账或回收」
   return 'issue';
 };
 
-/** 使用记录展示文案：台位名快照优先，其次销售单号，最后按变更类型兜底 */
+/**
+ * 使用记录展示文案：台位名快照优先，其次销售单号，最后按变更类型兜底。
+ *
+ * 安全边界：作废（void）的描述**只给固定文案**，绝不透出 remark。
+ * remark 里是门店内部作废原因，可能包含员工备注、协商细节等不应让会员看到的信息；
+ * 操作人姓名同理不进入 C 端契约（投影里也不含该列）。
+ */
 const buildUsageDescription = (
   tx: ClubMemberCardTransactionSnapshot,
 ): string => {
@@ -255,6 +267,9 @@ const buildUsageDescription = (
       return '退款退卡';
     case 'expire':
       return '到期失效';
+    case 'void':
+      // 固定文案：不拼接 remark，不透出操作人
+      return '门店作废';
     default:
       return tx.remark ?? '次数调整';
   }
@@ -274,7 +289,14 @@ export const toUsageRecordView = (params: {
   storeName: params.storeName,
 });
 
-/** 购卡订单视图（对齐前端 CardOrderResult） */
+/**
+ * 购卡订单视图（对齐前端 CardOrderResult）。
+ *
+ * 卡片处置聚合（cardCount / voidedCardCount / cardVoidStatus）与支付状态 `status`
+ * 严格分离：作废是卡片处置，不改动订单支付状态、实付金额、支付时间与交易号，
+ * 因此一单多卡部分作废时 `status` 仍如实显示「已支付」。
+ * 聚合只含数量，不下发作废原因与操作人（门店内部信息）。
+ */
 export const toOrderView = (params: {
   order: {
     orderNo: string;
@@ -288,6 +310,8 @@ export const toOrderView = (params: {
     paidAt: Date | null;
   };
   cardId: string | null;
+  /** 关联卡处置聚合；缺省视为未落账（0 张卡） */
+  cardAggregate?: { cardCount: number; voidedCardCount: number };
   paymentParams?: ClubWechatPaymentParamsDto;
 }): ClubMemberCardOrderView => {
   const { order } = params;
@@ -296,6 +320,14 @@ export const toOrderView = (params: {
   const expiresAt =
     order.expiresAt ??
     new Date(order.createdAt.getTime() + CLUB_CARD_PAY_WINDOW_MINUTES * 60_000);
+  const cardCount = params.cardAggregate?.cardCount ?? 0;
+  const voidedCardCount = params.cardAggregate?.voidedCardCount ?? 0;
+  const cardVoidStatus: ClubMemberCardOrderVoidStatusValue =
+    cardCount <= 0 || voidedCardCount <= 0
+      ? 'none'
+      : voidedCardCount >= cardCount
+        ? 'all'
+        : 'partial';
 
   return {
     id: order.orderNo,
@@ -310,6 +342,9 @@ export const toOrderView = (params: {
     paidAt: order.paidAt ? order.paidAt.toISOString() : null,
     planId: String(order.planId),
     cardId: params.cardId,
+    cardCount,
+    voidedCardCount,
+    cardVoidStatus,
     ...(params.paymentParams ? { paymentParams: params.paymentParams } : {}),
   };
 };

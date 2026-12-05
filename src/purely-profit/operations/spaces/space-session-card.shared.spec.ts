@@ -201,6 +201,30 @@ describe('space-session-card.shared', () => {
         '该会员卡单次最多 1 人使用',
       );
     });
+
+    it('作废卡拒绝开台，并给出明确的「已作废」原因而非兜底文案', async () => {
+      mocks.memberCard.findFirst.mockResolvedValue(
+        buildTimesCard({ status: 'voided' }),
+      );
+
+      await expect(assertMemberCardUsable(tx, baseParams)).rejects.toThrow(
+        '该会员卡已作废，无法使用',
+      );
+    });
+
+    it('作废的时长卡同样拒绝开台（不因不扣次而放行）', async () => {
+      mocks.memberCard.findFirst.mockResolvedValue(
+        buildTimesCard({
+          kind: 'monthly',
+          remainTimes: null,
+          status: 'voided',
+        }),
+      );
+
+      await expect(assertMemberCardUsable(tx, baseParams)).rejects.toThrow(
+        '该会员卡已作废，无法使用',
+      );
+    });
   });
 
   describe('reserveMemberCardTimes', () => {

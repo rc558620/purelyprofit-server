@@ -19,31 +19,42 @@ export type ClubMemberCardStatusValue =
   | 'expired'
   | 'usedUp'
   | 'frozen'
-  | 'refunded';
+  | 'refunded'
+  | 'voided';
 
 /**
  * 卡包列表可筛选的状态值。
  *
  * 不含 refunded：已退款的卡不属于「我的卡包」，列表默认就把它排除，
  * 也不提供「已退款」筛选入口。类型与 DTO 校验必须共用本常量，避免「类型允许、校验拒绝」。
+ *
+ * 含 voided：作废卡**保留在卡包**作为不可用历史卡，避免卡凭空消失；
+ * 会员需要能看到「这张卡为什么不能用了」。列表默认不排除作废卡。
  */
 export const CLUB_MEMBER_CARD_LIST_STATUS_VALUES = [
   'active',
   'expired',
   'usedUp',
   'frozen',
+  'voided',
 ] as const;
 
 export type ClubMemberCardListStatusValue =
   (typeof CLUB_MEMBER_CARD_LIST_STATUS_VALUES)[number];
 
-/** 前端使用记录类型（数据库 8 种变更类型收敛到 5 种展示类型） */
+/**
+ * 前端使用记录类型（数据库 9 种变更类型收敛到 6 种展示类型）。
+ *
+ * void 独立成类：作废是权益终止事件，混进 issue 会让会员看到
+ * 「办卡」标签 + 作废语义的自相矛盾记录。
+ */
 export type ClubMemberCardUsageTypeValue =
   | 'issue'
   | 'consume'
   | 'release'
   | 'adjust'
-  | 'expire';
+  | 'expire'
+  | 'void';
 
 /** 前端购卡订单状态枚举 */
 export type ClubMemberCardOrderStatusValue =
@@ -137,15 +148,25 @@ export interface ClubMemberCardOrderView {
   amount: number;
   /** 支付渠道：wechat=微信支付 / balance=储值余额 / cash=线下现金 / gift=赠送 */
   paymentChannel: string;
+  /** 支付状态：作废不会改动此字段，作废信息由 cardVoidStatus 表达 */
   status: ClubMemberCardOrderStatusValue;
   createdAt: string;
   expiresAt: string;
   paidAt: string | null;
   planId: string;
   cardId: string | null;
+  /** 本单关联卡总数（未落账为 0） */
+  cardCount: number;
+  /** 本单关联卡中已作废的数量 */
+  voidedCardCount: number;
+  /** 卡片处置聚合：none / partial / all，与 status（支付事实）独立 */
+  cardVoidStatus: ClubMemberCardOrderVoidStatusValue;
   /** 微信支付参数；未解析到 openid 时不返回（前端不得伪造参数拉起支付） */
   paymentParams?: ClubWechatPaymentParamsDto;
 }
+
+/** 购卡订单的卡片处置聚合（会员端只读，不含作废原因与操作人） */
+export type ClubMemberCardOrderVoidStatusValue = 'none' | 'partial' | 'all';
 
 /** 落账幂等闸门命中 / 完成后的统一结果（回调与手动确认共用） */
 export interface ClubMemberCardSettlementResult {

@@ -22,6 +22,10 @@ export const PERMISSION_CODES = [
   // 会员卡（入口已并入空间管理：持卡/售卡订单只读 member-card:view，卡模板维护与手动调次 member-card:manage）
   'member-card:view',
   'member-card:manage',
+  // 会员卡作废：终止卡权益的不可逆操作，独立于 member-card:manage。
+  // 调次可逆（补次/扣次都能再改回），作废不可逆且涉及线下补偿协商，
+  // 因此单独授权，仅店主与店长持有，收银员与财务一律不持有。
+  'member-card:void',
   'finance:view',
   'finance:manage',
   'finance:export',

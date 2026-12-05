@@ -3,8 +3,17 @@ import type { Prisma } from '@prisma/client';
 
 import { resolveCheckoutMemberCard } from './space-session-checkout-card.shared';
 
+/**
+ * 事务替身：统一补上卡行排他锁（$queryRaw）。
+ *
+ * 结账复核现在会先锁卡行以与「门店作废」互斥，缺这个 stub 会让
+ * 所有用例在加锁一步就抛错，掩盖真正要验证的业务分支。
+ */
 const createTransactionClient = (patch: Record<string, unknown>) =>
-  patch as unknown as Prisma.TransactionClient;
+  ({
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 8 }]),
+    ...patch,
+  }) as unknown as Prisma.TransactionClient;
 
 const createCardRow = (patch: Record<string, unknown> = {}) => ({
   id: 8,
@@ -138,5 +147,86 @@ describe('resolveCheckoutMemberCard - 确认既有预扣优先于卡当前状态
         now: new Date('2026-02-02T10:00:00+08:00'),
       }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('作废卡即使开台已预扣也拒绝结账（不得按开台时刻放行）', async () => {
+    const tx = createTransactionClient({
+      memberCard: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue(
+            createCardRow({ status: 'voided', remainTimes: 0 }),
+          ),
+      },
+      memberCardTransaction: {
+        findFirst: jest.fn().mockResolvedValue({ id: 1 }),
+      },
+    });
+
+    await expect(
+      resolveCheckoutMemberCard(tx, {
+        storeId: 3,
+        sessionId: 21,
+        customerId: 9,
+        selectedCardId: null,
+        activeCardId: 8,
+        sessionStartedAt: new Date('2026-01-31T20:00:00+08:00'),
+        now: new Date('2026-02-02T10:00:00+08:00'),
+      }),
+    ).rejects.toThrow('该会员卡已作废，无法使用');
+  });
+
+  it('作废卡结账当场选卡同样被拒绝', async () => {
+    const tx = createTransactionClient({
+      memberCard: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue(
+            createCardRow({ status: 'voided', remainTimes: 4 }),
+          ),
+      },
+      memberCardTransaction: { findFirst: jest.fn().mockResolvedValue(null) },
+    });
+
+    await expect(
+      resolveCheckoutMemberCard(tx, {
+        storeId: 3,
+        sessionId: 21,
+        customerId: 9,
+        selectedCardId: 8,
+        activeCardId: null,
+        sessionStartedAt: null,
+        now: new Date('2026-02-02T10:00:00+08:00'),
+      }),
+    ).rejects.toThrow('该会员卡已作废，无法使用');
+  });
+
+  it('结账复核前先对卡行加排他锁，与门店作废互斥', async () => {
+    const tx = createTransactionClient({
+      memberCard: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue(
+            createCardRow({ remainTimes: 4, status: 'active' }),
+          ),
+      },
+      memberCardTransaction: { findFirst: jest.fn().mockResolvedValue(null) },
+    });
+
+    await resolveCheckoutMemberCard(tx, {
+      storeId: 3,
+      sessionId: 21,
+      customerId: 9,
+      selectedCardId: 8,
+      activeCardId: null,
+      sessionStartedAt: null,
+      // 卡有效期至 2026-02-01，基准时间取有效期内
+      now: new Date('2026-01-15T10:00:00+08:00'),
+    });
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    const lockSql = (tx.$queryRaw as jest.Mock).mock.calls[0][0].join('');
+    expect(lockSql).toContain('FOR UPDATE');
+    expect(lockSql).toContain('member_cards');
   });
 });

@@ -108,6 +108,8 @@ describe('Sub-account alignment regression', () => {
     expect(permissions).toContain('goods:view');
     expect(permissions).toContain('member-card:view');
     expect(permissions).not.toContain('member-card:manage');
+    // 作废是不可逆的权益终止：收银员一律不持有，不能靠前端隐藏按钮代替鉴权
+    expect(permissions).not.toContain('member-card:void');
     expect(permissions).not.toContain('sales:view');
     expect(permissions).not.toContain('marketing:view');
     expect(permissions).not.toContain('finance:view');
@@ -144,6 +146,8 @@ describe('Sub-account alignment regression', () => {
     expect(permissions).toContain('staff:view');
     expect(permissions).toContain('member-card:view');
     expect(permissions).toContain('member-card:manage');
+    // 作废权限独立于调次：非餐饮店长持有
+    expect(permissions).toContain('member-card:void');
     expect(permissions).not.toContain('members:view');
     expect(permissions).not.toContain('partner:view');
     expect(permissions).not.toContain('finance:view');
@@ -573,6 +577,13 @@ describe('Permission metadata regression', () => {
         MemberCardsController.prototype.adjustTimes,
       ),
     ).toEqual(['member-card:manage']);
+    // 作废：独立权限码，不得复用可逆的 manage——后端强制鉴权，不能靠前端隐藏入口
+    expect(
+      Reflect.getMetadata(
+        REQUIRE_PERMISSIONS_KEY,
+        MemberCardsController.prototype.voidCard,
+      ),
+    ).toEqual(['member-card:void']);
   });
 
   it('门店设置应同时启用权限 guard 与子账号封禁 guard', () => {

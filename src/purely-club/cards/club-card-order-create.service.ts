@@ -258,6 +258,7 @@ export class ClubCardOrderCreateService {
     return toOrderView({
       order: paidOrder,
       cardId: immediate.cardId === null ? null : String(immediate.cardId),
+      cardAggregate: await this.readerService.findCardAggregate(created.id),
     });
   }
 

@@ -64,8 +64,10 @@ describe('applyCheckoutAssets - 会员卡确认扣次', () => {
         data: expect.objectContaining({ status: 'done' }),
       }),
     );
+    // 防御纵深：卡行更新带 status: { not: 'voided' }，
+    // 即使绕过复核直接确认预扣，作废卡也不会被核销
     expect(memberCardUpdateMany).toHaveBeenCalledWith({
-      where: { id: 8 },
+      where: { id: 8, status: { not: 'voided' } },
       data: { usedTimes: { increment: 2 } },
     });
 

@@ -8,6 +8,29 @@ import type { OpenSessionSpaceContext } from './space-session-open-create.shared
 import type { NormalizedOpenSessionPayload } from './space-sessions.types';
 
 /**
+ * 对持卡行加排他锁，串行化「开台核销」与「门店作废」。
+ *
+ * 为什么必须加锁：次数卡的预扣走带 status = active 的条件更新，作废提交后
+ * 预扣会命中 0 行而回滚；但**时长卡不扣次**（perUseTimes = 0 时
+ * reserveMemberCardTimes 直接返回，不触碰 member_cards 行），
+ * 只读校验在 READ COMMITTED 下读到的是作废提交前的 active 快照，
+ * 于是会出现「卡已作废、场次仍绑定该卡成功开台」的竞态。
+ * 加锁后：作废先提交则开台必然读到 voided 而失败；开台先提交则作废
+ * 等待其提交后再查占用，必然看到活动场次而拒绝。
+ *
+ * 锁在只读校验之前获取，保证校验读到的就是最新已提交状态。
+ */
+const lockMemberCardRow = async (
+  transaction: Prisma.TransactionClient,
+  cardId: number,
+  storeId: number,
+): Promise<void> => {
+  await transaction.$queryRaw<Array<{ id: number }>>`
+    SELECT id FROM member_cards WHERE id = ${cardId} AND store_id = ${storeId} FOR UPDATE
+  `;
+};
+
+/**
  * 解析开台会员卡快照：未使用会员卡返回 null，否则做只读可用性校验。
  *
  * 校验在事务内、建台之前完成——失败直接抛错且不落任何数据，
@@ -26,6 +49,9 @@ export const resolveOpenSessionMemberCardSnapshot = async (
     // ensureOpenSessionPayload 已在输入层拦截，此处防御根路径开台等旁路调用
     throw new BadRequestException('会员卡核销缺少会员信息，请重新识别会员');
   }
+
+  // 先锁卡行再校验：作废卡（voided）与开台必须互斥，时长卡也必须被拦住
+  await lockMemberCardRow(transaction, activeCardId, space.storeId);
 
   return assertMemberCardUsable(transaction, {
     storeId: space.storeId,

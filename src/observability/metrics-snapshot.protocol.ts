@@ -1,4 +1,7 @@
-import type { ObservabilityProcessSnapshot } from './observability.protocol';
+import type {
+  HealthCheckSnapshot,
+  ObservabilityProcessSnapshot,
+} from './observability.protocol';
 import type {
   MetricsSummary,
   SummaryCachePrewarmCategory,
@@ -197,4 +200,6 @@ export type MetricsSnapshot = {
   sql: MetricsSqlSnapshot;
   redis: MetricsRedisSnapshot;
   cachePrewarm: MetricsCachePrewarmSnapshot;
+  /** 自检项最近结论；与 /healthz 同源，便于指标采集端一并告警。 */
+  checks: HealthCheckSnapshot[];
 };

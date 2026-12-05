@@ -22,6 +22,8 @@ import type { ClubPaymentCallbackSettlementParams } from '../payments/club-payme
 import { ClubWechatVerifyService } from '../payments/club-wechat-verify.service';
 import type { ClubWechatVerifiedPayment } from '../payments/club-wechat-verify.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
+import { PrismaService } from '../../prisma/prisma.service';
+import { closeExpiredUnpaidOrders } from '../../purely-profit/member/cards/member-card-order-expiry.writer';
 import { ClubCardOrderCreateService } from './club-card-order-create.service';
 import { ClubCardOrderReaderService } from './club-card-order-reader.service';
 import { CLUB_CARD_ERROR_CODE, clubCardError } from './club-cards.errors';
@@ -56,6 +58,7 @@ export class ClubCardOrderService {
     private readonly settlementService: ClubCardSettlementService,
     private readonly wechatVerifyService: ClubWechatVerifyService,
     private readonly prepayAttemptService: ClubPrepayAttemptService,
+    private readonly prisma: PrismaService,
   ) {}
 
   /** 创建购卡订单（详见 ClubCardOrderCreateService.createOrder） */
@@ -98,9 +101,25 @@ export class ClubCardOrderService {
       }
     }
 
+    /*
+     * 仍需支付且已过期超过宽限期：惰性关单，让用户看到「已过期」而不是
+     * 永远停在「待支付」。放在回源核对之后——用户可能刚付完款、回调未到，
+     * 必须先确认没付款再关单，否则会把已付订单关掉导致「钱收了卡没发」。
+     */
+    if (latest.status === 'unpaid') {
+      const closedCount = await closeExpiredUnpaidOrders(this.prisma, {
+        orderId: latest.id,
+        now: new Date(),
+      });
+      if (closedCount > 0) {
+        latest = await this.readerService.reloadOrder(latest.id);
+      }
+    }
+
     return toOrderView({
       order: latest,
       cardId: await this.readerService.findFirstCardId(latest.id),
+      cardAggregate: await this.readerService.findCardAggregate(latest.id),
     });
   }
 
@@ -272,6 +291,7 @@ export class ClubCardOrderService {
     return toOrderView({
       order: await this.readerService.reloadOrder(order.id),
       cardId: settlement.cardId === null ? null : String(settlement.cardId),
+      cardAggregate: await this.readerService.findCardAggregate(order.id),
     });
   }
 

@@ -1,6 +1,10 @@
 // C 端持卡视图映射：状态按有效期 / 剩余次数派生，到期时间如实返回 null
 import type { ClubMemberCardSnapshot } from './club-cards.types';
-import { toCardView, toUsageTypeValue } from './club-cards.mapper';
+import {
+  toCardView,
+  toUsageRecordView,
+  toUsageTypeValue,
+} from './club-cards.mapper';
 
 const NOW = new Date('2026-11-02T12:00:00.000Z');
 
@@ -95,5 +99,81 @@ describe('toUsageTypeValue', () => {
     expect(toUsageTypeValue('purchase')).toBe('issue');
     expect(toUsageTypeValue('reserve')).toBe('consume');
     expect(toUsageTypeValue('release')).toBe('release');
+  });
+
+  it('作废独立成类，不混进 issue', () => {
+    expect(toUsageTypeValue('void')).toBe('void');
+  });
+});
+
+describe('作废卡 - 会员端可见性与信息边界', () => {
+  const base = { storeName: '望京店', now: NOW };
+
+  it('作废卡映射为 voided，文案「已作废」', () => {
+    const view = toCardView({
+      ...base,
+      card: buildSnapshot({ status: 'voided' }),
+    });
+
+    expect(view.status).toBe('voided');
+    expect(view.statusText).toBe('已作废');
+  });
+
+  it('作废是 DB 终态：不被次数用尽 / 已过期派生覆盖', () => {
+    const view = toCardView({
+      ...base,
+      card: buildSnapshot({
+        status: 'voided',
+        remainTimes: 0,
+        expiresAt: new Date('2020-01-01T00:00:00.000Z'),
+      }),
+    });
+
+    expect(view.status).toBe('voided');
+  });
+
+  it('作废使用记录只给固定文案，不泄露门店内部原因', () => {
+    const view = toUsageRecordView({
+      tx: {
+        id: 90,
+        storeId: 2,
+        changeType: 'void',
+        status: 'done',
+        deltaTimes: 0,
+        afterTimes: 5,
+        relatedSpaceNameSnapshot: null,
+        relatedSaleOrderNo: null,
+        // 门店内部作废原因：绝不能出现在会员端响应里
+        remark: '顾客闹事，店长决定作废，已私下转账 200 元',
+        createdAt: new Date('2026-11-02T10:00:00.000Z'),
+      },
+      storeName: '望京店',
+    });
+
+    expect(view.type).toBe('void');
+    expect(view.description).toBe('门店作废');
+    expect(view.description).not.toContain('私下转账');
+    expect(view.description).not.toContain('店长');
+  });
+
+  it('作废记录不改变次数：changeTimes 恒为 0', () => {
+    const view = toUsageRecordView({
+      tx: {
+        id: 91,
+        storeId: 2,
+        changeType: 'void',
+        status: 'done',
+        deltaTimes: 0,
+        afterTimes: 5,
+        relatedSpaceNameSnapshot: null,
+        relatedSaleOrderNo: null,
+        remark: '内部原因',
+        createdAt: new Date('2026-11-02T10:00:00.000Z'),
+      },
+      storeName: '望京店',
+    });
+
+    expect(view.changeTimes).toBe(0);
+    expect(view.remainTimesSnapshot).toBe(5);
   });
 });

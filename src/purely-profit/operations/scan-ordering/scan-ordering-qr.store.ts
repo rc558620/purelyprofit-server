@@ -23,6 +23,15 @@ export type QrTokenSecretColumns = Required<ScanOrderingQrTokenSecrets>;
 export interface ActiveQrCodeRow {
   id: number;
   version: number;
+  tokenHash: string;
+  tokenCiphertext: string | null;
+}
+
+/** 启动自检用的密文投影（不读明文、不读门店信息）。 */
+export interface QrCiphertextRow {
+  id: number;
+  tableId: number;
+  tokenHash: string;
   tokenCiphertext: string | null;
 }
 
@@ -65,7 +74,36 @@ export class ScanOrderingQrStore {
   ): Promise<ActiveQrCodeRow | null> {
     return this.prisma.scanOrderingTableQrCode.findFirst({
       where: { storeId, tableId, status: 'active' },
-      select: { id: true, version: true, tokenCiphertext: true },
+      select: {
+        id: true,
+        version: true,
+        tokenHash: true,
+        tokenCiphertext: true,
+      },
+    });
+  }
+
+  /**
+   * 启动自检：按 id 升序取一批**当前有效**桌码的密文。
+   *
+   * 只统计 `status = active`：只有有效桌码会被「重新下载」，已作废的历史版本
+   * 不参与出图，把它们算进失败会让密钥轮换过一次的环境永远报警（旧版本按设计
+   * 就留在旧密钥下，且不会再被重写）。
+   *
+   * 旧数据先坏（密钥轮换事故的特征），所以优先扫最旧的一批；`limit` 由调用方
+   * 控制，保证超大表也不会在启动期全表扫描。
+   */
+  findCiphertextRows(limit: number): Promise<QrCiphertextRow[]> {
+    return this.prisma.scanOrderingTableQrCode.findMany({
+      where: { tokenCiphertext: { not: null }, status: 'active' },
+      select: {
+        id: true,
+        tableId: true,
+        tokenHash: true,
+        tokenCiphertext: true,
+      },
+      orderBy: { id: 'asc' },
+      take: limit,
     });
   }
 
