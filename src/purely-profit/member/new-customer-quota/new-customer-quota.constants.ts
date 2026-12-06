@@ -47,6 +47,16 @@ export const NEW_CUSTOMER_QUOTA_EXHAUSTED_CODE = 'NEW_CUSTOMER_QUOTA_EXHAUSTED';
 export const NEW_CUSTOMER_QUOTA_EXHAUSTED_MESSAGE =
   '新用户额度已用完，当前无法下单，请联系商家';
 
+/**
+ * 功能未开放业务码：`newCustomerQuota.enabled=false`（功能下线）时，
+ * 商家端与平台端额度接口统一返回该码，前端无需为其新增分支（下线期不再调用）。
+ */
+export const NEW_CUSTOMER_QUOTA_DISABLED_CODE = 'NEW_CUSTOMER_QUOTA_DISABLED';
+
+/** 功能未开放提示文案 */
+export const NEW_CUSTOMER_QUOTA_DISABLED_MESSAGE =
+  '新客额度功能已下线，暂未开放';
+
 /** 流水默认返回条数 */
 export const DEFAULT_QUOTA_LOG_LIMIT = 20;
 

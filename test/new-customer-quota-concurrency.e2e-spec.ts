@@ -11,6 +11,10 @@ import { NEW_CUSTOMER_QUOTA_EXHAUSTED_CODE } from '../src/purely-profit/member/n
  * 为什么必须用真实库：这是纯并发语义问题，mock 的 prisma 只能断言「调用了什么」，
  * 证明不了 PostgreSQL 行锁 + READ COMMITTED 重新评估 WHERE 真的挡住了第二个新客。
  * 而这条恰恰是「不能多也不能少」的唯一依据——单测覆盖不到，只能靠真库验证。
+ *
+ * 【与功能开关的关系】`newCustomerQuota.enabled` 在本文件里**显式置为 true**：
+ * 功能默认已下线，但「并发扣减不能多也不能少」是将来重开（服务商费率模式）
+ * 仍必须成立的不变量，因此这里固定在「功能开启」下验证，不随默认开关跳过。
  */
 describe('新客额度并发扣减 (e2e, real database)', () => {
   let prisma: PrismaService;
@@ -55,6 +59,9 @@ describe('新客额度并发扣减 (e2e, real database)', () => {
           return false;
         case 'nodeEnv':
           return 'test';
+        // 功能开关显式开启：见文件头说明（并发不变量与功能是否上线无关）
+        case 'newCustomerQuota.enabled':
+          return true;
         default:
           return undefined;
       }

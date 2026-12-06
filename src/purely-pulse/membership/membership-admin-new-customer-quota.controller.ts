@@ -1,3 +1,10 @@
+/**
+ * 会员管理 - 门店新客额度
+ *
+ * 【功能开关】`newCustomerQuota.enabled=false`（默认，功能已下线）时，
+ * 三个路由全部返回「功能未开放」：平台端页面已同步下线，
+ * 调额在关闭期也不产生任何 C 端效果（闸门已恒放行），必须拦死避免误操作。
+ */
 import {
   Body,
   Controller,
@@ -8,6 +15,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
   ApiCreatedResponse,
@@ -18,6 +26,7 @@ import {
 import { CurrentUser } from '../../purely-profit/auth/current-user.decorator';
 import { PulseJwtAuthGuard } from '../../purely-profit/auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
+import { buildQuotaDisabledException } from '../../purely-profit/member/new-customer-quota/new-customer-quota.shared';
 import {
   AdjustPulseAdminNewCustomerQuotaDto,
   GetPulseAdminNewCustomerQuotaLogsQueryDto,
@@ -38,7 +47,15 @@ import { PulseMembershipService } from './membership.service';
 export class PulseMembershipAdminNewCustomerQuotaController {
   constructor(
     private readonly pulseMembershipService: PulseMembershipService,
+    private readonly configService: ConfigService,
   ) {}
+
+  /** 功能未开放时抛 503：关闭期平台端一律不可读、不可调额 */
+  private assertFeatureEnabled(): void {
+    if (this.configService.get<boolean>('newCustomerQuota.enabled') !== true) {
+      throw buildQuotaDisabledException();
+    }
+  }
 
   @Get('new-customer-quota/stores')
   @ApiOperation({ summary: '获取 Pulse 门店新客额度列表' })
@@ -51,6 +68,7 @@ export class PulseMembershipAdminNewCustomerQuotaController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: GetPulseAdminNewCustomerQuotaStoresQueryDto,
   ): Promise<PulseAdminNewCustomerQuotaStoresResponseDto> {
+    this.assertFeatureEnabled();
     return this.pulseMembershipService.listAdminNewCustomerQuotaStores(
       user,
       query,
@@ -70,6 +88,7 @@ export class PulseMembershipAdminNewCustomerQuotaController {
     @Param('storeId', ParseIntPipe) storeId: number,
     @Query() query: GetPulseAdminNewCustomerQuotaLogsQueryDto,
   ): Promise<PulseAdminNewCustomerQuotaLogsResponseDto> {
+    this.assertFeatureEnabled();
     return this.pulseMembershipService.listAdminNewCustomerQuotaLogs(
       user,
       storeId,
@@ -91,6 +110,7 @@ export class PulseMembershipAdminNewCustomerQuotaController {
     @Param('storeId', ParseIntPipe) storeId: number,
     @Body() dto: AdjustPulseAdminNewCustomerQuotaDto,
   ): Promise<PulseAdminNewCustomerQuotaStoreDto> {
+    this.assertFeatureEnabled();
     return this.pulseMembershipService.adjustAdminNewCustomerQuota(
       user,
       storeId,

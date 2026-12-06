@@ -28,6 +28,10 @@ import {
   ScanOrderingConfig,
 } from './scan-ordering.configuration';
 import {
+  NewCustomerQuotaConfig,
+  resolveNewCustomerQuotaConfig,
+} from './new-customer-quota.configuration';
+import {
   resolveSmsConfig,
   SmsWalletConfig,
   TencentSmsConfig,
@@ -58,6 +62,7 @@ export interface AppConfiguration {
   redis: RedisConfig;
   jwt: JwtConfig;
   scanOrdering: ScanOrderingConfig;
+  newCustomerQuota: NewCustomerQuotaConfig;
   space: SpaceConfig;
   printAgent: PrintAgentConfig;
   feiePrint: FeiePrintConfig;
@@ -83,6 +88,7 @@ const buildConfiguration = (): AppConfiguration => ({
   ...resolveInfrastructureConfig(),
 
   scanOrdering: resolveScanOrderingConfig(),
+  newCustomerQuota: resolveNewCustomerQuotaConfig(),
   space: resolveSpaceConfig(),
   // printAgent / feiePrint / usbPrint
   ...resolvePrintConfig(),

@@ -1,4 +1,9 @@
 // 新用户额度配置接口：概览 / 充值档位 / 流水 / 微信支付充值
+//
+// 【功能开关】`newCustomerQuota.enabled=false`（默认，功能已下线）时，
+// 概览 / 档位 / 流水 / 充值下单统一返回「功能未开放」；
+// `recharge-orders/:orderNo` **保留可用**：它是存量支付单的只读查询，
+// 下线瞬间前端可能仍在轮询，不能把已付款的单变成查不到。
 import {
   Body,
   Controller,
@@ -11,6 +16,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
   ApiOkResponse,
@@ -31,6 +37,7 @@ import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../commerce/commerce-access.service';
 import { NewCustomerQuotaRechargeService } from '../member/new-customer-quota/new-customer-quota-recharge.service';
 import { NewCustomerQuotaService } from '../member/new-customer-quota/new-customer-quota.service';
+import { buildQuotaDisabledException } from '../member/new-customer-quota/new-customer-quota.shared';
 import {
   NewCustomerQuotaLogsDto,
   NewCustomerQuotaLogsQueryDto,
@@ -53,7 +60,19 @@ export class MarketingNewCustomerQuotaController {
     private readonly quotaService: NewCustomerQuotaService,
     private readonly quotaRechargeService: NewCustomerQuotaRechargeService,
     private readonly commerceAccessService: CommerceAccessService,
+    private readonly configService: ConfigService,
   ) {}
+
+  /**
+   * 功能未开放时抛 503。
+   *
+   * 只用于「读额度 / 充额度」四类接口；`getRechargeStatus` 刻意不调它（存量支付单查询）。
+   */
+  private assertFeatureEnabled(): void {
+    if (this.configService.get<boolean>('newCustomerQuota.enabled') !== true) {
+      throw buildQuotaDisabledException();
+    }
+  }
 
   /** 统一解析当前门店：无门店权限时抛 403 */
   private resolveStoreId(
@@ -76,6 +95,7 @@ export class MarketingNewCustomerQuotaController {
     @CurrentUser() user: AuthenticatedUser,
     @Query('storeId', new ParseIntPipe({ optional: true })) storeId?: number,
   ): Promise<NewCustomerQuotaOverviewDto> {
+    this.assertFeatureEnabled();
     const resolvedStoreId = await this.resolveStoreId(user, storeId);
     return this.quotaService.getOverview(resolvedStoreId);
   }
@@ -85,6 +105,7 @@ export class MarketingNewCustomerQuotaController {
   @ApiOperation({ summary: '新用户额度充值档位（金额与新客数均由后端计算）' })
   @ApiOkResponse({ type: NewCustomerQuotaTiersDto })
   getTiers(): NewCustomerQuotaTiersDto {
+    this.assertFeatureEnabled();
     return { tiers: this.quotaService.getTiers() };
   }
 
@@ -97,6 +118,7 @@ export class MarketingNewCustomerQuotaController {
     @Query('storeId', new ParseIntPipe({ optional: true })) storeId?: number,
     @Query() query?: NewCustomerQuotaLogsQueryDto,
   ): Promise<NewCustomerQuotaLogsDto> {
+    this.assertFeatureEnabled();
     const resolvedStoreId = await this.resolveStoreId(user, storeId);
     const items = await this.quotaService.getLogs(
       resolvedStoreId,
@@ -125,6 +147,7 @@ export class MarketingNewCustomerQuotaController {
     @Body() dto: RechargeNewCustomerQuotaDto,
     @Query('storeId', new ParseIntPipe({ optional: true })) storeId?: number,
   ): Promise<RechargeNewCustomerQuotaResultDto> {
+    this.assertFeatureEnabled();
     const resolvedStoreId = await this.resolveStoreId(user, storeId);
 
     const result = await this.quotaRechargeService.createRechargeOrder({

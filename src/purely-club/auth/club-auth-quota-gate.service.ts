@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { NewCustomerQuotaService } from '../../purely-profit/member/new-customer-quota/new-customer-quota.service';
 import type { NewCustomerQuotaCheckResult } from '../../purely-profit/member/new-customer-quota/new-customer-quota.types';
@@ -15,6 +16,11 @@ import { ClubCurrentStoreContextService } from '../stores/club-current-store-con
  * - 新客是**全局口径**：手机号认证一位顾客只需一次，任意门店消耗过额度的顾客
  *   换到哪家店都不该被额度拦住；
  * - 优先用扫码会话所属门店，而不是「当前选中门店」。
+ *
+ * 【功能开关】`newCustomerQuota.enabled=false`（默认，功能已下线）时：
+ * 绑定前闸门恒放行（且不再解析门店，省掉一次查询）、绑定后不扣减、
+ * 状态查询恒返回「非新客 + 未被拦 + 余额 0」。
+ * ⚠️ 关闭期绝不能因为额度拦住用户绑定手机号。
  */
 @Injectable()
 export class ClubAuthQuotaGateService {
@@ -24,12 +30,21 @@ export class ClubAuthQuotaGateService {
     private readonly prisma: PrismaService,
     private readonly quotaService: NewCustomerQuotaService,
     private readonly clubCurrentStoreContextService: ClubCurrentStoreContextService,
+    private readonly configService: ConfigService,
   ) {}
+
+  /** 功能是否开启；缺失 / 非法值一律按关闭处理（fail-closed 到功能下线） */
+  private isEnabled(): boolean {
+    return this.configService.get<boolean>('newCustomerQuota.enabled') === true;
+  }
 
   /**
    * 额度状态：告知前端「当前顾客是否新客」以及「额度是否阻止其下单」。
    *
    * blocked **只对新客为真**。
+   *
+   * 功能下线期恒返回 `{ isNewCustomer: false, blocked: false, remaining: 0 }`，
+   * 且不解析门店、不查库。
    *
    * @param sessionId 扫码点餐会话 ID。传了就以会话所属门店为准——
    *   「当前选中门店」与「扫码进的那家店」是两回事，用错会把额度算到别的门店。
@@ -38,6 +53,10 @@ export class ClubAuthQuotaGateService {
     user: AuthenticatedUser,
     sessionId?: number | null,
   ): Promise<NewCustomerQuotaCheckResult> {
+    if (!this.isEnabled()) {
+      return { isNewCustomer: false, blocked: false, remaining: 0 };
+    }
+
     const storeId = sessionId
       ? await this.resolveStoreIdBySessionId(sessionId, user.id)
       : await this.resolveQuotaStoreId(user);
@@ -88,6 +107,8 @@ export class ClubAuthQuotaGateService {
    * 仅对尚未消耗过额度的顾客生效：老顾客换设备 / 重新绑定 / 换店都不该被
    * 额度拦住，更不该被要求再验证一次手机号。
    *
+   * 功能下线期直接返回 null（不拦截、不定位门店、不查库）。
+   *
    * @returns 额度归属门店，供绑定成功后扣减复用；null 表示定位不到门店，
    *   按「不拦截也不扣减」处理（绑定本身是账号级操作，不能因为额度查不到就拒绝）
    */
@@ -96,6 +117,7 @@ export class ClubAuthQuotaGateService {
     sessionId?: number | null,
   ): Promise<number | null> {
     if (currentUser === undefined) return null;
+    if (!this.isEnabled()) return null;
 
     const storeId = await this.resolveQuotaStoreId(currentUser, sessionId);
     if (storeId === null) return null;
@@ -111,12 +133,16 @@ export class ClubAuthQuotaGateService {
    * 新客扣减：由 `consumeForNewCustomer` 按 clubUserId 保证幂等，
    * 老顾客重复绑定 / 重复下单 / 换店都不会重复扣；额度意外耗尽时只记日志，
    * 不阻断主流程。
+   *
+   * 功能下线期直接返回，不扣减、不写任何记录。
    */
   async consumeForNewCustomer(
     storeId: number,
     clubUserId: number,
     phone: string,
   ): Promise<void> {
+    if (!this.isEnabled()) return;
+
     try {
       await this.quotaService.consumeForNewCustomer(storeId, clubUserId, phone);
     } catch (error) {

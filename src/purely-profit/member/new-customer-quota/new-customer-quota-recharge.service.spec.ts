@@ -103,6 +103,11 @@ describe('NewCustomerQuotaRechargeService', () => {
     nativeImpl?: () => Promise<{ codeUrl: string }>;
     /** 模拟二维码出图失败 */
     qrImpl?: () => Promise<string>;
+    /**
+     * 新客额度功能开关。默认 true：既有资金安全断言全部在「功能开启」下成立；
+     * 关闭态用例显式传 false。
+     */
+    quotaEnabled?: boolean;
   }): Promise<NewCustomerQuotaRechargeService> => {
     wechatMock = {
       createNativeOrder: jest.fn(
@@ -121,11 +126,15 @@ describe('NewCustomerQuotaRechargeService', () => {
         {
           provide: ConfigService,
           useValue: {
-            get: jest.fn((key: string) =>
-              key === 'profit.wechatPayNotifyUrl'
-                ? (overrides.notifyUrl ?? '')
-                : undefined,
-            ),
+            get: jest.fn((key: string) => {
+              if (key === 'profit.wechatPayNotifyUrl') {
+                return overrides.notifyUrl ?? '';
+              }
+              if (key === 'newCustomerQuota.enabled') {
+                return overrides.quotaEnabled ?? true;
+              }
+              return undefined;
+            }),
           },
         },
         {
@@ -415,5 +424,85 @@ describe('NewCustomerQuotaRechargeService', () => {
 
     expect(description).toContain('测试模式');
     expect(description).not.toContain('微信支付');
+  });
+
+  // ─── 功能下线（newCustomerQuota.enabled=false）──────────────────────────
+
+  it('功能下线：拒绝新建充值单，且不落任何支付单', async () => {
+    const service = await buildService({
+      skipPayment: true,
+      quotaEnabled: false,
+    });
+
+    await expect(
+      service.createRechargeOrder({
+        storeId: 7,
+        operatorUserId: 100,
+        amountFen: TIER_FEN,
+      }),
+    ).rejects.toThrow(/功能已下线/);
+
+    const paymentOrder = (
+      prismaMock as { platformPaymentOrder: { create: jest.Mock } }
+    ).platformPaymentOrder;
+    expect(paymentOrder.create).not.toHaveBeenCalled();
+    expect(wechatMock.createNativeOrder).not.toHaveBeenCalled();
+  });
+
+  it('功能下线：存量支付单回调仍能入账（不得因下线把已付款的单丢掉）', async () => {
+    const service = await buildService({
+      skipPayment: true,
+      quotaEnabled: false,
+    });
+    (
+      prismaMock as { platformPaymentOrder: { findUnique: jest.Mock } }
+    ).platformPaymentOrder.findUnique.mockResolvedValue({
+      orderNo: 'PQ1',
+      bizType: 'new_customer_quota',
+      bizOrderId: null,
+      storeId: 7,
+      operatorUserId: 100,
+      amountFen: 1000,
+      payMode: 'live',
+      status: 'pending',
+    });
+
+    await expect(
+      service.settleByOrderNo({
+        orderNo: 'PQ1',
+        transactionId: 'wx-tx-1',
+        amountFen: 1000,
+      }),
+    ).resolves.toBeUndefined();
+
+    const update = (
+      prismaMock as { storeMembershipProfile: { update: jest.Mock } }
+    ).storeMembershipProfile.update;
+    expect(update).toHaveBeenCalled();
+  });
+
+  it('功能下线：存量支付单状态仍可查询', async () => {
+    const service = await buildService({
+      skipPayment: true,
+      quotaEnabled: false,
+    });
+    (
+      prismaMock as { platformPaymentOrder: { findUnique: jest.Mock } }
+    ).platformPaymentOrder.findUnique.mockResolvedValue({
+      orderNo: 'PQ1',
+      bizType: 'new_customer_quota',
+      bizOrderId: null,
+      storeId: 7,
+      operatorUserId: 100,
+      amountFen: 1000,
+      payMode: 'live',
+      status: 'paid',
+      paidAt: new Date('2026-12-01T00:00:00.000Z'),
+    });
+
+    await expect(service.getRechargeStatus('PQ1', 7)).resolves.toEqual({
+      status: 'paid',
+      paidAt: new Date('2026-12-01T00:00:00.000Z'),
+    });
   });
 });

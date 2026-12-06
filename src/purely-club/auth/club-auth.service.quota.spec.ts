@@ -72,12 +72,20 @@ describe('ClubAuthService 新用户额度', () => {
   /** 扣减前的事务级顾问锁（跨店并发首单串行化） */
   const executeRaw = jest.fn();
 
+  /** 额度概览已改为单条 $queryRaw（档案余额 + 流水汇总一次查完） */
+  const queryRaw = jest.fn();
+
   /** 事务客户端 = delegates + 顾问锁，与事务外的 prismaService 共用同一批 mock */
-  const txClient = { ...delegates, $executeRaw: executeRaw };
+  const txClient = {
+    ...delegates,
+    $executeRaw: executeRaw,
+    $queryRaw: queryRaw,
+  };
 
   const prismaService = {
     ...delegates,
     $executeRaw: executeRaw,
+    $queryRaw: queryRaw,
     $transaction: jest.fn((fn: (tx: unknown) => Promise<unknown>) =>
       fn(txClient),
     ),
@@ -101,10 +109,16 @@ describe('ClubAuthService 新用户额度', () => {
   };
 
   const configService = {
-    get: jest.fn((key: string): unknown =>
-      key === 'auth.wechatPhoneBindEnabled' ? true : undefined,
-    ),
+    get: jest.fn((key: string): unknown => {
+      if (key === 'auth.wechatPhoneBindEnabled') return true;
+      // 新客额度功能开关：默认开启，关闭态用例在嵌套 describe 里置为 false
+      if (key === 'newCustomerQuota.enabled') return quotaEnabled;
+      return undefined;
+    }),
   };
+
+  /** 新客额度功能开关；外层默认开启，关闭态嵌套 describe 里置为 false */
+  let quotaEnabled = true;
 
   const USER_ID = 1001;
   /** 额度链路只用到 user.id，其余字段用最小对象 + 断言补型 */
@@ -145,29 +159,8 @@ describe('ClubAuthService 新用户额度', () => {
     throw new Error('预期抛出 ForbiddenException，但实际成功');
   };
 
-  beforeEach(async () => {
-    jest.clearAllMocks();
-
-    clubWechatAuthService.getPhoneNumber.mockResolvedValue({
-      purePhoneNumber: REAL_PHONE,
-    });
-    clubPhoneBindService.bindVerifiedPhone.mockResolvedValue({
-      access_token: 'token',
-    });
-    clubCurrentStoreContextService.getCurrentStore.mockResolvedValue({
-      id: 42,
-    });
-    // 绑定后按 users.wechat_phone 解析最终账号：默认未触发合并，仍是当前账号
-    delegates.user.findFirst.mockResolvedValue({ id: USER_ID });
-    delegates.storeMembershipProfile.findUnique.mockResolvedValue({
-      newCustomerQuota: 10,
-    });
-    delegates.storeNewCustomerQuotaLog.aggregate.mockResolvedValue({
-      _sum: { changeAmount: 0 },
-    });
-    // 默认按「尚未消耗过额度」：全局无消耗记录
-    delegates.storeNewCustomerQuotaConsume.findUnique.mockResolvedValue(null);
-
+  /** 装配 ClubAuthService：额度服务用真实实现，只把周边依赖换成桩 */
+  const createService = async (): Promise<ClubAuthService> => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ClubAuthService,
@@ -191,7 +184,34 @@ describe('ClubAuthService 新用户额度', () => {
       ],
     }).compile();
 
-    service = module.get<ClubAuthService>(ClubAuthService);
+    return module.get<ClubAuthService>(ClubAuthService);
+  };
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    quotaEnabled = true;
+
+    clubWechatAuthService.getPhoneNumber.mockResolvedValue({
+      purePhoneNumber: REAL_PHONE,
+    });
+    clubPhoneBindService.bindVerifiedPhone.mockResolvedValue({
+      access_token: 'token',
+    });
+    clubCurrentStoreContextService.getCurrentStore.mockResolvedValue({
+      id: 42,
+    });
+    // 绑定后按 users.wechat_phone 解析最终账号：默认未触发合并，仍是当前账号
+    delegates.user.findFirst.mockResolvedValue({ id: USER_ID });
+    delegates.storeMembershipProfile.findUnique.mockResolvedValue({
+      newCustomerQuota: 10,
+    });
+    delegates.storeNewCustomerQuotaLog.aggregate.mockResolvedValue({
+      _sum: { changeAmount: 0 },
+    });
+    // 默认按「尚未消耗过额度」：全局无消耗记录
+    delegates.storeNewCustomerQuotaConsume.findUnique.mockResolvedValue(null);
+
+    service = await createService();
   });
 
   it('额度为 0：在调用微信 getPhoneNumber 之前就拦截（不产生接口费用）', async () => {
@@ -471,10 +491,9 @@ describe('ClubAuthService 新用户额度', () => {
   });
 
   it('预检接口：新客在额度充足时 blocked=false，额度为 0 时 blocked=true', async () => {
-    delegates.storeMembershipProfile.findUnique.mockResolvedValueOnce({
-      newCustomerQuota: 10,
-      newCustomerQuotaConsumed: 1,
-    });
+    queryRaw.mockResolvedValueOnce([
+      { remaining: 10, totalConsumed: 1, totalRecharged: 0n, totalGranted: 0n },
+    ]);
     await expect(
       service.getNewCustomerQuotaStatus(buildUser()),
     ).resolves.toEqual({
@@ -483,10 +502,9 @@ describe('ClubAuthService 新用户额度', () => {
       remaining: 10,
     });
 
-    delegates.storeMembershipProfile.findUnique.mockResolvedValueOnce({
-      newCustomerQuota: 0,
-      newCustomerQuotaConsumed: 1,
-    });
+    queryRaw.mockResolvedValueOnce([
+      { remaining: 0, totalConsumed: 1, totalRecharged: 0n, totalGranted: 0n },
+    ]);
     await expect(
       service.getNewCustomerQuotaStatus(buildUser()),
     ).resolves.toEqual({
@@ -500,10 +518,9 @@ describe('ClubAuthService 新用户额度', () => {
     delegates.storeNewCustomerQuotaConsume.findUnique.mockResolvedValue({
       id: 777,
     });
-    delegates.storeMembershipProfile.findUnique.mockResolvedValue({
-      newCustomerQuota: 0,
-      newCustomerQuotaConsumed: 99,
-    });
+    queryRaw.mockResolvedValue([
+      { remaining: 0, totalConsumed: 99, totalRecharged: 0n, totalGranted: 0n },
+    ]);
 
     await expect(
       service.getNewCustomerQuotaStatus(buildUser()),
@@ -525,6 +542,74 @@ describe('ClubAuthService 新用户额度', () => {
       isNewCustomer: false,
       blocked: false,
       remaining: 0,
+    });
+  });
+
+  // ─── 功能下线（newCustomerQuota.enabled=false）──────────────────────────
+
+  describe('功能下线', () => {
+    beforeEach(async () => {
+      quotaEnabled = false;
+      service = await createService();
+    });
+
+    it('额度为 0 的新客仍可绑定：不被拦，也不解析门店', async () => {
+      delegates.storeMembershipProfile.findUnique.mockResolvedValue({
+        newCustomerQuota: 0,
+      });
+
+      await expect(bindByWechatCode()).resolves.toBeDefined();
+
+      expect(clubWechatAuthService.getPhoneNumber).toHaveBeenCalledWith(
+        'wx-code',
+      );
+      expect(clubPhoneBindService.bindVerifiedPhone).toHaveBeenCalled();
+      expect(
+        clubCurrentStoreContextService.getCurrentStore,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('绑定后不扣减：不扣余额、不写消耗记录、不写流水', async () => {
+      await bindByWechatCode();
+
+      expect(
+        delegates.storeMembershipProfile.updateMany,
+      ).not.toHaveBeenCalled();
+      expect(
+        delegates.storeNewCustomerQuotaConsume.create,
+      ).not.toHaveBeenCalled();
+      expect(delegates.storeNewCustomerQuotaLog.create).not.toHaveBeenCalled();
+      expect(executeRaw).not.toHaveBeenCalled();
+    });
+
+    it('短信绑定同样不被拦（短信不是绕过路径，也不能反被下线拦住）', async () => {
+      delegates.storeMembershipProfile.findUnique.mockResolvedValue({
+        newCustomerQuota: 0,
+      });
+
+      await expect(bindBySms()).resolves.toBeDefined();
+
+      expect(clubPhoneBindService.bindVerifiedPhone).toHaveBeenCalled();
+      expect(
+        delegates.storeMembershipProfile.updateMany,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('预检接口恒返回未拦截：不查库', async () => {
+      await expect(
+        service.getNewCustomerQuotaStatus(buildUser()),
+      ).resolves.toEqual({
+        isNewCustomer: false,
+        blocked: false,
+        remaining: 0,
+      });
+
+      expect(
+        delegates.storeNewCustomerQuotaConsume.findUnique,
+      ).not.toHaveBeenCalled();
+      expect(
+        delegates.storeMembershipProfile.findUnique,
+      ).not.toHaveBeenCalled();
     });
   });
 });

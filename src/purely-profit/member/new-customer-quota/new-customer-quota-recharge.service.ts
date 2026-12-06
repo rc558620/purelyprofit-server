@@ -3,6 +3,11 @@
 // 支付单只管钱（`PlatformPaymentOrderService`），额度入账统一走 `writeRecharge`，
 // 保证「余额 + 流水」的自洽规则只有一处实现。
 // 测试模式与真实模式走的是同一条入账链路，只靠支付单上的 payMode 区分，没有第二条旁路。
+//
+// 【功能开关】`newCustomerQuota.enabled=false`（默认，功能已下线）时：
+// 仅**新建充值单**被拒绝；`settleByOrderNo` / `getRechargeStatus` 必须保持可用——
+// 下线瞬间仍可能存在 pending / 已付未入账的充值单，回调与对账补偿必须能入账，
+// 否则商家付了钱没额度。
 import {
   ConflictException,
   Injectable,
@@ -22,6 +27,7 @@ import {
   isAllowedRechargeTier,
 } from './new-customer-quota.domain';
 import { readQuotaTotals } from './new-customer-quota.query';
+import { buildQuotaDisabledException } from './new-customer-quota.shared';
 import type { NewCustomerQuotaOverview } from './new-customer-quota.types';
 import { writeRecharge } from './new-customer-quota.write';
 
@@ -75,6 +81,9 @@ export class NewCustomerQuotaRechargeService {
   async createRechargeOrder(
     params: CreateQuotaRechargeOrderParams,
   ): Promise<QuotaRechargeOrderResult> {
+    // 功能下线期不允许再落新单（接口层已拦，这里是防旁路的第二道）
+    if (!this.isEnabled()) throw buildQuotaDisabledException();
+
     if (!isAllowedRechargeTier(params.amountFen)) {
       throw new ConflictException('充值档位不合法');
     }
@@ -302,5 +311,15 @@ export class NewCustomerQuotaRechargeService {
     throw new InternalServerErrorException(
       '环境变量 PROFIT_WECHAT_PAY_NOTIFY_URL 未配置，无法发起平台收款',
     );
+  }
+
+  /**
+   * 功能是否开启。缺失 / 非法值一律按**关闭**处理，与 `NewCustomerQuotaService` 同口径。
+   *
+   * ⚠️ 只用于拦住「新建充值单」，**不得**用于 `settleByOrderNo` / `getRechargeStatus`：
+   * 那两条是存量支付单的入账与查询链路，功能下线后仍必须可用。
+   */
+  private isEnabled(): boolean {
+    return this.configService.get<boolean>('newCustomerQuota.enabled') === true;
   }
 }

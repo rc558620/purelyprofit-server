@@ -2,7 +2,12 @@
 //
 // 分层：入参校验、文案组装与 HTTP 语义在本文件；数据库读写在 .query.ts / .write.ts；
 // 纯计算（档位换算、期数与增量归一化、展示格式化）在 .domain.ts。
+//
+// 【功能开关】`newCustomerQuota.enabled=false`（默认，功能已下线）时：
+// 闸门一律放行、扣减与赠送零写入、运营调额直接拒绝。读路径与 `clear()` 保持可用
+// （清零脚本与存量数据排查依赖它们）。详见 `src/config/new-customer-quota.configuration.ts`。
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../../prisma/prisma.service';
 import type { PrismaExecutor } from '../platform-membership/platform-membership.types';
 import {
@@ -23,7 +28,10 @@ import {
   listQuotaLogs,
   readQuotaTotals,
 } from './new-customer-quota.query';
-import { buildQuotaExhaustedException } from './new-customer-quota.shared';
+import {
+  buildQuotaDisabledException,
+  buildQuotaExhaustedException,
+} from './new-customer-quota.shared';
 import type {
   ConsumeNewCustomerQuotaResult,
   NewCustomerQuotaLogItem,
@@ -40,7 +48,20 @@ import {
 
 @Injectable()
 export class NewCustomerQuotaService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly configService: ConfigService,
+  ) {}
+
+  /**
+   * 功能是否开启。
+   *
+   * 缺失 / 非法值一律按**关闭**处理（fail-closed 到功能下线）：误开会让商家端
+   * 重新出现充值入口而 C 端开始拦截新客，代价远高于误关。
+   */
+  private isEnabled(): boolean {
+    return this.configService.get<boolean>('newCustomerQuota.enabled') === true;
+  }
 
   /** 额度概览：余额 + 累计充值/赠送/已服务新客 */
   async getOverview(storeId: number): Promise<NewCustomerQuotaOverview> {
@@ -94,6 +115,7 @@ export class NewCustomerQuotaService {
   /**
    * 下单前的额度闸门。
    *
+   * - 功能已下线 → 直接放行（不查库、不抛异常）；
    * - 老客（已在任意门店消耗过额度）→ 直接放行；
    * - 新客且本店额度已用完 → 抛 NEW_CUSTOMER_QUOTA_EXHAUSTED，阻止建单；
    * - 新客且本店额度充足 → 放行，随后由调用方在建单成功后扣减。
@@ -101,12 +123,14 @@ export class NewCustomerQuotaService {
    * 本店额度为 0 仍拦新客：这位顾客的第一次服务发生在当前门店，
    * 为其认证手机号的成本就该由当前门店承担。
    *
-   * @returns true 表示「按新客放行」，false 表示「老客放行」
+   * @returns true 表示「按新客放行」，false 表示「老客放行 / 功能下线放行」
    */
   async ensureAvailableForNewCustomer(
     storeId: number,
     clubUserId: number,
   ): Promise<boolean> {
+    if (!this.isEnabled()) return false;
+
     if (!(await this.isNewCustomer(clubUserId))) return false;
 
     if (!(await this.hasRemaining(storeId))) {
@@ -133,6 +157,9 @@ export class NewCustomerQuotaService {
     delta: number,
     description: string,
   ): Promise<number> {
+    // 功能下线期平台端已无入口，这里再挡一次：防止任何旁路（包括脚本）静默改余额
+    if (!this.isEnabled()) throw buildQuotaDisabledException();
+
     return this.runWrite((tx) =>
       adjustQuotaWithinTx(tx, {
         storeId,
@@ -157,6 +184,9 @@ export class NewCustomerQuotaService {
     multiplier = 1,
     executor: PrismaExecutor = this.prisma,
   ): Promise<number> {
+    // 功能下线期不赠送：余额没有消费出口，继续累加只会让账本与实际能力脱节
+    if (!this.isEnabled()) return 0;
+
     const baseQuota = resolvePlanGrant(planId);
     if (baseQuota <= 0) return 0;
 
@@ -177,6 +207,14 @@ export class NewCustomerQuotaService {
 
   /**
    * 额度清零：设置为免费会员 / 注销账号时调用。
+   *
+   * **功能下线期仍然可用**：它是唯一能合法把余额归零并留下流水的写路径，
+   * 账号注销 / 降级免费仍需靠它清掉残余余额。
+   *
+   * ⚠️ 注意存量余额清零脚本（`prisma/scripts/clear-new-customer-quota.ts`）
+   * **不经过本方法**，而是自己用 `SELECT ... FOR UPDATE` + update + log.create 实现。
+   * 两套实现的流水字段（`type=clear` / `changeAmount=-remaining` / `balanceAfter=0`）
+   * 目前一致，但修改 `writeClear` 口径时必须同步改脚本，否则「余额 + 流水」会静默漂移。
    *
    * `executor` 用于并入调用方事务——在已持有 `storeMembershipProfile` 行锁的
    * 事务里再开一个独立事务会互相等待，必须复用同一连接。
@@ -207,6 +245,9 @@ export class NewCustomerQuotaService {
     phone?: string | null,
     executor: PrismaExecutor = this.prisma,
   ): Promise<ConsumeNewCustomerQuotaResult> {
+    // 功能下线期零写入：不扣余额、不写消耗留痕、不写流水，也不占用调用方事务连接
+    if (!this.isEnabled()) return { consumed: false, remaining: 0 };
+
     return runQuotaWrite(this.prisma, executor, (tx) =>
       writeConsume(tx, { storeId, clubUserId, phone: phone ?? null }),
     );

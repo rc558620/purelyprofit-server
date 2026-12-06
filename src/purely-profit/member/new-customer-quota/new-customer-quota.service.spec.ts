@@ -1,4 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../../../prisma/prisma.service';
 import type { PrismaExecutor } from '../platform-membership/platform-membership.types';
@@ -51,13 +52,27 @@ describe('NewCustomerQuotaService', () => {
     ),
   };
 
+  /**
+   * 新客额度功能开关。默认 true：既有断言全部在「功能开启」下成立；
+   * 关闭态用例在嵌套 describe 里把它改成 false 后重建 service。
+   */
+  let quotaEnabled = true;
+
+  /** 刻意不用 jest.fn：外层 `jest.clearAllMocks()` 不会影响普通函数的实现 */
+  const configService = {
+    get: (key: string): unknown =>
+      key === 'newCustomerQuota.enabled' ? quotaEnabled : undefined,
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
+    quotaEnabled = true;
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         NewCustomerQuotaService,
         { provide: PrismaService, useValue: prismaService },
+        { provide: ConfigService, useValue: configService },
       ],
     }).compile();
 
@@ -505,5 +520,83 @@ describe('NewCustomerQuotaService', () => {
       newCustomerQuota: 1,
     });
     await expect(service.hasRemaining(42)).resolves.toBe(true);
+  });
+
+  // ─── 功能下线（newCustomerQuota.enabled=false）──────────────────────────
+
+  describe('功能下线', () => {
+    let disabledService: NewCustomerQuotaService;
+
+    beforeEach(async () => {
+      quotaEnabled = false;
+
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          NewCustomerQuotaService,
+          { provide: PrismaService, useValue: prismaService },
+          { provide: ConfigService, useValue: configService },
+        ],
+      }).compile();
+
+      disabledService = module.get<NewCustomerQuotaService>(
+        NewCustomerQuotaService,
+      );
+    });
+
+    it('下单闸门恒放行：不查库、不抛异常', async () => {
+      await expect(
+        disabledService.ensureAvailableForNewCustomer(42, 1001),
+      ).resolves.toBe(false);
+
+      expect(
+        delegates.storeNewCustomerQuotaConsume.findUnique,
+      ).not.toHaveBeenCalled();
+      expect(
+        delegates.storeMembershipProfile.findUnique,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('新客扣减零写入：不扣余额、不写消耗记录、不写流水', async () => {
+      await expect(
+        disabledService.consumeForNewCustomer(42, 1001, '13800000000'),
+      ).resolves.toEqual({ consumed: false, remaining: 0 });
+
+      expect(
+        delegates.storeMembershipProfile.updateMany,
+      ).not.toHaveBeenCalled();
+      expect(
+        delegates.storeNewCustomerQuotaConsume.create,
+      ).not.toHaveBeenCalled();
+      expect(delegates.storeNewCustomerQuotaLog.create).not.toHaveBeenCalled();
+      expect(executeRaw).not.toHaveBeenCalled();
+    });
+
+    it('会员赠送返回 0，不写赠送流水', async () => {
+      await expect(disabledService.grantByPlan(42, 'yearly')).resolves.toBe(0);
+
+      expect(delegates.storeMembershipProfile.update).not.toHaveBeenCalled();
+      expect(delegates.storeNewCustomerQuotaLog.create).not.toHaveBeenCalled();
+    });
+
+    it('运营调额直接拒绝（平台端已下线，防旁路静默改余额）', async () => {
+      await expect(
+        disabledService.adjustQuota(42, 100, '测试调额'),
+      ).rejects.toThrow(/功能已下线/);
+
+      expect(queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('清零仍可用（存量余额清零脚本依赖）', async () => {
+      delegates.storeMembershipProfile.findUnique.mockResolvedValue({
+        newCustomerQuota: 5,
+      });
+
+      await expect(
+        disabledService.clear(42, '新客额度功能下线，余额清零'),
+      ).resolves.toBeUndefined();
+
+      expect(delegates.storeMembershipProfile.update).toHaveBeenCalled();
+      expect(delegates.storeNewCustomerQuotaLog.create).toHaveBeenCalled();
+    });
   });
 });

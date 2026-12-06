@@ -29,6 +29,7 @@ import { SubAccountBlockGuard } from '../src/purely-profit/access-control/guards
 import { AuthBanGuardService } from '../src/purely-profit/auth/auth-ban-guard.service';
 import { AuthMembershipResolverService } from '../src/purely-profit/auth/auth-membership-resolver.service';
 import { AuthSessionService } from '../src/purely-profit/auth/auth-session.service';
+import { AuthValidateContextService } from '../src/purely-profit/auth/auth-validate-context.service';
 import { JwtAuthGuard } from '../src/purely-profit/auth/guards/jwt-auth.guard';
 import { JwtStrategy } from '../src/purely-profit/auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../src/purely-profit/commerce/commerce-access.service';
@@ -129,6 +130,34 @@ describe('Marketing manager write access (e2e)', () => {
     updateCurrent: jest.fn(),
   };
 
+  /** 新客额度功能开关：本文件默认开启，关闭态用例临时置 false 后恢复 */
+  let quotaFeatureEnabled = true;
+
+  /**
+   * JwtStrategy 已把「user / tokenVersion / 会话活性 / 封禁」合并进
+   * AuthValidateContextService，这里用桩把它的 load 委托回本文件既有的 mock，
+   * 保持鉴权链语义不变（只补依赖，不改用例断言）。
+   */
+  const authValidateContextService = {
+    load: jest.fn(
+      async (payload: { sub: number; sid?: string }): Promise<unknown> => {
+        const user = await prismaService.user.findUnique({
+          where: { id: payload.sub },
+        });
+        return {
+          user,
+          currentTokenVersion: await authSessionService.getTokenVersion(
+            payload.sub,
+          ),
+          sessionActive: await authSessionService.isSessionActive(
+            payload.sub,
+            payload.sid,
+          ),
+        };
+      },
+    ),
+  };
+
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [PassportModule.register({ defaultStrategy: 'jwt' })],
@@ -158,10 +187,18 @@ describe('Marketing manager write access (e2e)', () => {
         {
           provide: ConfigService,
           useValue: {
-            get: jest.fn((key: string) =>
-              key === 'jwt.secret' ? TEST_JWT_SECRET : undefined,
-            ),
+            get: jest.fn((key: string) => {
+              if (key === 'jwt.secret') return TEST_JWT_SECRET;
+              // 新客额度功能开关：默认开启以保留既有权限断言，关闭态用例单独置 false
+              if (key === 'newCustomerQuota.enabled')
+                return quotaFeatureEnabled;
+              return undefined;
+            }),
           },
+        },
+        {
+          provide: AuthValidateContextService,
+          useValue: authValidateContextService,
         },
         { provide: MarketingService, useValue: marketingService },
         { provide: MarketingSharedService, useValue: marketingSharedService },
@@ -433,6 +470,36 @@ describe('Marketing manager write access (e2e)', () => {
       .expect(403);
 
     expect(quotaRechargeService.createRechargeOrder).not.toHaveBeenCalled();
+  });
+
+  it('功能下线：GET /marketing/new-customer-quota/overview 返回 503 且不落到额度服务', async () => {
+    // 店长持 marketing:view 能通过鉴权链，关闭态必须在方法入口被拦成 503，
+    // 而不是继续往下读额度（本文件没有主账号 token，读接口足够验证拦截位置）。
+    quotaFeatureEnabled = false;
+    try {
+      await request(app.getHttpServer())
+        .get('/marketing/new-customer-quota/overview')
+        .set('Authorization', `Bearer ${createToken(MANAGER_USER_ID)}`)
+        .expect(503);
+
+      expect(quotaService.getOverview).not.toHaveBeenCalled();
+    } finally {
+      quotaFeatureEnabled = true;
+    }
+  });
+
+  it('功能下线：GET /marketing/new-customer-quota/tiers 返回 503', async () => {
+    quotaFeatureEnabled = false;
+    try {
+      await request(app.getHttpServer())
+        .get('/marketing/new-customer-quota/tiers')
+        .set('Authorization', `Bearer ${createToken(MANAGER_USER_ID)}`)
+        .expect(503);
+
+      expect(quotaService.getTiers).not.toHaveBeenCalled();
+    } finally {
+      quotaFeatureEnabled = true;
+    }
   });
 
   it('禁止项：店长 POST /marketing/sms/recharge-orders 返回 403 且不建支付单', async () => {
