@@ -40,14 +40,17 @@ import {
   SMS_STORE_SELECT,
   buildEmptySmsAccountsPage,
   buildSmsAccountDto,
-  buildSmsAccountsStats,
-  matchesSmsStoreKeyword,
-  resolveSmsAccountHealth,
 } from './pulse-sms-account.helper';
 import type {
   PulseSmsAccountRow,
   PulseSmsStoreRecord,
 } from './pulse-sms-account.helper';
+import {
+  loadPulseSmsAccountPage,
+  loadPulseSmsAccountStats,
+  type PulseSmsAccountPageRow,
+  type PulseSmsAccountScope,
+} from './pulse-sms-accounts.query';
 
 /** Serializable 事务写冲突（P2034）的重试次数 */
 const SERIALIZABLE_RETRY_TIMES = 3;
@@ -56,13 +59,6 @@ const SERIALIZABLE_RETRY_TIMES = 3;
 const isSerializationFailure = (error: unknown): boolean =>
   error instanceof Prisma.PrismaClientKnownRequestError &&
   error.code === 'P2034';
-
-/** 账户一览的中间态：关键词命中集 / 最终可见集 / 门店账户索引 */
-interface SmsAccountsSnapshot {
-  keywordMatchedStores: PulseSmsStoreRecord[];
-  visibleStores: PulseSmsStoreRecord[];
-  accountByStoreId: Map<number, PulseSmsAccountRow>;
-}
 
 @Injectable()
 export class PulseSmsService {
@@ -75,7 +71,9 @@ export class PulseSmsService {
   /**
    * 可访问门店的短信账户一览（搜索 / 余额健康度筛选 / 分页）。
    *
-   * 与会员列表接口同一口径：先按 keyword / health 过滤，再切出当前页。
+   * 关键词、健康度、排序与分页全部下推到一条 join SQL（见
+   * `pulse-sms-accounts.query.ts`）：第二页只扫 pageSize 行，不再把全平台门店
+   * 与账户拉回内存切页。
    *
    * 统计口径不同于分页切片：**只吃 keyword 过滤、忽略 health 筛选**。
    * 顶部「门店数 / 余额合计」是概览指标，若跟随「已耗尽」Tab 会恒为 0 而失去意义。
@@ -84,46 +82,44 @@ export class PulseSmsService {
     user: AuthenticatedUser,
     query: GetPulseAdminSmsAccountsQueryDto,
   ): Promise<PulseAdminSmsAccountsResponseDto> {
-    const page = query.page ?? 1;
+    const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(
       query.pageSize ?? PULSE_ADMIN_SMS_DEFAULT_PAGE_SIZE,
       PULSE_ADMIN_SMS_MAX_PAGE_SIZE,
     );
-    const warningThresholdFen =
-      this.smsAccountService.resolveWarningThresholdFen();
 
-    const storeIds = await this.resolveVisibleStoreIds(user);
-    if (storeIds.length === 0) {
+    const scope = await this.resolveStoreScope(user);
+    if (scope.storeIds !== null && scope.storeIds.length === 0) {
       return buildEmptySmsAccountsPage(page, pageSize);
     }
 
-    const snapshot = await this.loadAccountSnapshot(
-      storeIds,
-      query,
-      warningThresholdFen,
-    );
-    const { keywordMatchedStores, visibleStores, accountByStoreId } = snapshot;
+    const warningThresholdFen = scope.warningThresholdFen;
+
+    const [{ rows, total }, stats] = await Promise.all([
+      loadPulseSmsAccountPage(
+        this.prisma,
+        { ...scope, keyword: query.keyword, health: query.health },
+        { page, pageSize },
+      ),
+      loadPulseSmsAccountStats(this.prisma, {
+        ...scope,
+        keyword: query.keyword,
+      }),
+    ]);
 
     return {
-      items: visibleStores
-        .slice((page - 1) * pageSize, page * pageSize)
-        .map((store) =>
-          buildSmsAccountDto(
-            store,
-            accountByStoreId.get(store.id),
-            warningThresholdFen,
-          ),
+      items: rows.map((row) =>
+        buildSmsAccountDto(
+          this.toStoreRecord(row),
+          this.toAccountRecord(row),
+          warningThresholdFen,
         ),
-      total: visibleStores.length,
+      ),
+      total,
       page,
       pageSize,
-      hasMore: page * pageSize < visibleStores.length,
-      // 统计只吃 keyword 过滤：概览指标不随「已耗尽」等 Tab 抖动
-      stats: buildSmsAccountsStats(
-        keywordMatchedStores,
-        accountByStoreId,
-        warningThresholdFen,
-      ),
+      hasMore: page * pageSize < total,
+      stats,
     };
   }
 
@@ -166,45 +162,39 @@ export class PulseSmsService {
     return buildSmsAccountDto(store, account, warningThresholdFen);
   }
 
-  /** 拉取门店与短信账户，并完成 keyword / health 内存过滤 */
-  private async loadAccountSnapshot(
-    storeIds: number[],
-    query: GetPulseAdminSmsAccountsQueryDto,
-    warningThresholdFen: number,
-  ): Promise<SmsAccountsSnapshot> {
-    const [stores, accounts] = await Promise.all([
-      this.prisma.store.findMany({
-        where: { id: { in: storeIds }, deletedAt: null },
-        select: SMS_STORE_SELECT,
-        orderBy: { id: 'asc' },
-      }),
-      this.prisma.storeSmsAccount.findMany({
-        where: { storeId: { in: storeIds } },
-        select: SMS_ACCOUNT_SELECT,
-      }),
-    ]);
+  /** 把 join 行还原成门店身份记录（展示口径复用会员列表的同一套 helper）。 */
+  private toStoreRecord(row: PulseSmsAccountPageRow): PulseSmsStoreRecord {
+    return {
+      id: row.storeId,
+      name: row.storeName,
+      contactPhone: row.contactPhone,
+      owner: {
+        email: row.ownerEmail,
+        name: row.ownerName,
+        realName: row.ownerRealName,
+        avatar: row.ownerAvatar,
+        wechatPhone: row.ownerWechatPhone,
+        lastActiveAt: row.ownerLastActiveAt,
+      },
+    };
+  }
 
-    const accountByStoreId = new Map(
-      accounts.map((account) => [account.storeId, account]),
-    );
+  /** 把 join 行还原成账户快照；没有账户行的门店按 undefined 处理（DTO 回落为零余额）。 */
+  private toAccountRecord(
+    row: PulseSmsAccountPageRow,
+  ): PulseSmsAccountRow | undefined {
+    if (row.accountStoreId === null) {
+      return undefined;
+    }
 
-    const keywordMatchedStores = stores.filter((store) =>
-      matchesSmsStoreKeyword(store, query.keyword),
-    );
-
-    // 先收敛成局部常量，闭包里才能保留非空收窄，避免把类型断言散进业务代码
-    const healthFilter = query.health;
-    const visibleStores = healthFilter
-      ? keywordMatchedStores.filter(
-          (store) =>
-            resolveSmsAccountHealth(
-              accountByStoreId.get(store.id),
-              warningThresholdFen,
-            ) === healthFilter,
-        )
-      : keywordMatchedStores;
-
-    return { keywordMatchedStores, visibleStores, accountByStoreId };
+    return {
+      storeId: row.accountStoreId,
+      balanceFen: row.balanceFen ?? 0,
+      totalRechargedFen: row.totalRechargedFen ?? 0,
+      totalConsumedFen: row.totalConsumedFen ?? 0,
+      sentSmsCount: row.sentSmsCount ?? 0,
+      updatedAt: row.accountUpdatedAt ?? new Date(0),
+    };
   }
 
   /**
@@ -317,31 +307,32 @@ export class PulseSmsService {
   }
 
   /**
-   * 短信管理可见门店：与新客额度完全同一口径。
+   * 短信管理可见门店范围。
    *
-   * 开发者（平台运营）：直接按「未注销 + 非排除名单」列出全部商家门店，
-   * **不要求已经有短信账户**——从未发过短信的商家没有账户行，
-   * 若按账户表过滤会被漏掉，运营也就没法给它赠送额度。
+   * 开发者（平台运营）：全平台（未注销 + 非排除名单），**不要求已有短信账户**
+   * ——从未发过短信的商家没有账户行，按账户表过滤会被漏掉，运营也就没法赠送额度。
    *
-   * 非开发者：仍退回 `resolveAdminMemberStoreIds`，只给自己的门店。
+   * 非开发者：只给自己的门店（与会员列表同一口径）。
    */
-  private async resolveVisibleStoreIds(
+  private async resolveStoreScope(
     user: AuthenticatedUser,
-  ): Promise<number[]> {
+  ): Promise<PulseSmsAccountScope> {
+    const warningThresholdFen =
+      this.smsAccountService.resolveWarningThresholdFen();
+
     if (!this.accessService.isDeveloper(user)) {
-      return this.accessService.resolveAdminMemberStoreIds(user);
+      return {
+        storeIds: await this.accessService.resolveAdminMemberStoreIds(user),
+        excludedOwnerEmails: [],
+        warningThresholdFen,
+      };
     }
 
-    const stores = await this.prisma.store.findMany({
-      where: {
-        ...this.accessService.buildAdminStoreExclusionWhere(),
-        deletedAt: null,
-      },
-      select: { id: true },
-      orderBy: { id: 'asc' },
-    });
-
-    return stores.map((store) => store.id);
+    return {
+      storeIds: null,
+      excludedOwnerEmails: this.accessService.listAdminStoreExcludedEmails(),
+      warningThresholdFen,
+    };
   }
 
   /** 读取目标门店；已注销（软删）门店按「不存在」处理 */

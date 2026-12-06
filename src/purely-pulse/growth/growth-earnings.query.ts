@@ -37,13 +37,10 @@ export interface EarningsApprovedPartnerRecord {
   } | null;
 }
 
-export interface EarningsOverviewPromoRecord {
-  hasCharged: boolean;
-}
-
 export interface EarningsOverviewQueryResult {
   partner: EarningsApprovedPartnerRecord | null;
-  promoRecords: EarningsOverviewPromoRecord[];
+  totalPromos: number;
+  chargedPromos: number;
   pendingWithdrawals: number;
 }
 
@@ -84,10 +81,6 @@ const EARNINGS_PARTNER_SELECT = {
   },
 } satisfies Prisma.StorePartnerSelect;
 
-const EARNINGS_OVERVIEW_PROMO_SELECT = {
-  hasCharged: true,
-} satisfies Prisma.StoreMembershipPromoRecordSelect;
-
 const PARTNER_BEAN_LOG_SELECT = {
   id: true,
   source: true,
@@ -98,20 +91,35 @@ const PARTNER_BEAN_LOG_SELECT = {
   createdAt: true,
 } satisfies Prisma.StorePartnerBeanLogSelect;
 
+/** 已通过审核的合伙人快照（门店维度只看最新一条）。 */
+async function findApprovedPartner(
+  prisma: PrismaService,
+  storeId: number,
+): Promise<EarningsApprovedPartnerRecord | null> {
+  return prisma.storePartner.findFirst({
+    where: { storeId, deletedAt: null, status: 'approved' },
+    select: EARNINGS_PARTNER_SELECT,
+    orderBy: [{ reviewedAt: 'desc' }, { joinedAt: 'desc' }, { id: 'desc' }],
+  }) as Promise<EarningsApprovedPartnerRecord | null>;
+}
+
+/**
+ * 收益概览数据。
+ *
+ * 推广人数用 groupBy(hasCharged) 聚合，不再把整店推广记录拉回内存。
+ * 仅需合伙人快照的路径（如流水列表）应改用 {@link queryEarningsPartner}。
+ */
 export async function queryEarningsOverviewData(
   prisma: PrismaService,
   storeId: number,
 ): Promise<EarningsOverviewQueryResult> {
-  const [partner, promoRecords, pendingWithdrawals] = await Promise.all([
-    prisma.storePartner.findFirst({
-      where: { storeId, deletedAt: null, status: 'approved' },
-      select: EARNINGS_PARTNER_SELECT,
-      orderBy: [{ reviewedAt: 'desc' }, { joinedAt: 'desc' }, { id: 'desc' }],
-    }) as Promise<EarningsApprovedPartnerRecord | null>,
-    prisma.storeMembershipPromoRecord.findMany({
+  const [partner, promoCounts, pendingWithdrawals] = await Promise.all([
+    findApprovedPartner(prisma, storeId),
+    prisma.storeMembershipPromoRecord.groupBy({
+      by: ['hasCharged'],
       where: { storeId },
-      select: EARNINGS_OVERVIEW_PROMO_SELECT,
-    }) as Promise<EarningsOverviewPromoRecord[]>,
+      _count: { _all: true },
+    }),
     prisma.partnerWithdrawal.count({
       where: {
         storeId,
@@ -125,11 +133,29 @@ export async function queryEarningsOverviewData(
     }),
   ]);
 
+  let totalPromos = 0;
+  let chargedPromos = 0;
+  for (const row of promoCounts) {
+    totalPromos += row._count._all;
+    if (row.hasCharged) {
+      chargedPromos += row._count._all;
+    }
+  }
+
   return {
     partner,
-    promoRecords,
+    totalPromos,
+    chargedPromos,
     pendingWithdrawals,
   };
+}
+
+/** 轻量版：只取合伙人快照，不扫推广记录与提现计数。 */
+export async function queryEarningsPartner(
+  prisma: PrismaService,
+  storeId: number,
+): Promise<EarningsApprovedPartnerRecord | null> {
+  return findApprovedPartner(prisma, storeId);
 }
 
 export async function queryPartnerBeanLogs(

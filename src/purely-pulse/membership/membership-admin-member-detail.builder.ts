@@ -1,4 +1,3 @@
-import { Money } from '../../shared/money.utils';
 import type { PulseMemberDetailDto } from './dto/pulse-membership-admin-member-detail.response.dto';
 import {
   buildAdminGrantHistoryItems,
@@ -85,6 +84,9 @@ interface PulseAdminMemberDetailContext {
   rechargeOrders: PulseAdminMembershipOrderRecord[];
   /** 管理端设置会员等级（admin / gift）：单独成 Tab，不混进充值口径 */
   adminGrantOrders: PulseAdminMembershipOrderRecord[];
+  /** 历史记录完整计数（列表只取最近 N 条，计数以聚合为准） */
+  rechargeCount: number;
+  adminGrantCount: number;
   ownerName: string;
   phone: string;
   level: PulseAdminMemberLevel;
@@ -127,6 +129,8 @@ function resolveDetailContext(
     banReason,
     rechargeOrders,
     adminGrantOrders,
+    rechargeCount: input.paidOrderTotals.rechargeCount,
+    adminGrantCount: input.paidOrderTotals.adminGrantCount,
     ownerName: resolveAdminMemberDisplayName(store),
     phone: resolveAdminMemberPhone(store),
     level: toPulseMemberLevel(
@@ -135,7 +139,7 @@ function resolveDetailContext(
     ),
     membershipExpiry: profile?.expiresAt?.getTime() ?? null,
     lastActiveAt: resolveDetailLastActiveAt(store, rechargeOrders),
-    totalRecharged: sumRechargeFen(rechargeOrders),
+    totalRecharged: input.paidOrderTotals.totalRecharged,
   };
 }
 
@@ -157,14 +161,8 @@ function resolveDetailLastActiveAt(
 /**
  * 「累计充值」只统计商家端真实充值：后台设置会员等级（admin / gift）属于
  * 平台侧操作，单独由 adminGrantHistory / 营收看板承载，不混进充值口径。
+ * 累计值由 `paidOrderTotals` 聚合给出，不依赖列表条数。
  */
-function sumRechargeFen(
-  rechargeOrders: PulseAdminMembershipOrderRecord[],
-): number {
-  return Money.sum(
-    rechargeOrders.map((order) => Money.fromDbCents(order.amount)),
-  ).toDbCents();
-}
 
 function buildDetailIdentityFields(
   context: PulseAdminMemberDetailContext,
@@ -218,15 +216,15 @@ function buildDetailRecordFields(
   input: PulseAdminMemberDetailSnapshot,
 ): PulseDetailRecordFields {
   return {
-    rechargeCount: context.rechargeOrders.length,
+    rechargeCount: context.rechargeCount,
     rechargeHistory: buildRechargeHistoryItems(context.rechargeOrders),
-    adminGrantCount: context.adminGrantOrders.length,
+    adminGrantCount: context.adminGrantCount,
     adminGrantHistory: buildAdminGrantHistoryItems(context.adminGrantOrders),
-    renewalPriceAdjustCount: input.renewalPriceAdjustments.length,
+    renewalPriceAdjustCount: input.renewalPriceAdjustCount,
     renewalPriceAdjustHistory: buildRenewalPriceAdjustHistoryItems(
       input.renewalPriceAdjustments,
     ),
-    subAccountQuotaRecordCount: input.subAccountQuotaAudits.length,
+    subAccountQuotaRecordCount: input.subAccountQuotaAuditCount,
     subAccountQuotaRecordHistory: buildSubAccountQuotaHistoryItems(
       input.subAccountQuotaAudits,
     ),

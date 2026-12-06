@@ -49,16 +49,15 @@ import {
   buildFinanceReconciliationsStatsCacheKey,
 } from '../purely-profit/finance/finance.cache-keys';
 import {
-  buildPulseDashboardHomePattern,
-  buildPulseDashboardOverviewPattern,
-  buildPulseDashboardRevenueDetailPattern,
-  buildPulseDashboardStoresPattern,
-  buildPulseGrowthAdminPattern,
-  buildPulseGrowthEarningsPatterns,
-  buildPulseOnboardingStatusPatternByStore,
+  buildPulseDashboardHomeVersionKey,
+  buildPulseDashboardOverviewVersionKey,
+  buildPulseDashboardRevenueDetailVersionKey,
+  buildPulseGrowthAdminVersionKey,
+  buildPulseGrowthEarningsVersionKey,
   buildPulseOnboardingStatusPatternByUser,
-  buildPulseSessionBootstrapPatternByStore,
+  buildPulseOnboardingStatusVersionKeyByStore,
   buildPulseSessionBootstrapPatternByUser,
+  buildPulseSessionBootstrapVersionKeyByStore,
   buildPulseSessionNotificationCacheKey,
 } from '../purely-pulse/pulse.cache-keys';
 
@@ -66,6 +65,7 @@ type RedisServiceMock = {
   del: jest.Mock<Promise<void>, [string]>;
   delByPattern: jest.Mock<Promise<number>, [string]>;
   delByPatterns: jest.Mock<Promise<number>, [string[]]>;
+  incr: jest.Mock<Promise<number>, [string]>;
 };
 
 type ProviderCase = {
@@ -74,6 +74,7 @@ type ProviderCase = {
   expectedDelCalls?: string[];
   expectedDelByPatternCalls?: string[];
   expectedDelByPatternsCalls?: string[][];
+  expectedIncrCalls?: string[];
 };
 
 function createRedisServiceMock(): RedisServiceMock {
@@ -88,6 +89,10 @@ function createRedisServiceMock(): RedisServiceMock {
     }),
     delByPatterns: jest.fn((_patterns: string[]) => {
       void _patterns;
+      return Promise.resolve(1);
+    }),
+    incr: jest.fn((_key: string) => {
+      void _key;
       return Promise.resolve(1);
     }),
   };
@@ -212,48 +217,45 @@ const providerCases: readonly ProviderCase[] = [
     expectedDelByPatternCalls: [buildFinanceReconciliationsPattern(18)],
   },
   {
-    description: 'pulseDashboardHome provider 会清理 pulse 首页缓存',
+    description: 'pulseDashboardHome provider 会递增 pulse 首页缓存版本号',
     invoke: (redisService) =>
       pulseDashboardHomeCacheInvalidatorProvider({
         redisService,
       }).invalidatePulseDashboardHome(),
-    expectedDelByPatternCalls: [buildPulseDashboardHomePattern()],
+    expectedIncrCalls: [buildPulseDashboardHomeVersionKey()],
   },
   {
     description:
-      'pulseDashboardRevenueDetail provider 会清理 pulse 收益明细缓存',
+      'pulseDashboardRevenueDetail provider 会递增 pulse 收益明细缓存版本号',
     invoke: (redisService) =>
       pulseDashboardRevenueDetailCacheInvalidatorProvider({
         redisService,
       }).invalidatePulseDashboardRevenueDetail(),
-    expectedDelByPatternCalls: [buildPulseDashboardRevenueDetailPattern()],
+    expectedIncrCalls: [buildPulseDashboardRevenueDetailVersionKey()],
   },
   {
-    description: 'pulseDashboardOverview provider 会按门店清理 pulse 总览缓存',
+    description: 'pulseDashboardOverview provider 会递增门店总览缓存版本号',
     invoke: (redisService) =>
       pulseDashboardOverviewCacheInvalidatorProvider({
         redisService,
       }).invalidatePulseDashboardOverview(18),
-    expectedDelByPatternCalls: [
-      buildPulseDashboardOverviewPattern(18),
-      buildPulseDashboardStoresPattern(18),
-    ],
+    expectedIncrCalls: [buildPulseDashboardOverviewVersionKey(18)],
   },
   {
-    description: 'pulseGrowthAdmin provider 会清理 pulse 管理查询缓存',
+    description: 'pulseGrowthAdmin provider 会递增 pulse 管理查询缓存版本号',
     invoke: (redisService) =>
       pulseGrowthAdminCacheInvalidatorProvider({
         redisService,
       }).invalidatePulseGrowthAdminQueries(),
-    expectedDelByPatternCalls: [buildPulseGrowthAdminPattern()],
+    expectedIncrCalls: [buildPulseGrowthAdminVersionKey()],
   },
   {
-    description: 'pulseGrowthEarnings provider 会清理 pulse 收益缓存',
+    description: 'pulseGrowthEarnings provider 会递增门店收益缓存版本号',
     invoke: (redisService) =>
       pulseGrowthEarningsCacheInvalidatorProvider({
         redisService,
       }).invalidatePulseGrowthEarnings(18),
-    expectedDelByPatternCalls: [...buildPulseGrowthEarningsPatterns(18)],
+    expectedIncrCalls: [buildPulseGrowthEarningsVersionKey(18)],
   },
   {
     description: 'pulseSessionNotification provider 会清理 pulse 通知缓存',
@@ -265,12 +267,12 @@ const providerCases: readonly ProviderCase[] = [
   },
   {
     description:
-      'pulseSessionBootstrap provider 会按门店清理 pulse bootstrap 缓存',
+      'pulseSessionBootstrap provider 会递增门店 bootstrap 缓存版本号',
     invoke: (redisService) =>
       pulseSessionBootstrapCacheInvalidatorProvider({
         redisService,
       }).invalidatePulseSessionBootstrap(18),
-    expectedDelByPatternCalls: [buildPulseSessionBootstrapPatternByStore(18)],
+    expectedIncrCalls: [buildPulseSessionBootstrapVersionKeyByStore(18)],
   },
   {
     description:
@@ -282,12 +284,12 @@ const providerCases: readonly ProviderCase[] = [
     expectedDelByPatternCalls: [buildPulseSessionBootstrapPatternByUser(9)],
   },
   {
-    description: 'pulseOnboardingStatus provider 会按门店清理 onboarding 缓存',
+    description: 'pulseOnboardingStatus provider 会递增门店 onboarding 版本号',
     invoke: (redisService) =>
       pulseOnboardingStatusCacheInvalidatorProvider({
         redisService,
       }).invalidatePulseOnboardingStatus(18),
-    expectedDelByPatternCalls: [buildPulseOnboardingStatusPatternByStore(18)],
+    expectedIncrCalls: [buildPulseOnboardingStatusVersionKeyByStore(18)],
   },
   {
     description:
@@ -308,6 +310,7 @@ describe('cache invalidator providers', () => {
       expectedDelCalls,
       expectedDelByPatternCalls,
       expectedDelByPatternsCalls,
+      expectedIncrCalls,
     }) => {
       const redisService = createRedisServiceMock();
 
@@ -322,6 +325,9 @@ describe('cache invalidator providers', () => {
       expect(
         redisService.delByPatterns.mock.calls.map(([patterns]) => patterns),
       ).toEqual(expectedDelByPatternsCalls ?? []);
+      expect(redisService.incr.mock.calls.map(([key]) => key)).toEqual(
+        expectedIncrCalls ?? [],
+      );
     },
   );
 

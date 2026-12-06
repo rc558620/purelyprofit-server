@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsInt,
   IsOptional,
   IsString,
@@ -107,4 +108,20 @@ export class PlatformMembershipPointsLogsResponseDto {
   @ValidateNested({ each: true })
   @Type(() => PlatformMembershipPointsLogDto)
   items: PlatformMembershipPointsLogDto[];
+
+  @ApiPropertyOptional({
+    example: true,
+    description: '是否还有下一页（开发者跨商家聚合视图分页时返回）',
+  })
+  @IsOptional()
+  @IsBoolean({ message: 'hasMore 必须是布尔值' })
+  hasMore?: boolean;
+
+  @ApiPropertyOptional({
+    example: '1749724800000_1024',
+    description: '下一页游标（开发者跨商家聚合视图分页时返回）',
+  })
+  @IsOptional()
+  @IsString({ message: 'nextCursor 必须是字符串' })
+  nextCursor?: string | null;
 }

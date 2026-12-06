@@ -10,15 +10,13 @@ import {
   buildPreviousSequentialRange,
   buildSingleDayRange,
   DAY_MS,
+  formatDateLabel,
   getInclusiveDayCount,
-  isTimeInRange,
   type TimeRange,
 } from './dashboard-time.utils';
-import {
-  buildRevenueTrend,
-  toRevenueAmountDisplay,
-} from './dashboard-revenue.utils';
-import type { DashboardRevenueOrderRow } from './dashboard.types';
+import { toRevenueAmountDisplay } from './dashboard-revenue.utils';
+import { getShanghaiHour } from '../../shared/shanghai-time.utils';
+import type { PulseHomeRevenueTrendRow } from './dashboard-home.query';
 import type { PulseHomeRevenuePeriodValue } from './dto/pulse-dashboard-query.dto';
 import type {
   PulseDashboardRevenueSummaryDto,
@@ -99,32 +97,23 @@ export function resolveHomeRevenueRangePlan(
 /**
  * 首页营收趋势 + 汇总。
  *
- * 订单查询范围是「当前区间 ∪ 环比区间」，这里在内存里按区间再切分，
- * 保证趋势只含当前区间、环比只取上一区间，两者口径不重叠。
+ * 订单行已在 SQL 侧按「上海时区自然小时 / 自然日」分桶，并额外算好环比区间的
+ * 金额合计；这里只做展示层映射与百分比计算，不再把整段订单读进内存。
  *
  * 金额原始值统一为数据库分：DTO 与 Dashboard / revenue-detail 共用同一套数字口径，
  * 展示值一律走 `xxxDisplay`，不允许出现「元原始值 + 分注释」的单位漂移。
  */
 export function buildHomeRevenueTrend(
-  orders: DashboardRevenueOrderRow[],
+  trendRows: PulseHomeRevenueTrendRow[],
+  previousTotalCents: number,
   plan: HomeRevenueRangePlan,
 ): HomeRevenueTrendResult {
-  const { currentRange, previousRange, displayPeriod } = plan;
-  const periodOrders = orders.filter((order) =>
-    isTimeInRange(order.createdAt, currentRange),
-  );
-  const previousTotalCents = orders
-    .filter((order) => isTimeInRange(order.createdAt, previousRange))
-    .reduce((sum, order) => sum + order.amount, 0);
-  const dayCount = getInclusiveDayCount(currentRange);
-  const totalMoney = Money.sum(
-    periodOrders.map((order) => Money.fromDbCents(order.amount)),
-  );
-  const totalCents = totalMoney.toDbCents();
-  const avgMoney = totalMoney.divide(dayCount);
+  const totalCents = trendRows.reduce((sum, row) => sum + row.amount, 0);
+  const dayCount = getInclusiveDayCount(plan.currentRange);
+  const avgMoney = Money.fromDbCents(totalCents).divide(dayCount);
 
   return {
-    revenueTrend: buildRevenueTrend(periodOrders, displayPeriod),
+    revenueTrend: buildRevenueTrendFromBuckets(trendRows, plan.displayPeriod),
     revenueSummary: {
       total: totalCents,
       totalDisplay: toRevenueAmountDisplay(totalCents),
@@ -135,5 +124,21 @@ export function buildHomeRevenueTrend(
           fallback: 0,
         }) ?? 0,
     },
+  };
+}
+
+/** 分桶行 → 趋势序列：今日按 `HH:00`，其余按 `MM/DD`（均为上海时区）。 */
+function buildRevenueTrendFromBuckets(
+  rows: PulseHomeRevenueTrendRow[],
+  displayPeriod: PulseHomeRevenuePeriodValue,
+): PulseDashboardRevenueTrendDto {
+  return {
+    dates: rows.map((row) =>
+      displayPeriod === 'today'
+        ? `${String(getShanghaiHour(row.bucketMs)).padStart(2, '0')}:00`
+        : formatDateLabel(new Date(row.bucketMs)),
+    ),
+    values: rows.map((row) => row.amount),
+    valuesDisplay: rows.map((row) => toRevenueAmountDisplay(row.amount)),
   };
 }

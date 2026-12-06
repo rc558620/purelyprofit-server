@@ -3,29 +3,37 @@ import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.
 import { PrismaService } from '../../prisma/prisma.service';
 import { Money } from '../../shared/money.utils';
 import { buildCacheRefreshTaskKey } from '../../redis/keys';
-import { buildPulseDashboardRevenueDetailCacheKey } from '../pulse.cache-keys';
+import {
+  buildPulseDashboardRevenueDetailCacheKey,
+  buildPulseDashboardRevenueDetailVersionKey,
+} from '../pulse.cache-keys';
 import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
 import { RedisService } from '../../redis/redis.service';
 import {
   DEFAULT_REVENUE_DETAIL_PERIOD,
   EMPTY_REGION_PLACEHOLDER,
+  PULSE_REVENUE_DETAIL_DEFAULT_PAGE_SIZE,
+  PULSE_REVENUE_DETAIL_MAX_PAGE_SIZE,
   REVENUE_DETAIL_RANGE_PERIOD,
   REVENUE_DETAIL_SINGLE_DAY_PERIOD,
 } from './dashboard.constants';
 import { calculatePercentChange } from './dashboard-math.utils';
 import {
-  buildRevenueTrend,
-  buildRevenueTypeDistribution,
-  calcRevenuePeakAmount,
+  buildRevenueTrendFromBuckets,
+  buildRevenueTypeDistributionFromLabelCounts,
+  calcRevenuePeakFromBuckets,
   formatHourMinute,
   mapRevenuePlanLabel,
-  normalizeRegionValues,
   toRevenueAmountDisplay,
 } from './dashboard-revenue.utils';
-import type {
-  DashboardRevenueDetailOrderRow,
-  DashboardRevenueTypeLabelRow,
-} from './dashboard.types';
+import {
+  loadRevenueDetailRecordPage,
+  loadRevenueDetailRegionMap,
+  loadRevenueDetailTotals,
+  loadRevenueDetailTrendBuckets,
+  loadRevenueDetailTypeCounts,
+  resolveRevenueDetailStoreIds,
+} from './dashboard-revenue-detail.query';
 import {
   buildDateRange,
   buildHomeRevenueRange,
@@ -33,7 +41,6 @@ import {
   buildSingleDayRange,
   DAY_MS,
   getInclusiveDayCount,
-  isTimeInRange,
   type TimeRange,
 } from './dashboard-time.utils';
 import type {
@@ -45,20 +52,44 @@ import type { PulseRevenueDetailResponseDto } from './dto/pulse-dashboard-revenu
 const PULSE_DASHBOARD_REVENUE_DETAIL_CACHE_TTL_SECONDS = 20;
 const PULSE_DASHBOARD_REVENUE_DETAIL_REFRESH_AFTER_MS = 8_000;
 
+/** 汇总部分（趋势 / 指标 / 类型分布），与分页无关，独立缓存。 */
+type RevenueDetailSummary = Pick<
+  PulseRevenueDetailResponseDto,
+  'revenueTrend' | 'revenueSummary' | 'revenueTypeBreakdown' | 'totalRecords'
+>;
+
 @Injectable()
 export class PulseDashboardRevenueDetailService {
   private readonly logger = new Logger(PulseDashboardRevenueDetailService.name);
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly redisService: RedisService,
     private readonly refreshableCache: RefreshableCacheService,
+    private readonly redisService: RedisService,
   ) {}
 
   async getRevenueDetail(
     _user: AuthenticatedUser,
     queryDto: GetPulseRevenueDetailQueryDto,
   ): Promise<PulseRevenueDetailResponseDto> {
+    const page = Math.max(1, queryDto.page ?? 1);
+    const pageSize = Math.min(
+      Math.max(1, queryDto.pageSize ?? PULSE_REVENUE_DETAIL_DEFAULT_PAGE_SIZE),
+      PULSE_REVENUE_DETAIL_MAX_PAGE_SIZE,
+    );
+    const now = new Date();
+    const regionFilters = this.extractRevenueRegionFilters(queryDto);
+    // 库内解析只返回命中的 storeId，不再把全量门店 JSON 拉回内存过滤。
+    const storeIds = await resolveRevenueDetailStoreIds(
+      this.prisma,
+      this.redisService,
+      regionFilters,
+    );
+
+    if (storeIds !== null && storeIds.length === 0) {
+      return this.buildEmptyResponse(queryDto, now, page, pageSize);
+    }
+
     const cacheKey = buildPulseDashboardRevenueDetailCacheKey({
       period: queryDto.period,
       date: queryDto.date,
@@ -71,131 +102,154 @@ export class PulseDashboardRevenueDetailService {
       districtCode: queryDto.districtCode,
     });
 
-    return this.refreshableCache.getOrLoadRefreshableJson({
-      cacheKey,
-      taskKey: buildCacheRefreshTaskKey(cacheKey),
-      ttlSeconds: PULSE_DASHBOARD_REVENUE_DETAIL_CACHE_TTL_SECONDS,
-      refreshAfterMs: PULSE_DASHBOARD_REVENUE_DETAIL_REFRESH_AFTER_MS,
-      loadValue: () => this.buildRevenueDetail(queryDto),
-    });
-  }
-
-  private async buildRevenueDetail(
-    queryDto: GetPulseRevenueDetailQueryDto,
-  ): Promise<PulseRevenueDetailResponseDto> {
-    const now = new Date();
-    const { currentRange, previousRange, displayPeriod } =
-      this.resolveRevenueDetailRanges(queryDto, now);
-    const lowerBound = Math.min(previousRange.start, currentRange.start);
-    const upperBound = Math.max(previousRange.end, currentRange.end);
-
-    const rawOrders: DashboardRevenueDetailOrderRow[] =
-      await this.prisma.storeMembershipOrder.findMany({
-        where: {
-          status: 'paid',
-          // 后台赠送（设置会员等级且未勾选「计入收入」）不算营收，排除掉
-          paymentChannel: { not: 'gift' },
-          createdAt: {
-            gte: new Date(lowerBound),
-            lte: new Date(upperBound),
-          },
+    const summary =
+      await this.refreshableCache.getOrLoadRefreshableJson<RevenueDetailSummary>(
+        {
+          cacheKey,
+          taskKey: buildCacheRefreshTaskKey(cacheKey),
+          versionKey: buildPulseDashboardRevenueDetailVersionKey(),
+          ttlSeconds: PULSE_DASHBOARD_REVENUE_DETAIL_CACHE_TTL_SECONDS,
+          refreshAfterMs: PULSE_DASHBOARD_REVENUE_DETAIL_REFRESH_AFTER_MS,
+          loadValue: () => this.buildSummary(queryDto, storeIds),
         },
-        select: {
-          id: true,
-          storeId: true,
-          amount: true,
-          planId: true,
-          planName: true,
-          createdAt: true,
-          store: {
-            select: {
-              name: true,
-              address: true,
-              owner: {
-                select: {
-                  name: true,
-                  realName: true,
-                },
-              },
-            },
-          },
-        },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      });
+      );
 
-    const regionFilters = this.extractRevenueRegionFilters(queryDto);
-    const storeIds = Array.from(
-      new Set(rawOrders.map((order) => order.storeId)),
-    );
-    const regionCodeMap = await this.readRevenueRegionCodeMap(storeIds);
-    const orders = rawOrders.filter((order) =>
-      this.matchesRevenueRegion(
-        regionCodeMap.get(order.storeId) ?? [],
-        regionFilters,
-      ),
-    );
-
-    const previousOrders = orders.filter((order) =>
-      isTimeInRange(order.createdAt, previousRange),
-    );
-    const currentOrders = orders.filter((order) =>
-      isTimeInRange(order.createdAt, currentRange),
-    );
-    const currentTotal = currentOrders.reduce(
-      (sum, order) => sum + order.amount,
-      0,
-    );
-    const previousTotal = previousOrders.reduce(
-      (sum, order) => sum + order.amount,
-      0,
-    );
-    const avgTotal = Money.fromDbCents(currentTotal)
-      .divide(getInclusiveDayCount(currentRange))
-      .toDbCents();
-    const peakTotal = calcRevenuePeakAmount(currentOrders);
-    const revenueTypeRows: DashboardRevenueTypeLabelRow[] = currentOrders.map(
-      (order) => ({
-        typeLabel: mapRevenuePlanLabel(order.planId, order.planName),
-      }),
-    );
+    const records = await this.buildRecords(queryDto, storeIds, page, pageSize);
 
     return {
-      revenueTrend: buildRevenueTrend(currentOrders, displayPeriod),
+      ...summary,
+      records,
+      page,
+      pageSize,
+      hasMore: page * pageSize < summary.totalRecords,
+      generatedAt: now.getTime(),
+    };
+  }
+
+  /** 汇总：两条 aggregate + 趋势分桶 + 类型 groupBy，不拉记录行。 */
+  private async buildSummary(
+    queryDto: GetPulseRevenueDetailQueryDto,
+    storeIds: number[] | null,
+  ): Promise<RevenueDetailSummary> {
+    const { currentRange, previousRange, displayPeriod } =
+      this.resolveRevenueDetailRanges(queryDto, new Date());
+    const trendGranularity = displayPeriod === 'today' ? 'hour' : 'day';
+    const [totals, trendBuckets, typeCounts] = await Promise.all([
+      loadRevenueDetailTotals(
+        this.prisma,
+        currentRange,
+        previousRange,
+        storeIds,
+      ),
+      loadRevenueDetailTrendBuckets(
+        this.prisma,
+        currentRange,
+        storeIds,
+        trendGranularity,
+      ),
+      loadRevenueDetailTypeCounts(this.prisma, currentRange, storeIds),
+    ]);
+
+    const avgTotal = Money.fromDbCents(totals.currentTotal)
+      .divide(getInclusiveDayCount(currentRange))
+      .toDbCents();
+    const peakTotal = calcRevenuePeakFromBuckets(trendBuckets);
+    const typeRows: Array<{ typeLabel: string; count: number }> =
+      typeCounts.map((row) => ({
+        typeLabel: mapRevenuePlanLabel(row.planId, row.planName),
+        count: row.count,
+      }));
+
+    return {
+      revenueTrend: buildRevenueTrendFromBuckets(trendBuckets, displayPeriod),
       revenueSummary: {
-        total: currentTotal,
-        totalDisplay: toRevenueAmountDisplay(currentTotal),
+        total: totals.currentTotal,
+        totalDisplay: toRevenueAmountDisplay(totals.currentTotal),
         avg: avgTotal,
         avgDisplay: toRevenueAmountDisplay(avgTotal),
         growth:
-          calculatePercentChange(currentTotal, previousTotal, {
+          calculatePercentChange(totals.currentTotal, totals.previousTotal, {
             fallback: 0,
           }) ?? 0,
-        orders: currentOrders.length,
+        orders: totals.currentCount,
         peak: peakTotal,
         peakDisplay: toRevenueAmountDisplay(peakTotal),
       },
-      revenueTypeBreakdown: buildRevenueTypeDistribution(revenueTypeRows),
-      records: currentOrders
-        .slice()
-        .sort(
-          (left, right) => right.createdAt.getTime() - left.createdAt.getTime(),
-        )
-        .map((order) => ({
-          id: String(order.id),
-          user:
-            order.store.owner.realName?.trim() ||
-            order.store.owner.name?.trim() ||
-            order.store.name,
-          type: mapRevenuePlanLabel(order.planId, order.planName),
-          amount: order.amount,
-          amountDisplay: toRevenueAmountDisplay(order.amount),
-          region: this.buildRevenueRegionText(
-            regionCodeMap.get(order.storeId) ?? [],
-            order.store.address,
-          ),
-          time: formatHourMinute(order.createdAt),
-        })),
-      totalRecords: currentOrders.length,
+      revenueTypeBreakdown:
+        buildRevenueTypeDistributionFromLabelCounts(typeRows),
+      totalRecords: totals.currentCount,
+    };
+  }
+
+  /** 记录：只对当前页做带门店 / owner 关联的查询。 */
+  private async buildRecords(
+    queryDto: GetPulseRevenueDetailQueryDto,
+    storeIds: number[] | null,
+    page: number,
+    pageSize: number,
+  ): Promise<PulseRevenueDetailResponseDto['records']> {
+    const { currentRange } = this.resolveRevenueDetailRanges(
+      queryDto,
+      new Date(),
+    );
+    const orders = await loadRevenueDetailRecordPage(
+      this.prisma,
+      currentRange,
+      storeIds,
+      page,
+      pageSize,
+    );
+    const pageStoreIds = Array.from(
+      new Set(orders.map((order) => order.storeId)),
+    );
+    // 只为当前页门店补齐地区映射：命中页通常远小于全量门店。
+    const regionMap = await loadRevenueDetailRegionMap(
+      this.prisma,
+      pageStoreIds,
+    );
+
+    return orders.map((order) => ({
+      id: String(order.id),
+      user:
+        order.store.owner.realName?.trim() ||
+        order.store.owner.name?.trim() ||
+        order.store.name,
+      type: mapRevenuePlanLabel(order.planId, order.planName),
+      amount: order.amount,
+      amountDisplay: toRevenueAmountDisplay(order.amount),
+      region: this.buildRevenueRegionText(
+        regionMap.get(order.storeId) ?? [],
+        order.store.address,
+      ),
+      time: formatHourMinute(order.createdAt),
+    }));
+  }
+
+  private buildEmptyResponse(
+    queryDto: GetPulseRevenueDetailQueryDto,
+    now: Date,
+    page: number,
+    pageSize: number,
+  ): PulseRevenueDetailResponseDto {
+    const { displayPeriod } = this.resolveRevenueDetailRanges(queryDto, now);
+    return {
+      revenueTrend: buildRevenueTrendFromBuckets([], displayPeriod),
+      revenueSummary: {
+        total: 0,
+        totalDisplay: toRevenueAmountDisplay(0),
+        avg: 0,
+        avgDisplay: toRevenueAmountDisplay(0),
+        growth: 0,
+        orders: 0,
+        peak: 0,
+        peakDisplay: toRevenueAmountDisplay(0),
+      },
+      revenueTypeBreakdown: buildRevenueTypeDistributionFromLabelCounts([]),
+      records: [],
+      totalRecords: 0,
+      page,
+      pageSize,
+      hasMore: false,
       generatedAt: now.getTime(),
     };
   }
@@ -254,36 +308,6 @@ export class PulseDashboardRevenueDetailService {
     return Array.from(new Set(filters));
   }
 
-  private async readRevenueRegionCodeMap(
-    storeIds: number[],
-  ): Promise<Map<number, string[]>> {
-    if (storeIds.length === 0) {
-      return new Map();
-    }
-
-    // 使用 mgetJson 一次批量获取所有门店缓存，替代 N 次 GET
-    const keys = storeIds.map((id) => `stores:profile:${id}`);
-    const rawValues = await this.redisService.mgetJson<{ region?: unknown }>(
-      keys,
-    );
-
-    const result = new Map<number, string[]>();
-    for (let i = 0; i < storeIds.length; i++) {
-      const storeId = storeIds[i];
-      const parsed = rawValues[i];
-      try {
-        result.set(storeId, parsed ? normalizeRegionValues(parsed.region) : []);
-      } catch (error: unknown) {
-        this.logger.warn(
-          `[DashboardRevenueDetailService] 解析门店 ${storeId} 区域缓存失败: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        result.set(storeId, []);
-      }
-    }
-
-    return result;
-  }
-
   private buildRevenueRegionText(
     regionCodes: string[],
     address: string | null,
@@ -293,16 +317,5 @@ export class PulseDashboardRevenueDetailService {
     }
 
     return address?.trim() || EMPTY_REGION_PLACEHOLDER;
-  }
-
-  private matchesRevenueRegion(
-    regionCodes: string[],
-    filters: string[],
-  ): boolean {
-    if (filters.length === 0) {
-      return true;
-    }
-
-    return filters.some((filter) => regionCodes.includes(filter));
   }
 }

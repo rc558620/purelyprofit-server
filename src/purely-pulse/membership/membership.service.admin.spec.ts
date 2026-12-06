@@ -4,7 +4,6 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { PulseMembershipAdminMemberMutationController } from './membership-admin-member-mutation.controller';
 import { PulseMembershipAdminSubAccountController } from './membership-admin-sub-account.controller';
-import { aValidDate } from '../../spec-matchers';
 import { PulseAdminMemberMembershipDto } from './dto/pulse-membership-admin-members.membership.request.dto';
 import { PulseAdminMemberSubAccountQuotaDto } from './dto/pulse-membership-admin-members.sub-account.request.dto';
 import {
@@ -146,22 +145,6 @@ describe('PulseMembershipAdminSubAccountController sub-account quota', () => {
   });
 });
 
-/** 列表分页用例用的门店记录：无会员档案 → free 会员，只用于验证切片与统计口径。 */
-const buildAdminMemberListStore = (storeId: number) => ({
-  id: storeId,
-  name: `纯利宝${storeId}店`,
-  contactPhone: '13619654020',
-  createdAt: new Date('2026-05-01T00:00:00.000Z'),
-  updatedAt: new Date('2026-05-21T00:00:00.000Z'),
-  owner: {
-    email: 'phone_13619654020@purelyprofit.local',
-    name: null,
-    realName: `张三${storeId}`,
-    avatar: null,
-    lastActiveAt: null,
-  },
-});
-
 describe('PulseMembershipService admin', () => {
   let context: PulseMembershipServiceTestingContext;
 
@@ -223,9 +206,9 @@ describe('PulseMembershipService admin', () => {
       { source: 'purchase_bonus', _count: { _all: 9 } },
       { source: 'admin_adjust', _count: { _all: 2 } },
     ]);
-    context.prismaService.storeMembershipPointsLog.count
-      .mockResolvedValueOnce(2)
-      .mockResolvedValueOnce(4);
+    context.prismaService.storeMembershipPointsLog.count.mockResolvedValueOnce(
+      4,
+    );
 
     const result = await context.service.listAdminPointsLogs(context.user, {
       cursor: '1747821600000_99',
@@ -303,7 +286,8 @@ describe('PulseMembershipService admin', () => {
         todayChangeCount: 4,
       },
     });
-    // 统计查询不带游标，否则概览会随翻页越数越少
+    // 统计查询不带游标，否则概览会随翻页越数越少；
+    // 管理员调整条数由 groupBy 结果派生，不再单独 count。
     expect(
       context.prismaService.storeMembershipPointsLog.groupBy,
     ).toHaveBeenCalledWith({
@@ -314,11 +298,6 @@ describe('PulseMembershipService admin', () => {
     expect(
       context.prismaService.storeMembershipPointsLog.count,
     ).toHaveBeenNthCalledWith(1, {
-      where: { storeId: { in: [18] }, source: 'admin_adjust' },
-    });
-    expect(
-      context.prismaService.storeMembershipPointsLog.count,
-    ).toHaveBeenNthCalledWith(2, {
       where: { storeId: { in: [18] }, createdAt: { gte: expect.any(Date) } },
     });
   });
@@ -688,97 +667,121 @@ describe('PulseMembershipService admin', () => {
     ).rejects.toThrow('cursor 格式不合法');
   });
 
-  it('listAdminMembers 将平台会员映射为 Pulse 会员列表', async () => {
-    context.prismaService.storeMembershipProfile.findMany
-      .mockResolvedValueOnce([{ storeId: 18 }])
-      .mockResolvedValueOnce([
-        {
-          storeId: 18,
-          currentPlanId: 'quarterly',
-          expiresAt: new Date('2027-11-09T02:22:50.155Z'),
-          totalPoints: 2100,
-          availablePoints: 2100,
-        },
-      ]);
-    context.prismaService.store.findMany.mockResolvedValue([
-      {
-        id: 18,
-        name: '纯利宝南山店',
-        contactPhone: null,
-        createdAt: new Date('2026-05-01T00:00:00.000Z'),
-        updatedAt: new Date('2026-05-21T00:00:00.000Z'),
-        owner: {
-          email: 'phone_13619654020@purelyprofit.local',
-          name: null,
-          realName: '张三',
-          avatar: null,
-          lastActiveAt: null,
-        },
+  /** 还原 $queryRaw 模板 SQL（内含 Prisma.sql 片段时取其 text）。 */
+  const readSql = (call: unknown[]): string => {
+    const [strings, ...values] = call as [TemplateStringsArray, ...unknown[]];
+    return strings.reduce((acc, chunk, index) => {
+      const value = values[index] as { text?: string } | undefined;
+      const rendered =
+        typeof value?.text === 'string'
+          ? value.text
+          : index < values.length
+            ? '?'
+            : '';
+      return `${acc}${chunk}${rendered}`;
+    }, '');
+  };
+
+  /** 取某次模板调用的标量参数（跳过 Prisma.sql 片段）。 */
+  const scalarParams = (call: unknown[]): unknown[] =>
+    (call.slice(1) as unknown[]).filter(
+      (value) => typeof (value as { text?: string })?.text !== 'string',
+    );
+
+  /** 递归收集模板及其嵌套 Prisma.sql 片段里的全部字符串参数。 */
+  const collectStringParams = (call: unknown[]): string[] => {
+    const out: string[] = [];
+    const walk = (value: unknown): void => {
+      if (typeof value === 'string') {
+        out.push(value);
+        return;
+      }
+      if (Array.isArray(value)) {
+        value.forEach(walk);
+        return;
+      }
+      if (value && typeof value === 'object' && 'values' in value) {
+        ((value as { values?: unknown[] }).values ?? []).forEach(walk);
+      }
+    };
+    (call.slice(1) as unknown[]).forEach(walk);
+    return out;
+  };
+
+  /** 一页会员行的最小完整形态（列名与 SQL 别名一致）。 */
+  const buildMemberPageRow = (
+    overrides: Record<string, unknown> = {},
+  ): Record<string, unknown> => ({
+    storeId: 18,
+    storeName: '纯利宝南山店',
+    contactPhone: null,
+    createdAt: new Date('2026-05-01T00:00:00.000Z'),
+    updatedAt: new Date('2026-05-21T00:00:00.000Z'),
+    ownerEmail: 'phone_13619654020@purelyprofit.local',
+    ownerName: null,
+    ownerRealName: '张三',
+    ownerAvatar: null,
+    ownerWechatPhone: null,
+    ownerLastActiveAt: null,
+    profileStoreId: 18,
+    currentPlanId: 'quarterly',
+    previousPlanId: null,
+    startsAt: null,
+    expiresAt: new Date('2027-11-09T02:22:50.155Z'),
+    totalPoints: 2100,
+    availablePoints: 2100,
+    subAccountQuota: 0,
+    pulseSubAccountQuota: 0,
+    partnerId: null,
+    partnerStatus: null,
+    beanBalance: null,
+    totalEarnedBeans: null,
+    totalWithdrawnBeans: null,
+    banReason: null,
+    rechargeCount: 1,
+    rechargedAmountFen: 9900,
+    lastRechargedAt: new Date('2026-05-21T10:48:50.390Z'),
+    totalCount: BigInt(1),
+    ...overrides,
+  });
+
+  /** 让 $queryRaw 按语句类型分流：分页 / 统计 / 越界计数。 */
+  const mockMemberPageQueries = (
+    pageRows: Array<Record<string, unknown>>,
+    stats: Record<string, unknown> = {
+      totalCount: BigInt(1),
+      activeCount: BigInt(1),
+      inactiveCount: BigInt(0),
+      bannedCount: BigInt(0),
+      partnerCount: BigInt(0),
+    },
+    overflowTotal = BigInt(0),
+  ): void => {
+    context.prismaService.$queryRaw.mockImplementation(
+      (strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        if (sql.includes('"totalCount"') && sql.includes('COUNT(*) OVER')) {
+          return Promise.resolve(pageRows);
+        }
+        if (sql.includes('"activeCount"')) {
+          return Promise.resolve([stats]);
+        }
+        return Promise.resolve([{ total: overflowTotal }]);
       },
+    );
+  };
+
+  it('listAdminMembers 将库内分页结果映射为 Pulse 会员列表', async () => {
+    context.prismaService.storeMembershipProfile.findMany.mockResolvedValue([
+      { storeId: 18 },
     ]);
-    context.prismaService.storeMembershipOrder.groupBy.mockResolvedValue([
-      {
-        storeId: 18,
-        _count: { _all: 1 },
-        _sum: { amount: 9900 },
-        _max: {
-          createdAt: new Date('2026-05-21T10:48:50.390Z'),
-        },
-      },
-    ]);
-    context.prismaService.storePartner.findMany.mockResolvedValue([]);
-    context.redisService.getClient = jest.fn(() => ({
-      mget: jest.fn().mockResolvedValue([null]),
-    }));
+    mockMemberPageQueries([buildMemberPageRow()]);
 
     const result = await context.service.listAdminMembers(context.user, {});
 
-    expect(
-      context.prismaService.storeMembershipProfile.findMany,
-    ).toHaveBeenNthCalledWith(1, {
-      where: {
-        store: {
-          owner: {
-            email: {
-              notIn: ['dev@example.com'],
-            },
-          },
-          deletedAt: null,
-        },
-      },
-      select: {
-        storeId: true,
-      },
-      orderBy: {
-        storeId: 'asc',
-      },
-    });
-    expect(context.prismaService.store.findMany).toHaveBeenCalledWith({
-      where: {
-        AND: [{ id: { in: [18] } }, { deletedAt: null }],
-      },
-      select: {
-        id: true,
-        name: true,
-        contactPhone: true,
-        createdAt: true,
-        updatedAt: true,
-        deletedAt: true,
-        owner: {
-          select: {
-            email: true,
-            name: true,
-            realName: true,
-            avatar: true,
-            wechatPhone: true,
-            lastActiveAt: true,
-          },
-        },
-      },
-      orderBy: [{ id: 'asc' }],
-    });
     expect(result.total).toBe(1);
-    expect(result.items).toHaveLength(1);
+    expect(result.page).toBe(1);
+    expect(result.hasMore).toBe(false);
     expect(result.items[0]).toMatchObject({
       id: '18',
       name: '张三',
@@ -790,402 +793,179 @@ describe('PulseMembershipService admin', () => {
     });
   });
 
-  it('listAdminMembers 按账号最近鉴权时间标记在线，离线与无记录都为 false', async () => {
-    context.prismaService.storeMembershipProfile.findMany
-      .mockResolvedValueOnce([
-        { storeId: 18 },
-        { storeId: 19 },
-        { storeId: 20 },
-      ])
-      .mockResolvedValueOnce([
-        {
-          storeId: 18,
-          currentPlanId: 'yearly',
-          expiresAt: new Date('2027-11-09T02:22:50.155Z'),
-          totalPoints: 0,
-          availablePoints: 0,
-        },
-        {
-          storeId: 19,
-          currentPlanId: 'yearly',
-          expiresAt: new Date('2027-11-09T02:22:50.155Z'),
-          totalPoints: 0,
-          availablePoints: 0,
-        },
-        {
-          storeId: 20,
-          currentPlanId: 'yearly',
-          expiresAt: new Date('2027-11-09T02:22:50.155Z'),
-          totalPoints: 0,
-          availablePoints: 0,
-        },
-      ]);
-    const buildOwner = (lastActiveAt: Date | null) => ({
-      email: 'phone_13619654020@purelyprofit.local',
-      name: null,
-      realName: '张三',
-      avatar: null,
-      lastActiveAt,
-    });
-    context.prismaService.store.findMany.mockResolvedValue([
-      {
-        id: 18,
-        name: '刚活跃门店',
-        contactPhone: null,
-        createdAt: new Date('2026-05-01T00:00:00.000Z'),
-        updatedAt: new Date('2026-05-21T00:00:00.000Z'),
-        owner: buildOwner(new Date(Date.now() - 3 * 60 * 1000)),
-      },
-      {
-        id: 19,
-        name: '离线门店',
-        contactPhone: null,
-        createdAt: new Date('2026-05-01T00:00:00.000Z'),
-        updatedAt: new Date('2026-05-21T00:00:00.000Z'),
-        owner: buildOwner(new Date(Date.now() - 5 * 24 * 60 * 60 * 1000)),
-      },
-      {
-        id: 20,
-        name: '无活跃记录门店',
-        contactPhone: null,
-        createdAt: new Date('2026-05-01T00:00:00.000Z'),
-        updatedAt: new Date('2026-05-21T00:00:00.000Z'),
-        owner: buildOwner(null),
-      },
+  it('listAdminMembers 把分页与排序下推进 SQL（LIMIT / OFFSET）', async () => {
+    context.prismaService.storeMembershipProfile.findMany.mockResolvedValue([
+      { storeId: 18 },
     ]);
-    context.prismaService.storeMembershipOrder.groupBy.mockResolvedValue([]);
-    context.prismaService.storePartner.findMany.mockResolvedValue([]);
-    context.redisService.getClient = jest.fn(() => ({
-      mget: jest.fn().mockResolvedValue([null]),
-    }));
-
-    const result = await context.service.listAdminMembers(context.user, {});
-
-    expect(result.items.map((item) => [item.id, item.isOnline])).toEqual([
-      ['18', true],
-      ['19', false],
-      ['20', false],
-    ]);
-  });
-
-  it('listAdminMembers 会保留免费会员', async () => {
-    context.prismaService.storeMembershipProfile.findMany
-      .mockResolvedValueOnce([{ storeId: 18 }])
-      .mockResolvedValueOnce([
-        {
-          storeId: 18,
-          currentPlanId: null,
-          expiresAt: null,
-          totalPoints: 2100,
-          availablePoints: 2100,
-        },
-      ]);
-    context.prismaService.store.findMany.mockResolvedValue([
-      {
-        id: 18,
-        name: '纯利宝南山店',
-        contactPhone: '13619654020',
-        createdAt: new Date('2026-05-01T00:00:00.000Z'),
-        updatedAt: new Date('2026-05-21T00:00:00.000Z'),
-        owner: {
-          email: 'phone_13619654020@purelyprofit.local',
-          name: null,
-          realName: '张三',
-          avatar: null,
-          lastActiveAt: null,
-        },
-      },
-    ]);
-    context.prismaService.storeMembershipOrder.groupBy.mockResolvedValue([]);
-    context.prismaService.storePartner.findMany.mockResolvedValue([]);
-    context.redisService.getClient = jest.fn(() => ({
-      mget: jest.fn().mockResolvedValue([null]),
-    }));
-
-    const result = await context.service.listAdminMembers(context.user, {});
-
-    expect(result.total).toBe(1);
-    expect(result.items[0]).toMatchObject({
-      id: '18',
-      level: 'free',
-      availablePoints: 2100,
-      totalRecharged: 0,
-    });
-  });
-
-  it('listAdminMembers 按 page / pageSize 切片，total 与 hasMore 反映过滤后的全量结果', async () => {
-    context.prismaService.storeMembershipProfile.findMany
-      .mockResolvedValueOnce([
-        { storeId: 18 },
-        { storeId: 19 },
-        { storeId: 20 },
-      ])
-      .mockResolvedValue([]);
-    context.prismaService.store.findMany.mockResolvedValue(
-      [18, 19, 20].map((storeId) => buildAdminMemberListStore(storeId)),
-    );
-    context.prismaService.storeMembershipOrder.groupBy.mockResolvedValue([]);
-    context.prismaService.storePartner.findMany.mockResolvedValue([]);
-    context.redisService.getClient = jest.fn(() => ({
-      mget: jest.fn().mockResolvedValue([null, null, null]),
-    }));
+    mockMemberPageQueries([buildMemberPageRow({ totalCount: BigInt(45) })]);
 
     const result = await context.service.listAdminMembers(context.user, {
-      page: 1,
-      pageSize: 2,
+      page: 2,
+      pageSize: 20,
     });
 
-    expect(result.total).toBe(3);
-    expect(result.page).toBe(1);
-    expect(result.pageSize).toBe(2);
-    expect(result.items.map((item) => item.id)).toEqual(['18', '19']);
+    const pageCall = context.prismaService.$queryRaw.mock.calls.find(
+      (call: unknown[]) => readSql(call).includes('COUNT(*) OVER'),
+    ) as unknown[];
+    const pageSql = readSql(pageCall);
+    expect(pageSql).toContain('LIMIT');
+    expect(pageSql).toContain('OFFSET');
+    // page=2 / pageSize=20 → LIMIT 20 OFFSET 20
+    expect(scalarParams(pageCall).slice(-2)).toEqual([20, 20]);
+    expect(result.total).toBe(45);
     expect(result.hasMore).toBe(true);
   });
 
-  it('listAdminMembers 最后一页 hasMore 为 false', async () => {
-    context.prismaService.storeMembershipProfile.findMany
-      .mockResolvedValueOnce([
-        { storeId: 18 },
-        { storeId: 19 },
-        { storeId: 20 },
-      ])
-      .mockResolvedValue([]);
-    context.prismaService.store.findMany.mockResolvedValue(
-      [18, 19, 20].map((storeId) => buildAdminMemberListStore(storeId)),
-    );
-    context.prismaService.storeMembershipOrder.groupBy.mockResolvedValue([]);
-    context.prismaService.storePartner.findMany.mockResolvedValue([]);
-    context.redisService.getClient = jest.fn(() => ({
-      mget: jest.fn().mockResolvedValue([null, null, null]),
-    }));
+  it('listAdminMembers 统计走独立聚合，与分页无关', async () => {
+    context.prismaService.storeMembershipProfile.findMany.mockResolvedValue([
+      { storeId: 18 },
+    ]);
+    mockMemberPageQueries([buildMemberPageRow({ totalCount: BigInt(12) })], {
+      totalCount: BigInt(2),
+      activeCount: BigInt(1),
+      inactiveCount: BigInt(0),
+      bannedCount: BigInt(1),
+      partnerCount: BigInt(1),
+    });
 
     const result = await context.service.listAdminMembers(context.user, {
       page: 2,
       pageSize: 2,
     });
 
-    expect(result.total).toBe(3);
-    expect(result.items.map((item) => item.id)).toEqual(['20']);
-    expect(result.hasMore).toBe(false);
+    expect(result.stats).toEqual({
+      totalCount: 2,
+      activeCount: 1,
+      inactiveCount: 0,
+      bannedCount: 1,
+      partnerCount: 1,
+    });
+    const statsCall = context.prismaService.$queryRaw.mock.calls.find(
+      (call: unknown[]) => readSql(call).includes('"activeCount"'),
+    ) as unknown[];
+    // 统计 SQL 不带分页参数（LATERAL 里的 `LIMIT 1` 不算）
+    expect(readSql(statsCall)).not.toContain('OFFSET');
   });
 
-  it('listAdminMembers 统计按过滤后全量计算，不随分页缩水', async () => {
-    context.prismaService.storeMembershipProfile.findMany
-      .mockResolvedValueOnce([
-        { storeId: 18 },
-        { storeId: 19 },
-        { storeId: 20 },
-      ])
-      .mockResolvedValue([]);
-    context.prismaService.store.findMany.mockResolvedValue(
-      [18, 19, 20].map((storeId) => buildAdminMemberListStore(storeId)),
+  it('listAdminMembers 将 keyword / level / status / expiry / partner 下推 SQL', async () => {
+    context.prismaService.storeMembershipProfile.findMany.mockResolvedValue([
+      { storeId: 18 },
+    ]);
+    mockMemberPageQueries([buildMemberPageRow()]);
+
+    await context.service.listAdminMembers(context.user, {
+      keyword: ' 张三 ',
+      level: 'annual',
+      status: 'banned',
+      expiry: '1m',
+      partner: true,
+    });
+
+    const pageCall = context.prismaService.$queryRaw.mock.calls.find(
+      (call: unknown[]) => readSql(call).includes('COUNT(*) OVER'),
+    ) as unknown[];
+    const pageSql = readSql(pageCall);
+
+    expect(pageSql).toContain('LIKE'); // keyword 下推
+    expect(pageSql).toContain("p.current_plan_id = 'yearly'"); // level=annual
+    expect(pageSql).toContain('banned'); // status 走状态表达式
+    expect(pageSql).toContain('p.expires_at <='); // expiry 阈值
+    expect(pageSql).toContain('pt.id IS NOT NULL'); // partner 下推
+    expect(collectStringParams(pageCall)).toContain('%张三%');
+  });
+
+  it('开发者无清单筛选时按测试门店排除，不拼门店 IN 列表', async () => {
+    context.prismaService.storeMembershipProfile.findMany.mockResolvedValue([
+      { storeId: 18 },
+    ]);
+    mockMemberPageQueries([buildMemberPageRow()]);
+
+    await context.service.listAdminMembers(context.user, {});
+
+    const pageCall = context.prismaService.$queryRaw.mock.calls.find(
+      (call: unknown[]) => readSql(call).includes('COUNT(*) OVER'),
+    ) as unknown[];
+    const pageSql = readSql(pageCall);
+    expect(pageSql).toContain('u.email NOT IN');
+    expect(pageSql).not.toContain('s.id IN');
+  });
+
+  it('普通商家只在自己的门店范围内查询', async () => {
+    const memberUser = {
+      ...context.user,
+      pulseMode: 'normal' as const,
+      isPulseDeveloper: false,
+      currentMembership: {
+        storeId: 18,
+        subjectType: 'owner' as const,
+        role: 'owner' as const,
+        staffId: 88,
+        linkedEmployeeId: null,
+        subAccountId: null,
+        subAccountRole: null,
+        subAccountStatus: null,
+        subAccountAssigned: false,
+        canAccessHome: true,
+        canUseHandover: true,
+        permissions: ['*'],
+        isActive: true,
+      },
+    };
+    mockMemberPageQueries([buildMemberPageRow()]);
+
+    await context.service.listAdminMembers(memberUser as never, {});
+
+    const pageCall = context.prismaService.$queryRaw.mock.calls.find(
+      (call: unknown[]) => readSql(call).includes('COUNT(*) OVER'),
+    ) as unknown[];
+    const pageSql = readSql(pageCall);
+    expect(pageSql).toContain('s.id IN');
+    expect(pageSql).not.toContain('u.email NOT IN');
+  });
+
+  it('普通商家没有可见门店时直接返回空分页，不触达数据库', async () => {
+    const memberUser = {
+      ...context.user,
+      pulseMode: 'normal' as const,
+      isPulseDeveloper: false,
+      currentMembership: null,
+    };
+    context.pulseStoreContextService.resolveTargetStore.mockResolvedValue({
+      store: null,
+      source: null,
+    });
+
+    const result = await context.service.listAdminMembers(
+      memberUser as never,
+      {},
     );
-    context.prismaService.storeMembershipOrder.groupBy.mockResolvedValue([]);
-    context.prismaService.storePartner.findMany.mockResolvedValue([]);
-    context.redisService.getClient = jest.fn(() => ({
-      mget: jest.fn().mockResolvedValue([null, null, null]),
-    }));
+
+    expect(result.items).toEqual([]);
+    expect(result.total).toBe(0);
+    expect(result.stats).toEqual({
+      totalCount: 0,
+      activeCount: 0,
+      inactiveCount: 0,
+      bannedCount: 0,
+      partnerCount: 0,
+    });
+    expect(context.prismaService.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('页码越界时仍返回真实总数（items 为空）', async () => {
+    context.prismaService.storeMembershipProfile.findMany.mockResolvedValue([
+      { storeId: 18 },
+    ]);
+    mockMemberPageQueries([], undefined, BigInt(7));
 
     const result = await context.service.listAdminMembers(context.user, {
-      page: 1,
-      pageSize: 2,
-    });
-
-    // 当前页只有 2 条，统计必须仍然反映 3 条全量结果。
-    // 这三家门店都没有会员档案，builder 一律判为未活跃（activeCount 为 0）。
-    expect(result.stats).toEqual({
-      totalCount: 3,
-      activeCount: 0,
-      inactiveCount: 3,
-      partnerCount: 0,
-      bannedCount: 0,
-    });
-  });
-
-  it('listAdminMembers 将 partner、keyword、level、status 下推到批量查询', async () => {
-    context.prismaService.storeMembershipProfile.findMany.mockResolvedValueOnce(
-      [{ storeId: 18 }, { storeId: 19 }],
-    );
-    context.prismaService.store.findMany.mockResolvedValue([]);
-
-    await expect(
-      context.service.listAdminMembers(context.user, {
-        partner: true,
-        keyword: '13619654020',
-        level: 'annual',
-        status: 'active',
-      }),
-    ).resolves.toMatchObject({
-      items: [],
-      total: 0,
-      page: 1,
+      page: 99,
       pageSize: 20,
-      hasMore: false,
-      stats: {
-        totalCount: 0,
-        activeCount: 0,
-        inactiveCount: 0,
-        partnerCount: 0,
-        bannedCount: 0,
-      },
     });
 
-    expect(context.prismaService.store.findMany).toHaveBeenCalledWith({
-      where: {
-        AND: [
-          { id: { in: [18, 19] } },
-          { deletedAt: null },
-          {
-            partners: {
-              some: {
-                status: 'approved',
-              },
-            },
-          },
-          {
-            membershipProfile: {
-              is: {
-                currentPlanId: 'yearly',
-                expiresAt: { not: null },
-              },
-            },
-          },
-          {
-            membershipProfile: {
-              is: {
-                expiresAt: { gt: aValidDate },
-              },
-            },
-          },
-          {
-            OR: [
-              { name: { contains: '13619654020', mode: 'insensitive' } },
-              { contactPhone: { contains: '13619654020' } },
-              {
-                owner: {
-                  name: {
-                    contains: '13619654020',
-                    mode: 'insensitive',
-                  },
-                },
-              },
-              {
-                owner: {
-                  realName: {
-                    contains: '13619654020',
-                    mode: 'insensitive',
-                  },
-                },
-              },
-              {
-                owner: {
-                  email: {
-                    contains: '13619654020',
-                    mode: 'insensitive',
-                  },
-                },
-              },
-            ],
-          },
-        ],
-      },
-      select: {
-        id: true,
-        name: true,
-        contactPhone: true,
-        createdAt: true,
-        updatedAt: true,
-        deletedAt: true,
-        owner: {
-          select: {
-            avatar: true,
-            email: true,
-            name: true,
-            realName: true,
-            wechatPhone: true,
-            lastActiveAt: true,
-          },
-        },
-      },
-      orderBy: [{ id: 'asc' }],
-    });
-  });
-
-  it('listAdminMembers 缺少 sub_account_quota 字段时回退旧档案查询', async () => {
-    context.prismaService.storeMembershipProfile.findMany
-      .mockResolvedValueOnce([{ storeId: 18 }])
-      .mockRejectedValueOnce(
-        new Error('column "sub_account_quota" does not exist'),
-      )
-      .mockResolvedValueOnce([
-        {
-          storeId: 18,
-          currentPlanId: 'yearly',
-          expiresAt: new Date('2027-11-09T02:22:50.155Z'),
-          totalPoints: 2100,
-          availablePoints: 2100,
-        },
-      ]);
-    context.prismaService.store.findMany.mockResolvedValue([
-      {
-        id: 18,
-        name: '纯利宝南山店',
-        contactPhone: '13619654020',
-        createdAt: new Date('2026-05-01T00:00:00.000Z'),
-        updatedAt: new Date('2026-05-21T00:00:00.000Z'),
-        owner: {
-          email: 'phone_13619654020@purelyprofit.local',
-          name: null,
-          realName: '张三',
-          avatar: null,
-          lastActiveAt: null,
-        },
-      },
-    ]);
-    context.prismaService.storeMembershipOrder.groupBy.mockResolvedValue([]);
-    context.prismaService.storePartner.findMany.mockResolvedValue([]);
-    context.redisService.getClient = jest.fn(() => ({
-      mget: jest.fn().mockResolvedValue([null]),
-    }));
-
-    const result = await context.service.listAdminMembers(context.user, {});
-
-    expect(
-      context.prismaService.storeMembershipProfile.findMany,
-    ).toHaveBeenNthCalledWith(2, {
-      where: { storeId: { in: [18] } },
-      select: {
-        storeId: true,
-        currentPlanId: true,
-        previousPlanId: true,
-        startsAt: true,
-        expiresAt: true,
-        totalPoints: true,
-        availablePoints: true,
-        subAccountQuota: true,
-        pulseSubAccountQuota: true,
-      },
-    });
-    expect(
-      context.prismaService.storeMembershipProfile.findMany,
-    ).toHaveBeenNthCalledWith(3, {
-      where: { storeId: { in: [18] } },
-      select: {
-        storeId: true,
-        currentPlanId: true,
-        previousPlanId: true,
-        startsAt: true,
-        expiresAt: true,
-        totalPoints: true,
-        availablePoints: true,
-      },
-    });
-    expect(result.items[0]).toMatchObject({
-      id: '18',
-      level: 'annual',
-      subAccountQuota: 0,
-      subAccountCapabilityEnabled: false,
-    });
+    expect(result.items).toEqual([]);
+    expect(result.total).toBe(7);
+    expect(result.hasMore).toBe(false);
   });
 
   it('setAdminMemberMembership 支持显式确认后设置为免费会员', async () => {
@@ -1778,6 +1558,14 @@ describe('PulseMembershipService admin', () => {
       totalWithdrawnBeans: 0,
     });
     context.prismaService.storeMembershipPromoRecord.count.mockResolvedValue(2);
+    context.prismaService.storeMemberMetric.findUnique.mockResolvedValue({
+      storeId: 18,
+      rechargeCount: 2,
+      rechargedAmountFen: 46800,
+      lastRechargedAt: new Date('2026-05-21T10:48:50.390Z'),
+      adminGrantCount: 2,
+      totalRevenueFen: BigInt(0),
+    });
     context.prismaService.storeMembershipLockedPrice.findMany.mockResolvedValue(
       [
         {
@@ -1927,6 +1715,9 @@ describe('PulseMembershipService admin', () => {
     });
     context.prismaService.storeMembershipPromoRecord.count.mockResolvedValue(0);
     context.prismaService.storeMembershipOrder.findMany.mockResolvedValue([]);
+    context.prismaService.storeMembershipPriceOverrideAudit.count.mockResolvedValue(
+      2,
+    );
     context.prismaService.storeMembershipPriceOverrideAudit.findMany.mockResolvedValueOnce(
       [
         {
@@ -2001,6 +1792,7 @@ describe('PulseMembershipService admin', () => {
     });
     context.prismaService.storeMembershipPromoRecord.count.mockResolvedValue(0);
     context.prismaService.storeMembershipOrder.findMany.mockResolvedValue([]);
+    context.prismaService.storeSubAccountQuotaAudit.count.mockResolvedValue(2);
     context.prismaService.storeSubAccountQuotaAudit.findMany.mockResolvedValueOnce(
       [
         {
@@ -2119,7 +1911,22 @@ describe('PulseMembershipService admin', () => {
       reason: '违规操作',
     });
 
-    expect(context.redisService.set).toHaveBeenCalledWith(
+    // 封禁原因落库（Redis 不再是唯一来源，列表可按状态下推 SQL）
+    expect(context.prismaService.pulseMemberState.upsert).toHaveBeenCalledWith({
+      where: { storeId: 18 },
+      create: {
+        storeId: 18,
+        banReason: '违规操作',
+        bannedAt: expect.any(Date),
+      },
+      update: {
+        banReason: '违规操作',
+        bannedAt: expect.any(Date),
+      },
+    });
+    // 封禁原因必须同步到鉴权链路读取的 Redis key：
+    // 只写库不写缓存时 AuthBanGuardService 读不到原因，已封禁门店仍可登录
+    expect(context.redisService.setJson).toHaveBeenCalledWith(
       'pulse:membership:admin:member:18:ban-reason',
       '违规操作',
       30 * 24 * 60 * 60,
@@ -2150,6 +1957,21 @@ describe('PulseMembershipService admin', () => {
     );
     expect(context.redisService.del).toHaveBeenCalledWith(
       'auth:user-related-stores:301',
+    );
+  });
+
+  it('unbanAdminMember 解封时同步清掉鉴权链路的封禁缓存', async () => {
+    await context.statusMutationService.unbanAdminMember(18);
+
+    expect(
+      context.prismaService.pulseMemberState.updateMany,
+    ).toHaveBeenCalledWith({
+      where: { storeId: 18 },
+      data: { banReason: null, bannedAt: null },
+    });
+    // 库已在上面清空，缓存必须同步删除，否则热路径会一直拒绝已解封门店
+    expect(context.redisService.del).toHaveBeenCalledWith(
+      'pulse:membership:admin:member:18:ban-reason',
     );
   });
 

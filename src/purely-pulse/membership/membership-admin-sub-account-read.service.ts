@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PlatformMembershipAccessService } from '../../purely-profit/member/platform-membership/platform-membership-access.service';
+import type { StoreMembershipProfileSnapshot } from '../../purely-profit/member/platform-membership/platform-membership-access.shared';
 import { StoreSubAccountService } from '../../purely-profit/member/platform-membership/store-sub-account.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { PulseAdminEmployeeCandidateDto } from './dto/pulse-membership-admin-employee.response.dto';
@@ -13,12 +14,20 @@ export class PulseMembershipAdminSubAccountReadService {
     private readonly platformMembershipAccessService: PlatformMembershipAccessService,
   ) {}
 
+  /**
+   * 子账号详情聚合。
+   *
+   * `preloadedProfile` 已由调用方加载时直接透传，权益快照不再重复读同一个门店档案。
+   */
   async buildAdminSubAccountDetail(
     storeId: number,
+    preloadedProfile?: StoreMembershipProfileSnapshot | null,
   ): Promise<PulseAdminSubAccountDetail> {
     const [benefitSnapshot, summary] = await Promise.all([
       this.platformMembershipAccessService.getSubAccountBenefitSnapshot(
         storeId,
+        undefined,
+        preloadedProfile,
       ),
       this.storeSubAccountService.getStoreSubAccountSummary(storeId),
     ]);

@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { SmsRefundService } from './sms-refund.service';
 import { SmsTencentProvider } from './sms-tencent.provider';
@@ -10,13 +11,14 @@ import type { SmsBroadcastStatusValue } from './sms.constants';
 import type { SmsSendResultItem } from './sms.types';
 
 /**
- * 发送结果写回的批大小。
+ * 发送结果写回的批大小（每条 SQL 携带的明细行数）。
  *
- * 逐条 updateMany 是业务约束（见 persistResults），但把整批号码一次性并发出去，
- * 万人群发就是上万个并发 UPDATE，会瞬间打满 Prisma 连接池、把同进程其它模块的
- * 查询一起拖慢。改为批内并行、批间串行后，峰值并发恒定为本常量。
+ * 通道返回的每条结果彼此不同（状态 / 返回码 / 流水号都不一样），无法按值分组
+ * 收敛成少量 UPDATE，因此改为「一条 `UPDATE ... FROM (VALUES ...)` 更新一批」：
+ * 万人群发从 1 万条 UPDATE 降到 50 条语句，且单条语句的参数总量（6 列 × 200 行）
+ * 远低于 Postgres 的参数上限。
  */
-const SMS_PERSIST_BATCH_SIZE = 50;
+const SMS_PERSIST_BATCH_SIZE = 200;
 
 /**
  * 派发入参。
@@ -230,17 +232,18 @@ export class SmsBroadcastDispatchService {
   /**
    * 把通道逐条结果写回收件人明细。
    *
-   * 逐条（逐组）独立提交而非包成一个事务：某一条写失败不应该拖累其它条，
+   * 逐批独立提交而非包成一个事务：某一批写失败不应该拖累其它批，
    * 已送达却没写回状态的号码会在补偿重发时被再发一次（重复骚扰），
-   * 因此这里要尽量把每一条都写进去。
+   * 因此这里要尽量把每一批都写进去。
    */
   private async persistResults(
     taskId: number,
     results: SmsSendResultItem[],
   ): Promise<void> {
     /*
-     * 逐条写回——不能按 RequestId 分组批量：SerialNo 是**一个号码一条**，
+     * 逐条保留各自的结果——不能按 RequestId 分组批量：SerialNo 是**一个号码一条**，
      * 分组会串行覆盖掉别条的流水号，而流水号一旦丢了就永远等不到送达回执。
+     * 这里改成整批一次性写：每行仍带自己的流水号，只是共用一条 UPDATE 语句。
      */
     const pendingItems = results.filter((item) => {
       /*
@@ -257,30 +260,55 @@ export class SmsBroadcastDispatchService {
       return;
     }
 
-    // 逐条写回的条数不变，只把「一次性全并发」改成批内并行、批间串行，
-    // 避免万人群发起上万个并发 UPDATE 打满连接池。
     for (
       let offset = 0;
       offset < pendingItems.length;
       offset += SMS_PERSIST_BATCH_SIZE
     ) {
-      await Promise.all(
-        pendingItems
-          .slice(offset, offset + SMS_PERSIST_BATCH_SIZE)
-          .map((item) =>
-            this.prisma.smsBroadcastRecipient.updateMany({
-              where: { taskId, phone: item.phone },
-              data: {
-                status: item.ok ? 'success' : 'failed',
-                providerCode: item.ok ? 'Ok' : item.code,
-                providerMessage: item.message,
-                providerRequestId: item.requestId,
-                serialNo: item.serialNo,
-              },
-            }),
-          ),
+      await this.persistResultBatch(
+        taskId,
+        pendingItems.slice(offset, offset + SMS_PERSIST_BATCH_SIZE),
       );
     }
+  }
+
+  /**
+   * 一条语句写回一批结果：`UPDATE ... FROM (VALUES ...)`。
+   *
+   * 用 `(task_id, phone)` 关联回明细行，语义与原 `updateMany({ where: { taskId, phone } })`
+   * 一致（同号重复行一起更新）。`updated_at` 由 Prisma 的 `@updatedAt` 维护，
+   * 原生 SQL 必须显式写入，否则该列不会推进。
+   */
+  private async persistResultBatch(
+    taskId: number,
+    items: SmsSendResultItem[],
+  ): Promise<void> {
+    const updatedAt = new Date();
+    const rows = items.map(
+      (item) => Prisma.sql`(
+        ${item.phone}::text,
+        ${item.ok ? 'success' : 'failed'}::text,
+        ${item.ok ? 'Ok' : item.code}::text,
+        ${item.message}::text,
+        ${item.requestId}::text,
+        ${item.serialNo}::text
+      )`,
+    );
+
+    await this.prisma.$executeRaw`
+      UPDATE "sms_broadcast_recipients" AS r
+      SET
+        "status" = v.status::"SmsBroadcastRecipientStatus",
+        "provider_code" = v.provider_code,
+        "provider_message" = v.provider_message,
+        "provider_request_id" = v.provider_request_id,
+        "serial_no" = v.serial_no,
+        "updated_at" = ${updatedAt}::timestamp(3)
+      FROM (VALUES ${Prisma.join(rows)})
+        AS v(phone, status, provider_code, provider_message, provider_request_id, serial_no)
+      WHERE r."task_id" = ${taskId}
+        AND r."phone" = v.phone
+    `;
   }
 
   /**

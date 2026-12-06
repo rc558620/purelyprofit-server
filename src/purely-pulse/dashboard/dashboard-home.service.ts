@@ -3,8 +3,12 @@ import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.
 import { PrismaService } from '../../prisma/prisma.service';
 import { buildCacheRefreshTaskKey } from '../../redis/keys';
 import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
+import { RedisService } from '../../redis/redis.service';
 import { parseShanghaiDateText } from '../../shared/shanghai-time.utils';
-import { buildPulseDashboardHomeCacheKey } from '../pulse.cache-keys';
+import {
+  buildPulseDashboardHomeCacheKey,
+  buildPulseDashboardHomeVersionKey,
+} from '../pulse.cache-keys';
 import { DEFAULT_HOME_REVENUE_PERIOD } from './dashboard.constants';
 import { loadPulseHomeRawData } from './dashboard-home.query';
 import {
@@ -37,6 +41,7 @@ export class PulseDashboardHomeService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly refreshableCache: RefreshableCacheService,
+    private readonly redisService: RedisService,
   ) {}
 
   async getHome(
@@ -68,6 +73,7 @@ export class PulseDashboardHomeService {
     return this.refreshableCache.getOrLoadRefreshableJson({
       cacheKey,
       taskKey: buildCacheRefreshTaskKey(cacheKey),
+      versionKey: buildPulseDashboardHomeVersionKey(),
       ttlSeconds: PULSE_DASHBOARD_HOME_CACHE_TTL_SECONDS,
       refreshAfterMs: PULSE_DASHBOARD_HOME_REFRESH_AFTER_MS,
       loadValue: () => this.buildHome(params),
@@ -80,20 +86,25 @@ export class PulseDashboardHomeService {
     const now = new Date();
     const rangePlan = resolveHomeRevenueRangePlan(params, now);
 
-    const data = await loadPulseHomeRawData(this.prisma, {
-      region: params.region,
-      regionCode: params.regionCode,
-      revenueRange: rangePlan,
-      now,
-    });
+    const data = await loadPulseHomeRawData(
+      this.prisma,
+      this.redisService,
+      {
+        region: params.region,
+        regionCode: params.regionCode,
+        revenueRange: rangePlan,
+        now,
+      },
+    );
 
     const { revenueTrend, revenueSummary } = buildHomeRevenueTrend(
-      data.membershipOrders,
+      data.revenueTrendRows,
+      data.previousRevenueTotalCents,
       rangePlan,
     );
 
     return {
-      online: buildOnlineStats(data.online, now),
+      online: buildOnlineStats(data.online),
       partnerStats: buildPartnerStats({
         totalPartners: data.totalPartners,
         activePartnerCount: data.activePartnerCount,

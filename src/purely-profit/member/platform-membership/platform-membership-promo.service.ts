@@ -177,6 +177,13 @@ export class PlatformMembershipPromoService {
           });
           if (updateResult.count === 0) return false;
 
+          // 增量维护 `store_member_metrics.active_partner_flag`：
+          // 首次收费时置 1，后续不回退（幂等，多次收费不重复 increment）。
+          await tx.storeMemberMetric.updateMany({
+            where: { storeId: promo.storeId, activePartnerFlag: 0 },
+            data: { activePartnerFlag: 1 },
+          });
+
           if (rewardBeans > 0) {
             await tx.storePartner.update({
               where: { id: partnerId },

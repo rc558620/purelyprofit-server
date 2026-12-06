@@ -10,6 +10,7 @@ import { AuthSessionService } from '../../purely-profit/auth/auth-session.servic
 import { PrismaService } from '../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../redis/invalidator';
 import { RedisService } from '../../redis/redis.service';
+import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
 import { PulseStoreContextService } from '../pulse-store-context.service';
 import { PulseMembershipAccessService } from './membership-access.service';
 import { PulseMembershipAdminBeansMutationService } from './membership-admin-beans-mutation.service';
@@ -189,6 +190,18 @@ export async function createPulseMembershipServiceTestingContext(): Promise<Puls
         useValue: createNewCustomerQuotaServiceMock(),
       },
       { provide: RedisService, useValue: redisService },
+      {
+        // 测试直连 loadValue：缓存命中 / 失效由 cache-keys 与 invalidator 单测覆盖，
+        // 业务用例只关心装配结果。
+        provide: RefreshableCacheService,
+        useValue: {
+          getOrLoadRefreshableJson: async ({
+            loadValue,
+          }: {
+            loadValue: () => Promise<unknown>;
+          }) => loadValue(),
+        },
+      },
       {
         provide: CacheInvalidatorService,
         useValue: cacheInvalidatorService,

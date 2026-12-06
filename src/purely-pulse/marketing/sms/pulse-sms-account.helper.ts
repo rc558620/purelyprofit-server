@@ -1,11 +1,11 @@
 // Pulse / 群发短信账户读模型辅助
 //
-// 从 `pulse-sms.service.ts` 抽出：门店与短信账户的查询字段、余额健康度口径，
-// 以及列表行 DTO 与统计概览的构建函数。
+// 门店 / 账户的查询字段、门店身份 → 列表行 DTO 的展示口径。
 //
-// 为什么独立成文件：账户一览是「读 → 内存过滤 → 组装 DTO」的纯逻辑，
-// 与余额写链路（Serializable 事务 / 钱包流水）没有共享状态；
-// 混在同一个 service 里既会顶过 400 行阈值，也让两条链路难以分别演进。
+// 关键词匹配与余额健康度过滤已下推到 `pulse-sms-accounts.query.ts`（join SQL），
+// 这里不再保留一份 JS 过滤实现，避免同一条口径出现两个事实来源。
+// 独立成文件的原因：这部分与余额写链路（Serializable 事务 / 钱包流水）没有共享
+// 状态，混在同一个 service 里既会顶过 400 行阈值，也让两条链路难以分别演进。
 import {
   resolveAdminMemberDisplayName,
   resolveAdminMemberPhone,
@@ -14,7 +14,6 @@ import type { PulseAdminStoreIdentityRecord } from '../../membership/membership.
 import type {
   PulseAdminSmsAccountDto,
   PulseAdminSmsAccountsResponseDto,
-  PulseAdminSmsAccountsStatsDto,
 } from './dto/pulse-sms.response.dto';
 
 /** 短信账户列表行所需的最小门店记录：主账号身份 */
@@ -59,52 +58,6 @@ export interface PulseSmsAccountRow {
   updatedAt: Date;
 }
 
-/** 判定余额健康度所需的最小账户信息（从未开过户的门店没有账户行） */
-export type SmsBalanceSnapshot = Pick<
-  PulseSmsAccountRow,
-  'balanceFen' | 'totalConsumedFen'
->;
-
-/**
- * 短信账户余额健康度。
- *
- * 口径必须与前端 `resolveSmsAccountHealth` 完全一致：
- * - 余额 <= 0 且累计消费 > 0 → 已耗尽
- * - 余额 <= 0 且累计消费 = 0 → 未赠送（平台从没给过额度，不能算耗尽）
- * - 余额 > 0 且低于预警阈值 → 预警
- */
-export type SmsAccountHealth = 'none' | 'exhausted' | 'warning' | 'healthy';
-
-export const resolveSmsAccountHealth = (
-  account: SmsBalanceSnapshot | undefined,
-  warningThresholdFen: number,
-): SmsAccountHealth => {
-  const balanceFen = account?.balanceFen ?? 0;
-  if (balanceFen <= 0) {
-    return (account?.totalConsumedFen ?? 0) > 0 ? 'exhausted' : 'none';
-  }
-  return balanceFen < warningThresholdFen ? 'warning' : 'healthy';
-};
-
-/** 关键词命中门店名 / 主账号昵称 / 手机号（与前端 toLowerCase().includes 同口径） */
-export const matchesSmsStoreKeyword = (
-  store: PulseSmsStoreRecord,
-  keyword: string | undefined,
-): boolean => {
-  const normalizedKeyword = keyword?.trim().toLowerCase();
-  if (!normalizedKeyword) {
-    return true;
-  }
-
-  return (
-    resolveAdminMemberDisplayName(store)
-      .toLowerCase()
-      .includes(normalizedKeyword) ||
-    resolveAdminMemberPhone(store).includes(normalizedKeyword) ||
-    store.name.toLowerCase().includes(normalizedKeyword)
-  );
-};
-
 /** 门店 + 账户快照 → 列表行 DTO；门店没有账户行时按零余额返回 */
 export const buildSmsAccountDto = (
   store: PulseSmsStoreRecord,
@@ -123,39 +76,6 @@ export const buildSmsAccountDto = (
     sentSmsCount: account?.sentSmsCount ?? 0,
     warningThresholdFen,
     updatedAt: account?.updatedAt?.getTime() ?? null,
-  };
-};
-
-/**
- * 统计概览：只吃 keyword 过滤的完整门店集合。
- * 未赠送（余额 0 且从未消费）不计入「已耗尽」，否则新商家会被误标红。
- */
-export const buildSmsAccountsStats = (
-  stores: PulseSmsStoreRecord[],
-  accountByStoreId: Map<number, PulseSmsAccountRow>,
-  warningThresholdFen: number,
-): PulseAdminSmsAccountsStatsDto => {
-  let totalBalanceFen = 0;
-  let warningCount = 0;
-  let exhaustedCount = 0;
-
-  for (const store of stores) {
-    const account = accountByStoreId.get(store.id);
-    totalBalanceFen += account?.balanceFen ?? 0;
-
-    const health = resolveSmsAccountHealth(account, warningThresholdFen);
-    if (health === 'warning') {
-      warningCount += 1;
-    } else if (health === 'exhausted') {
-      exhaustedCount += 1;
-    }
-  }
-
-  return {
-    storeCount: stores.length,
-    totalBalanceFen,
-    warningCount,
-    exhaustedCount,
   };
 };
 

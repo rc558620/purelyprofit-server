@@ -60,8 +60,7 @@ export class PulseMembershipAdminQuotaLogsService {
       ...buildQuotaLogTabWhere(query.tab),
     };
 
-    const [total, logs, grouped] = await Promise.all([
-      this.prisma.storeNewCustomerQuotaLog.count({ where: listWhere }),
+    const [logs, grouped] = await Promise.all([
       this.prisma.storeNewCustomerQuotaLog.findMany({
         where: listWhere,
         // createdAt 可能同秒，追加 id 保证翻页时顺序稳定、不重不漏
@@ -76,6 +75,9 @@ export class PulseMembershipAdminQuotaLogsService {
         _count: { _all: true },
       }),
     ]);
+
+    // 分组覆盖了 listWhere 的全部行，总数直接由分组求和，省掉一次同区间 count。
+    const total = grouped.reduce((sum, group) => sum + group._count._all, 0);
 
     return {
       items: logs.map((log) => buildQuotaLogDto(storeId, log)),

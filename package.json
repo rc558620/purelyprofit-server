@@ -43,6 +43,7 @@
     "sql:tz:check": "node scripts/check-sql-timezone.mjs",
     "throttle:ttl:check": "node scripts/check-throttle-ttl.mjs",
     "membership:contract:check": "node scripts/check-membership-contract.mjs",
+    "membership:backfill-ban-cache": "node scripts/backfill-pulse-member-ban-reason-cache.mjs",
     "scan:qr:contract:check": "node scripts/check-scan-qr-path-contract.mjs",
     "space:qr:backfill": "node scripts/backfill-space-qr-token-hash.mjs",
     "space:qr:keys": "node scripts/qr-token-keys.mjs --scope=space",

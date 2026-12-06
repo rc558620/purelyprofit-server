@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { buildVersionedCacheKey } from './cache-keys.shared';
 import { ConcurrencyLimiter } from './concurrency-limiter.util';
 import type {
   RefreshableCacheLoadOptions,
@@ -68,9 +69,11 @@ export class RefreshableCacheService implements OnModuleDestroy {
   async getOrLoadRefreshableJson<T>(
     options: RefreshableCacheLoadOptions<T>,
   ): Promise<T> {
-    const cachedValue = await this.redisService.getJson<unknown>(
-      options.cacheKey,
-    );
+    // 带版本键时，实际缓存键 = 业务键 + 当前版本；写操作只 INCR 版本号即可
+    // 让整族缓存失效，读路径多一次 GET（未配置版本键时无额外开销）。
+    const effectiveCacheKey = await this.resolveVersionedCacheKey(options);
+    const cachedValue =
+      await this.redisService.getJson<unknown>(effectiveCacheKey);
     const normalizedCached = this.normalizeRefreshableCachePayload<T>(
       cachedValue,
       options.refreshAfterMs,
@@ -80,7 +83,7 @@ export class RefreshableCacheService implements OnModuleDestroy {
       if (normalizedCached.isLegacy) {
         this.runBackgroundRefresh(options.taskKey, async () => {
           await this.writeRefreshableJson(
-            options.cacheKey,
+            effectiveCacheKey,
             normalizedCached.payload.data,
             options.ttlSeconds,
             options.refreshAfterMs,
@@ -98,7 +101,7 @@ export class RefreshableCacheService implements OnModuleDestroy {
               options.refreshValue ?? options.loadValue
             )();
             await this.writeRefreshableJsonIfNotNewer(
-              options.cacheKey,
+              effectiveCacheKey,
               refreshedValue,
               options.ttlSeconds,
               options.refreshAfterMs,
@@ -110,21 +113,36 @@ export class RefreshableCacheService implements OnModuleDestroy {
       return normalizedCached.payload.data;
     }
 
-    const inflight = this.inflightLoads.get(options.cacheKey);
+    const inflight = this.inflightLoads.get(effectiveCacheKey);
     if (inflight) {
       return inflight as Promise<T>;
     }
 
-    const loadTask = this.loadAndWrite(options).finally(() => {
-      this.inflightLoads.delete(options.cacheKey);
-    });
-    this.inflightLoads.set(options.cacheKey, loadTask);
+    const loadTask = this.loadAndWrite(options, effectiveCacheKey).finally(
+      () => {
+        this.inflightLoads.delete(effectiveCacheKey);
+      },
+    );
+    this.inflightLoads.set(effectiveCacheKey, loadTask);
 
     return loadTask;
   }
 
+  /** 解析带版本的缓存键；未配置 `versionKey` 时原样返回业务键。 */
+  private async resolveVersionedCacheKey<T>(
+    options: RefreshableCacheLoadOptions<T>,
+  ): Promise<string> {
+    if (!options.versionKey) {
+      return options.cacheKey;
+    }
+
+    const rawVersion = await this.redisService.get(options.versionKey);
+    return buildVersionedCacheKey(options.cacheKey, rawVersion);
+  }
+
   private async loadAndWrite<T>(
     options: RefreshableCacheLoadOptions<T>,
+    cacheKey: string,
   ): Promise<T> {
     const loadStartedAt = Date.now();
     const loadedValue = await options.loadValue();
@@ -132,7 +150,7 @@ export class RefreshableCacheService implements OnModuleDestroy {
     // 「先检查 generatedAt 再 SET」两步之间仍会被写穿插入（刚保存的配置被旧值覆盖），
     // 因此比较与写入必须在同一个脚本里完成。
     await this.writeRefreshableJsonIfNotNewer(
-      options.cacheKey,
+      cacheKey,
       loadedValue,
       options.ttlSeconds,
       options.refreshAfterMs,

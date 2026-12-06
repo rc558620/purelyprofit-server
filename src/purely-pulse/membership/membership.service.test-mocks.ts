@@ -48,13 +48,29 @@ export interface PulseMembershipPrismaServiceMock {
     findFirst: jest.Mock;
     findUnique: jest.Mock;
     findMany: jest.Mock;
+    aggregate: jest.Mock;
     upsert: jest.Mock;
+  };
+  /** 门店累计指标（充值 / 营业额物化值） */
+  storeMemberMetric: {
+    findMany: jest.Mock;
+    findUnique: jest.Mock;
+    upsert: jest.Mock;
+  };
+  /** 平台侧会员状态（封禁） */
+  pulseMemberState: {
+    findMany: jest.Mock;
+    findUnique: jest.Mock;
+    upsert: jest.Mock;
+    updateMany: jest.Mock;
   };
   storePartner: {
     findFirst: jest.Mock;
     findMany: jest.Mock;
     findUnique: jest.Mock;
     upsert: jest.Mock;
+    /** 开发者账本：跨门店合伙人余额聚合 */
+    aggregate: jest.Mock;
   };
   storeMembershipOrder: {
     findFirst: jest.Mock;
@@ -77,10 +93,12 @@ export interface PulseMembershipPrismaServiceMock {
   /** 续费价覆盖审计：会员列表的「已调价」徽章按它判定 */
   storeMembershipPriceOverrideAudit: {
     findMany: jest.Mock;
+    count: jest.Mock;
   };
   /** 子账号额度变更审计：会员详情「子账号设置记录」tab 按它判定 */
   storeSubAccountQuotaAudit: {
     findMany: jest.Mock;
+    count: jest.Mock;
   };
   storeMembershipPointsLog: {
     create: jest.Mock;
@@ -88,6 +106,7 @@ export interface PulseMembershipPrismaServiceMock {
     /** 概览统计：总条数按 source 分组计数、管理员调整与今日变动各一次 count */
     count: jest.Mock;
     groupBy: jest.Mock;
+    aggregate: jest.Mock;
   };
   storePartnerBeanLog: {
     create: jest.Mock;
@@ -99,6 +118,8 @@ export interface PulseMembershipPrismaServiceMock {
     aggregate: jest.Mock;
   };
   $executeRaw: jest.Mock;
+  /** 会员列表库内分页 / 统计的原生查询 */
+  $queryRaw: jest.Mock;
   $transaction: jest.Mock;
 }
 
@@ -125,6 +146,7 @@ export interface PulseMembershipCacheInvalidatorServiceMock {
   invalidatePulseDashboardRevenueDetail: jest.Mock;
   invalidatePulseGrowthEarnings: jest.Mock;
   invalidatePulseGrowthAdminQueries: jest.Mock;
+  invalidatePulseMembershipAdminMemberList: jest.Mock;
   invalidatePulseSessionNotification: jest.Mock;
   invalidatePulseSessionBootstrap: jest.Mock;
   invalidatePulseOnboardingStatus: jest.Mock;
@@ -225,19 +247,36 @@ export function createPrismaServiceMock(): PulseMembershipPrismaServiceMock {
       findFirst: jest.fn(),
       findUnique: jest.fn(),
       findMany: jest.fn(),
+      aggregate: jest.fn().mockResolvedValue({
+        _sum: { totalPoints: null, availablePoints: null },
+      }),
       // 必须返回带 id 的记录：设置会员等级落订单时要拿 profileId
       upsert: jest.fn().mockResolvedValue({ id: 3, storeId: 18 }),
+    },
+    storeMemberMetric: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({}),
+    },
+    pulseMemberState: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     storePartner: {
       findFirst: jest.fn(),
       findMany: jest.fn(),
       findUnique: jest.fn(),
       upsert: jest.fn(),
+      aggregate: jest.fn().mockResolvedValue({
+        _sum: { beanBalance: 0, totalEarnedBeans: 0, totalWithdrawnBeans: 0 },
+      }),
     },
     storeMembershipOrder: {
       findFirst: jest.fn(),
       findMany: jest.fn(),
-      groupBy: jest.fn(),
+      groupBy: jest.fn().mockResolvedValue([]),
       // 管理端设置会员等级会落一条订单（admin = 计入收入 / gift = 赠送）
       create: jest.fn().mockResolvedValue({ id: 1 }),
     },
@@ -254,15 +293,20 @@ export function createPrismaServiceMock(): PulseMembershipPrismaServiceMock {
     },
     storeMembershipPriceOverrideAudit: {
       findMany: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
     },
     storeSubAccountQuotaAudit: {
       findMany: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
     },
     storeMembershipPointsLog: {
       create: jest.fn(),
       findMany: jest.fn(),
       count: jest.fn().mockResolvedValue(0),
       groupBy: jest.fn().mockResolvedValue([]),
+      aggregate: jest.fn().mockResolvedValue({
+        _sum: { changeAmount: null },
+      }),
     },
     storePartnerBeanLog: {
       create: jest.fn(),
@@ -273,12 +317,18 @@ export function createPrismaServiceMock(): PulseMembershipPrismaServiceMock {
       aggregate: jest.fn().mockResolvedValue({ _sum: { beanAmount: 0 } }),
     },
     $executeRaw: jest.fn().mockResolvedValue(0),
+    $queryRaw: jest.fn().mockResolvedValue([]),
     $transaction: jest.fn(),
   } satisfies PulseMembershipPrismaServiceMock;
 
+  // 同时支持回调式事务与批量式事务（$transaction([findMany, count])）
   prismaService.$transaction.mockImplementation(
-    async (callback: (tx: PrismaService) => Promise<unknown>) =>
-      callback(prismaService as unknown as PrismaService),
+    async (
+      arg: ((tx: PrismaService) => Promise<unknown>) | Array<Promise<unknown>>,
+    ) =>
+      typeof arg === 'function'
+        ? arg(prismaService as unknown as PrismaService)
+        : Promise.all(arg),
   );
 
   return prismaService;
@@ -322,6 +372,7 @@ export function createCacheInvalidatorServiceMock(): PulseMembershipCacheInvalid
     invalidatePulseDashboardRevenueDetail: jest.fn(),
     invalidatePulseGrowthEarnings: jest.fn(),
     invalidatePulseGrowthAdminQueries: jest.fn(),
+    invalidatePulseMembershipAdminMemberList: jest.fn(),
     invalidatePulseSessionNotification: jest.fn(),
     invalidatePulseSessionBootstrap: jest.fn(),
     invalidatePulseOnboardingStatus: jest.fn(),

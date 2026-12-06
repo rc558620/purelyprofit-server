@@ -2,7 +2,10 @@ import { Injectable } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
 import { buildCacheRefreshTaskKey } from '../../redis/keys';
-import { buildPulseOnboardingStatusCacheKey } from '../pulse.cache-keys';
+import {
+  buildPulseOnboardingStatusCacheKey,
+  buildPulseOnboardingStatusVersionKeyByStore,
+} from '../pulse.cache-keys';
 import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
 import { PulseStoreContextService } from '../pulse-store-context.service';
 import type { OnboardingStatusResponseDto } from './dto/onboarding-status.dto';
@@ -39,6 +42,10 @@ export class OnboardingStatusService {
     return this.refreshableCache.getOrLoadRefreshableJson({
       cacheKey,
       taskKey: buildCacheRefreshTaskKey(cacheKey),
+      // 门店侧写操作（会籍 / 实名 / 合伙人）只 INCR 该门店版本号即可失效整族缓存
+      versionKey: targetStore
+        ? buildPulseOnboardingStatusVersionKeyByStore(targetStore.id)
+        : undefined,
       ttlSeconds: PULSE_ONBOARDING_STATUS_CACHE_TTL_SECONDS,
       refreshAfterMs: PULSE_ONBOARDING_STATUS_REFRESH_AFTER_MS,
       loadValue: async () => {

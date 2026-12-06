@@ -68,13 +68,16 @@ export class PulseMembershipAdminMembersController {
       '返回指定会员门店的在职员工列表，供 purelyPulse 会员详情页子账号槽位分配时选择员工使用。',
     type: PulseAdminEmployeeCandidatesResponseDto,
   })
-  listAdminMemberEmployeeCandidates(
+  async listAdminMemberEmployeeCandidates(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseIntPipe) memberId: number,
   ): Promise<PulseAdminEmployeeCandidatesResponseDto> {
-    return this.pulseMembershipService
-      .listAdminMemberEmployeeCandidates(user, memberId)
-      .then((items) => ({ items }));
+    const items =
+      await this.pulseMembershipService.listAdminMemberEmployeeCandidates(
+        user,
+        memberId,
+      );
+    return { items };
   }
 
   @Get('members/:id/club-stats')

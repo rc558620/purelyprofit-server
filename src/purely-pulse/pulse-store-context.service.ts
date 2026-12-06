@@ -15,11 +15,20 @@ import type {
 import { PULSE_TARGET_STORE_SELECT } from './pulse-store-context.types';
 import {
   buildPulseSelectedStoreKey,
+  buildPulseStoreSummaryKey,
   mapPulseStoreSummary,
 } from './pulse-store-context.utils';
 
 /** Pulse 用户选中门店缓存 TTL：24 小时 */
 const PULSE_SELECTED_STORE_TTL_SECONDS = 24 * 3600;
+
+/**
+ * 门店摘要缓存 TTL（秒）。
+ *
+ * 只缓存展示字段（名称 / 地址 / 电话 / owner 名），门店改名最多 60s 后生效，
+ * 换取每个 Pulse 接口少一次 `store.findUnique`。
+ */
+const PULSE_STORE_SUMMARY_TTL_SECONDS = 60;
 
 @Injectable()
 export class PulseStoreContextService {
@@ -116,15 +125,37 @@ export class PulseStoreContextService {
     return null;
   }
 
+  /**
+   * 读取门店摘要。
+   *
+   * 先读按 storeId 的短 TTL 缓存：目标门店一旦确定，后续业务缓存命中也就不必
+   * 再为「门店名 / owner 名」回表。缓存只含展示字段，不参与权限判定。
+   */
   private async findStoreById(
     storeId: number,
   ): Promise<PulseTargetStoreSummary | null> {
+    const cacheKey = buildPulseStoreSummaryKey(storeId);
+    const cached =
+      await this.redisService.getJson<PulseTargetStoreSummary>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
     const store = await this.prisma.store.findUnique({
       where: { id: storeId },
       select: PULSE_TARGET_STORE_SELECT,
     });
+    if (!store) {
+      return null;
+    }
 
-    return store ? mapPulseStoreSummary(store) : null;
+    const summary = mapPulseStoreSummary(store);
+    await this.redisService.setJson(
+      cacheKey,
+      summary,
+      PULSE_STORE_SUMMARY_TTL_SECONDS,
+    );
+    return summary;
   }
 
   private async readSelectedStoreId(userId: number): Promise<number | null> {

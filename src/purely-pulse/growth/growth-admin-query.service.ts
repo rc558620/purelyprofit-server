@@ -1,10 +1,13 @@
 import { ConflictException, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
 import { buildCacheRefreshTaskKey } from '../../redis/keys';
 import {
   buildPulseGrowthAdminPartnerApplicationsCacheKey,
   buildPulseGrowthAdminPayoutsCacheKey,
+  buildPulseGrowthAdminPromoDetailCacheKey,
+  buildPulseGrowthAdminVersionKey,
 } from '../pulse.cache-keys';
 import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
 import {
@@ -18,7 +21,7 @@ import {
 import {
   buildAdminPartnerApplicationsResponse,
   buildAdminPayoutsResponse,
-  buildAdminPromoDetailResponse,
+  buildAdminPromoDetailResponseFromAggregates,
   parseAdminPartnerApplicationsCursor,
   parseAdminPayoutsCursor,
   resolvePromoDateRange,
@@ -28,7 +31,7 @@ import { PulseGrowthAccessService } from './growth-access.service';
 import {
   queryAdminPartnerApplications,
   queryAdminPartnerApplicationStats,
-  queryAdminPromoPartners,
+  queryAdminPromoPartnerAggregates,
 } from './growth-admin.query';
 import {
   queryAdminPayouts,
@@ -54,9 +57,35 @@ export class PulseGrowthAdminQueryService {
       notFoundMessage: '当前未选中目标商家门店，暂无法查看推广详情',
     });
     const dateRange = resolvePromoDateRange(rawQuery);
-    const partners = await queryAdminPromoPartners(this.prisma, storeWhere);
+    const cacheKey = buildPulseGrowthAdminPromoDetailCacheKey({
+      mode: user.pulseMode ?? 'normal',
+      scope: this.resolveAdminScope(storeWhere),
+      queryMode:
+        typeof rawQuery.queryMode === 'string' ? rawQuery.queryMode : undefined,
+      date: typeof rawQuery.date === 'string' ? rawQuery.date : undefined,
+      startDate:
+        typeof rawQuery.startDate === 'string' ? rawQuery.startDate : undefined,
+      endDate:
+        typeof rawQuery.endDate === 'string' ? rawQuery.endDate : undefined,
+    });
 
-    return buildAdminPromoDetailResponse(partners, dateRange);
+    // 日期已下推到 SQL，这里只保留展示层映射；缓存键已包含同一组日期参数。
+    return this.refreshableCache.getOrLoadRefreshableJson({
+      cacheKey,
+      taskKey: buildCacheRefreshTaskKey(cacheKey),
+      versionKey: buildPulseGrowthAdminVersionKey(),
+      ttlSeconds: PULSE_GROWTH_ADMIN_CACHE_TTL_SECONDS,
+      refreshAfterMs: PULSE_GROWTH_ADMIN_REFRESH_AFTER_MS,
+      loadValue: async () =>
+        buildAdminPromoDetailResponseFromAggregates(
+          await queryAdminPromoPartnerAggregates(
+            this.prisma,
+            this.buildStoreWhereSql(storeWhere),
+            dateRange.startAt,
+            dateRange.endAt,
+          ),
+        ),
+    });
   }
 
   async listAdminPartnerApplications(
@@ -66,6 +95,15 @@ export class PulseGrowthAdminQueryService {
     const where = await this.accessService.buildPartnerApplicationWhere(user);
     const cursorPagination =
       this.resolveAdminPartnerApplicationsCursorPagination(query);
+    // 游标页结果唯一：缓存命中率极低，却会让 key 数量随翻页线性膨胀，
+    // 与收益流水保持一致，只有首页（无 cursor）走缓存。
+    if (query.cursor !== undefined) {
+      return this.buildAdminPartnerApplicationsResponse(
+        where,
+        query,
+        cursorPagination,
+      );
+    }
     const cacheKey = buildPulseGrowthAdminPartnerApplicationsCacheKey({
       mode: user.pulseMode ?? 'normal',
       scope: this.resolveAdminScope(where),
@@ -77,6 +115,7 @@ export class PulseGrowthAdminQueryService {
     return this.refreshableCache.getOrLoadRefreshableJson({
       cacheKey,
       taskKey: buildCacheRefreshTaskKey(cacheKey),
+      versionKey: buildPulseGrowthAdminVersionKey(),
       ttlSeconds: PULSE_GROWTH_ADMIN_CACHE_TTL_SECONDS,
       refreshAfterMs: PULSE_GROWTH_ADMIN_REFRESH_AFTER_MS,
       loadValue: () =>
@@ -100,6 +139,10 @@ export class PulseGrowthAdminQueryService {
   ): Promise<PulseAdminPayoutsResponseDto> {
     const where = await this.accessService.buildAdminPayoutWhere(user);
     const cursorPagination = this.resolveAdminPayoutCursorPagination(query);
+    // 同申请列表：游标页不缓存，避免 keyspace 随翻页膨胀。
+    if (query.cursor !== undefined) {
+      return this.buildAdminPayoutsResponse(where, query, cursorPagination);
+    }
     const cacheKey = buildPulseGrowthAdminPayoutsCacheKey({
       mode: user.pulseMode ?? 'normal',
       scope: this.resolveAdminScope(where),
@@ -111,6 +154,7 @@ export class PulseGrowthAdminQueryService {
     return this.refreshableCache.getOrLoadRefreshableJson({
       cacheKey,
       taskKey: buildCacheRefreshTaskKey(cacheKey),
+      versionKey: buildPulseGrowthAdminVersionKey(),
       ttlSeconds: PULSE_GROWTH_ADMIN_CACHE_TTL_SECONDS,
       refreshAfterMs: PULSE_GROWTH_ADMIN_REFRESH_AFTER_MS,
       loadValue: () =>
@@ -174,18 +218,66 @@ export class PulseGrowthAdminQueryService {
     });
   }
 
-  private resolveAdminScope(
-    where:
-      | Awaited<
-          ReturnType<PulseGrowthAccessService['buildPartnerApplicationWhere']>
-        >
-      | Awaited<ReturnType<PulseGrowthAccessService['buildAdminPayoutWhere']>>,
-  ): string {
+  private resolveAdminScope(where: {
+    storeId?: unknown;
+    id?: unknown;
+  }): string {
     if (typeof where.storeId === 'number') {
       return `store:${where.storeId}`;
     }
+    if (typeof where.id === 'number') {
+      return `store:${where.id}`;
+    }
 
     return `all:${this.accessService.getDevEmailsFingerprint()}`;
+  }
+
+  /**
+   * 将 Prisma StoreWhereInput 转换为 raw SQL 片段，供 queryAdminPromoPartnerAggregates 使用。
+   *
+   * 支持两种形态：
+   * - 非开发者：`{ id: number }` → `AND s.id = ${id}`
+   * - 开发者：`{ owner: { email: { notIn: [...] } } }` → `AND u.email NOT IN (...)`
+   *   或 `{ id: { lt: 0 } }`（未配置排除邮箱）→ `AND s.id < 0`（不返回任何行）
+   */
+  private buildStoreWhereSql(
+    storeWhere: Prisma.StoreWhereInput,
+  ): Prisma.Sql {
+    if (
+      typeof storeWhere === 'object' &&
+      storeWhere !== null &&
+      'id' in storeWhere
+    ) {
+      const idCondition = storeWhere.id as
+        | number
+        | { lt?: number };
+      if (typeof idCondition === 'number') {
+        return Prisma.sql`AND s.id = ${idCondition}`;
+      }
+      if (
+        typeof idCondition === 'object' &&
+        idCondition !== null &&
+        typeof idCondition.lt === 'number'
+      ) {
+        return Prisma.sql`AND s.id < ${idCondition.lt}`;
+      }
+    }
+
+    if (
+      typeof storeWhere === 'object' &&
+      storeWhere !== null &&
+      'owner' in storeWhere
+    ) {
+      const owner = storeWhere.owner as {
+        email?: { notIn?: string[] };
+      };
+      const notIn = owner.email?.notIn;
+      if (Array.isArray(notIn) && notIn.length > 0) {
+        return Prisma.sql`AND u.email NOT IN (${Prisma.join(notIn)})`;
+      }
+    }
+
+    return Prisma.empty;
   }
 
   private resolveAdminPartnerApplicationsCursorPagination(

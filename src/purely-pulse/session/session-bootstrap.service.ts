@@ -2,7 +2,10 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
 import { buildCacheRefreshTaskKey } from '../../redis/keys';
-import { buildPulseSessionBootstrapCacheKey } from '../pulse.cache-keys';
+import {
+  buildPulseSessionBootstrapCacheKey,
+  buildPulseSessionBootstrapVersionKeyByStore,
+} from '../pulse.cache-keys';
 import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
 import { PulseStoreContextService } from '../pulse-store-context.service';
 import type { PulseSessionBootstrapResponseDto } from './dto/session-bootstrap.dto';
@@ -42,20 +45,28 @@ export class SessionBootstrapService {
     return this.refreshableCache.getOrLoadRefreshableJson({
       cacheKey,
       taskKey: buildCacheRefreshTaskKey(cacheKey),
+      // 门店侧写操作（会籍 / 合伙人）只 INCR 该门店版本号即可失效整族缓存；
+      // 未选门店时没有门店维度数据，不挂版本键（用户维度失效仍走模式删除）。
+      versionKey: targetStore
+        ? buildPulseSessionBootstrapVersionKeyByStore(targetStore.id)
+        : undefined,
       ttlSeconds: SESSION_BOOTSTRAP_CACHE_TTL_SECONDS,
       refreshAfterMs: SESSION_BOOTSTRAP_REFRESH_AFTER_MS,
       loadValue: async () => {
-        const profileUser = await this.findProfileUserOrThrow(user.id);
-        const [membership, unreadNotificationCount] = await Promise.all([
-          targetStore
-            ? this.findMembershipSummary(targetStore.id)
-            : Promise.resolve(null),
-          targetStore
-            ? this.sessionNotificationService.countUnreadNotifications(
-                targetStore.id,
-              )
-            : Promise.resolve(0),
-        ]);
+        // 用户资料、会籍与未读通知互不依赖，一次性并发取回；
+        // 原先先 await 用户查询再 Promise.all，白等一个往返。
+        const [profileUser, membership, unreadNotificationCount] =
+          await Promise.all([
+            this.findProfileUserOrThrow(user.id),
+            targetStore
+              ? this.findMembershipSummary(targetStore.id)
+              : Promise.resolve(null),
+            targetStore
+              ? this.sessionNotificationService.countUnreadNotifications(
+                  targetStore.id,
+                )
+              : Promise.resolve(0),
+          ]);
 
         return {
           mode: user.pulseMode ?? 'normal',
@@ -94,40 +105,43 @@ export class SessionBootstrapService {
   private async findMembershipSummary(
     storeId: number,
   ): Promise<MembershipProfileRow | null> {
-    const profile = await this.prisma.storeMembershipProfile.findUnique({
-      where: { storeId },
-      select: {
-        currentPlanId: true,
-        // startsAt 是到期时间的推导锚点：expiresAt 缺失时按 startsAt + 套餐时长兜底
-        startsAt: true,
-        expiresAt: true,
-      },
-    });
+    // 原先先查 profile 再串行二跳查 order 的 planName，缓存未命中时多一个 DB 往返。
+    // 这里用 LATERAL JOIN 把两步合并为一次查询：profile 本身是 storeId 唯一行，
+    // lateral 子查询对 profile.current_plan_id 做 top-1 已支付订单查找。
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        currentPlanId: string | null;
+        planName: string | null;
+        startsAt: Date | null;
+        expiresAt: Date | null;
+      }>
+    >`SELECT
+        smp.current_plan_id AS "currentPlanId",
+        smp.starts_at AS "startsAt",
+        smp.expires_at AS "expiresAt",
+        mo.plan_name AS "planName"
+      FROM store_membership_profiles smp
+      LEFT JOIN LATERAL (
+        SELECT plan_name
+        FROM store_membership_orders
+        WHERE store_id = smp.store_id
+          AND status = 'paid'::"MembershipOrderStatus"
+          AND plan_id = smp.current_plan_id
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1
+      ) mo ON true
+      WHERE smp.store_id = ${storeId}`;
 
-    if (!profile) {
+    if (rows.length === 0) {
       return null;
     }
 
-    // 根据 currentPlanId 查找对应套餐的最近一笔已支付订单，确保 planName 与 currentPlanId 一致
-    let planName: string | null = null;
-    if (profile.currentPlanId) {
-      const matchingOrder = await this.prisma.storeMembershipOrder.findFirst({
-        where: {
-          storeId,
-          status: 'paid',
-          planId: profile.currentPlanId,
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        select: { planName: true },
-      });
-      planName = matchingOrder?.planName ?? null;
-    }
-
+    const row = rows[0];
     return {
-      currentPlanId: profile.currentPlanId ?? null,
-      planName,
-      startsAt: profile.startsAt,
-      expiresAt: profile.expiresAt,
+      currentPlanId: row.currentPlanId,
+      planName: row.planName,
+      startsAt: row.startsAt,
+      expiresAt: row.expiresAt,
     };
   }
 }

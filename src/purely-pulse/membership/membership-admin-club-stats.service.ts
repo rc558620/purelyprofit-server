@@ -5,43 +5,72 @@ import {
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RedisService } from '../../redis/redis.service';
 import type {
   PulseAdminMemberClubLevelBreakdownDto,
   PulseAdminMemberClubStatsDto,
 } from './dto/pulse-membership-admin-club-stats.response.dto';
 import { PulseMembershipAccessService } from './membership-access.service';
+import {
+  buildMembershipStatsDateRanges,
+  loadCustomerTierRollup,
+  loadRechargePeriodSums,
+} from './membership-admin-stats.query';
+
+/** 会员主表 tier 到 club 等级枚举的映射（silver 已废弃，不入库）。 */
+const TIER_TO_CLUB_LEVEL = {
+  regular: 'free',
+  gold: 'platinum',
+  diamond: 'diamond',
+} as const;
+
+/**
+ * 会员运营统计 Redis 缓存 TTL（秒）。
+ *
+ * 会员详情页打开时前端并行请求 detail + club-stats + sales-stats，
+ * 用户反复打开同一会员详情时这些重聚合查询会重复执行。
+ * 加 15s TTL 后，同一门店的运营统计在窗口内只走一次 DB。
+ * 写路径（充值 / 调级 / 封禁）后最多延迟 15s 生效，可接受。
+ *
+ * 原先进程内 Map 缓存无法跨实例共享，多副本部署时每个副本各跑一遍聚合。
+ */
+const CLUB_STATS_CACHE_TTL_SECONDS = 15;
 
 @Injectable()
 export class PulseMembershipAdminClubStatsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly accessService: PulseMembershipAccessService,
+    private readonly redisService: RedisService,
   ) {}
 
   /**
    * 获取指定商家在 purelyClub C 端的会员运营统计。
    *
    * 数据源：marketing_customers + marketing_recharges
-   * 等级映射：regular→free / silver→gold / gold→platinum / diamond→diamond
+   * 等级映射：regular→free / gold→platinum / diamond→diamond
+   *
+   * 查询次数：门店 1 + 会员聚合 1 + 充值周期聚合 1 = 3，
+   * 充值 6 个周期由同一条 SQL 的 `SUM(...) FILTER` 一次产出。
    */
   async getAdminMemberClubStats(
     user: AuthenticatedUser,
     memberId: number,
   ): Promise<PulseAdminMemberClubStatsDto> {
-    // 需求明确要求区分 404（不存在）和 403（无权限）
-    // 先确认 store 是否存在
+    // 需求明确要求区分 404（不存在）和 403（无权限）：
+    // 先确认门店存在，同时取回 owner 邮箱供权限判断复用，避免重复查同一门店。
     const store = await this.prisma.store.findUnique({
       where: { id: memberId },
-      select: { id: true },
+      select: { id: true, owner: { select: { email: true } } },
     });
     if (!store) {
       throw new NotFoundException('会员不存在');
     }
 
-    // 再确认当前用户是否有权限访问
     const canAccess = await this.accessService.canAccessAdminMember(
       user,
       memberId,
+      { ownerEmail: store.owner.email },
     );
     if (!canAccess) {
       throw new ForbiddenException('暂无权限查看会员运营数据');
@@ -49,249 +78,67 @@ export class PulseMembershipAdminClubStatsService {
 
     const storeId = memberId;
 
-    // A. 会员主表聚合：总数 + 等级分布 + 余额合计
-    //
+    // Redis TTL 缓存：同一门店的运营统计在 15s 内复用，
+    // 避免用户反复打开会员详情时重跑 groupBy + FILTER 聚合。
+    const redisKey = `pulse:membership:club-stats:store:${storeId}`;
+    const cached =
+      await this.redisService.getJson<PulseAdminMemberClubStatsDto>(redisKey);
+    if (cached) {
+      return cached;
+    }
+
+    const value = await this.loadClubStats(storeId);
+    await this.redisService.setJson(
+      redisKey,
+      value,
+      CLUB_STATS_CACHE_TTL_SECONDS,
+    );
+    return value;
+  }
+
+  private async loadClubStats(
+    storeId: number,
+  ): Promise<PulseAdminMemberClubStatsDto> {
+    const ranges = buildMembershipStatsDateRanges();
+
     // deletedAt: null —— 已软删除的客户不计入会员数与待消费余额，
     // 与商家端会员列表口径（marketing.domain.ts）保持一致，也与会员列表
     // 「按会员数量」排序同源（membership-admin-member-sort.ts）
-    const customerWhere = { storeId, deletedAt: null };
-    const [customerStats, tierBreakdown] = await Promise.all([
-      this.prisma.marketingCustomer.aggregate({
-        where: customerWhere,
-        _count: { id: true },
-        _sum: { balance: true },
-      }),
-      this.prisma.marketingCustomer.groupBy({
-        by: ['tier'],
-        where: customerWhere,
-        _count: { id: true },
-      }),
+    const [tierRollup, rechargeSums] = await Promise.all([
+      loadCustomerTierRollup(this.prisma, storeId),
+      loadRechargePeriodSums(this.prisma, storeId, ranges),
     ]);
 
-    const totalMemberCount = customerStats._count.id;
-    // _sum.balance 返回 Prisma.Decimal | null，需显式转为 number
-    const pendingBalanceFen = Number(customerStats._sum.balance ?? 0);
-
-    // 等级映射：regular→free / gold→platinum / diamond→diamond
-    const tierToClubLevel = {
-      regular: 'free',
-      gold: 'platinum',
-      diamond: 'diamond',
-    } as const;
     const levelBreakdown: PulseAdminMemberClubLevelBreakdownDto = {
       free: 0,
       gold: 0,
       platinum: 0,
       diamond: 0,
     };
-    for (const row of tierBreakdown) {
+    let totalMemberCount = 0;
+    let pendingBalanceFen = 0;
+    for (const row of tierRollup) {
+      totalMemberCount += row.count;
+      pendingBalanceFen += row.balanceFen;
+
       const clubLevel =
-        tierToClubLevel[row.tier as keyof typeof tierToClubLevel];
+        TIER_TO_CLUB_LEVEL[row.tier as keyof typeof TIER_TO_CLUB_LEVEL];
       if (clubLevel) {
-        levelBreakdown[
-          clubLevel as keyof PulseAdminMemberClubLevelBreakdownDto
-        ] = row._count.id;
+        levelBreakdown[clubLevel] = row.count;
       }
     }
 
-    // B+C. 充值订单聚合：累计总额/笔数 + 今日/本月/本年
-    const dateRanges = this.buildShanghaiDateRanges();
-
-    const rechargeBaseWhere = {
-      storeId,
-      type: 'recharge' as const,
-    };
-
-    const [
-      totalRecharge,
-      todayRecharge,
-      monthRecharge,
-      quarterRecharge,
-      yearRecharge,
-      lastYearRecharge,
-    ] = await Promise.all([
-      this.prisma.marketingRecharge.aggregate({
-        where: rechargeBaseWhere,
-        _sum: { amount: true },
-        _count: { id: true },
-      }),
-      this.prisma.marketingRecharge.aggregate({
-        where: {
-          ...rechargeBaseWhere,
-          createdAt: {
-            gte: dateRanges.todayStart,
-            lt: dateRanges.todayEnd,
-          },
-        },
-        _sum: { amount: true },
-      }),
-      this.prisma.marketingRecharge.aggregate({
-        where: {
-          ...rechargeBaseWhere,
-          createdAt: {
-            gte: dateRanges.monthStart,
-            lt: dateRanges.nextMonthStart,
-          },
-        },
-        _sum: { amount: true },
-      }),
-      this.prisma.marketingRecharge.aggregate({
-        where: {
-          ...rechargeBaseWhere,
-          createdAt: {
-            gte: dateRanges.quarterStart,
-            lt: dateRanges.nextQuarterStart,
-          },
-        },
-        _sum: { amount: true },
-      }),
-      this.prisma.marketingRecharge.aggregate({
-        where: {
-          ...rechargeBaseWhere,
-          createdAt: {
-            gte: dateRanges.yearStart,
-            lt: dateRanges.nextYearStart,
-          },
-        },
-        _sum: { amount: true },
-      }),
-      this.prisma.marketingRecharge.aggregate({
-        where: {
-          ...rechargeBaseWhere,
-          createdAt: {
-            gte: dateRanges.lastYearStart,
-            lt: dateRanges.lastYearEnd,
-          },
-        },
-        _sum: { amount: true },
-      }),
-    ]);
-
-    // _sum.amount 返回 Prisma.Decimal | null，需显式转为 number
-    const totalRechargeFen = Number(totalRecharge._sum.amount ?? 0);
-    const rechargeCount = totalRecharge._count.id;
-    const todayRechargeFen = Number(todayRecharge._sum.amount ?? 0);
-    const monthRechargeFen = Number(monthRecharge._sum.amount ?? 0);
-    const quarterRechargeFen = Number(quarterRecharge._sum.amount ?? 0);
-    const yearRechargeFen = Number(yearRecharge._sum.amount ?? 0);
-    const lastYearRechargeFen = Number(lastYearRecharge._sum.amount ?? 0);
-
     return {
       pendingBalanceFen,
-      totalRechargeFen,
+      totalRechargeFen: rechargeSums.totalFen,
       totalMemberCount,
-      rechargeCount,
-      todayRechargeFen,
-      monthRechargeFen,
-      quarterRechargeFen,
-      yearRechargeFen,
-      lastYearRechargeFen,
+      rechargeCount: rechargeSums.totalCount,
+      todayRechargeFen: rechargeSums.todayFen,
+      monthRechargeFen: rechargeSums.monthFen,
+      quarterRechargeFen: rechargeSums.quarterFen,
+      yearRechargeFen: rechargeSums.yearFen,
+      lastYearRechargeFen: rechargeSums.lastYearFen,
       levelBreakdown,
-    };
-  }
-
-  /** 构建 Asia/Shanghai 时区下的各自然周期起止时刻。 */
-  private buildShanghaiDateRanges() {
-    const now = new Date();
-    const shanghaiOffset = 8 * 60 * 60_000;
-    const shanghaiNow = new Date(now.getTime() + shanghaiOffset);
-
-    const todayStart = new Date(
-      Date.UTC(
-        shanghaiNow.getUTCFullYear(),
-        shanghaiNow.getUTCMonth(),
-        shanghaiNow.getUTCDate(),
-        0,
-        0,
-        0,
-        0,
-      ) - shanghaiOffset,
-    );
-
-    const monthStart = new Date(
-      Date.UTC(
-        shanghaiNow.getUTCFullYear(),
-        shanghaiNow.getUTCMonth(),
-        1,
-        0,
-        0,
-        0,
-        0,
-      ) - shanghaiOffset,
-    );
-
-    const yearStart = new Date(
-      Date.UTC(shanghaiNow.getUTCFullYear(), 0, 1, 0, 0, 0, 0) - shanghaiOffset,
-    );
-
-    // 自然季度起始
-    const currentMonth = shanghaiNow.getUTCMonth();
-    const quarterIndex = Math.floor(currentMonth / 3);
-    const quarterStart = new Date(
-      Date.UTC(shanghaiNow.getUTCFullYear(), quarterIndex * 3, 1, 0, 0, 0, 0) -
-        shanghaiOffset,
-    );
-
-    // 去年起始与结束
-    const lastYearStart = new Date(
-      Date.UTC(shanghaiNow.getUTCFullYear() - 1, 0, 1, 0, 0, 0, 0) -
-        shanghaiOffset,
-    );
-    const lastYearEnd = yearStart;
-
-    // 本月结束时刻（下个月起始）
-    const nextMonthStart = new Date(
-      Date.UTC(
-        shanghaiNow.getUTCFullYear(),
-        shanghaiNow.getUTCMonth() + 1,
-        1,
-        0,
-        0,
-        0,
-        0,
-      ) - shanghaiOffset,
-    );
-
-    // 本季结束时刻（下一季起始）
-    const nextQuarterIndex = quarterIndex + 1;
-    const nextQuarterStart =
-      nextQuarterIndex < 4
-        ? new Date(
-            Date.UTC(
-              shanghaiNow.getUTCFullYear(),
-              nextQuarterIndex * 3,
-              1,
-              0,
-              0,
-              0,
-              0,
-            ) - shanghaiOffset,
-          )
-        : new Date(
-            Date.UTC(shanghaiNow.getUTCFullYear() + 1, 0, 1, 0, 0, 0, 0) -
-              shanghaiOffset,
-          );
-
-    // 今年结束时刻（明年1月1日）
-    const nextYearStart = new Date(
-      Date.UTC(shanghaiNow.getUTCFullYear() + 1, 0, 1, 0, 0, 0, 0) -
-        shanghaiOffset,
-    );
-
-    // 今天结束时刻
-    const todayEnd = new Date(todayStart.getTime() + 24 * 60 * 60_000);
-
-    return {
-      todayStart,
-      todayEnd,
-      monthStart,
-      nextMonthStart,
-      quarterStart,
-      nextQuarterStart,
-      yearStart,
-      nextYearStart,
-      lastYearStart,
-      lastYearEnd,
     };
   }
 }

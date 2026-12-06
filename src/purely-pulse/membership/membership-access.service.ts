@@ -14,15 +14,18 @@ import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.
 import { buildUserRelatedStoreIdsCacheKey } from '../../purely-profit/auth/auth.utils';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../redis/redis.service';
+import { PULSE_DEV_STORE_IDS_CACHE_KEY } from '../pulse.cache-keys';
 import { PulseDevModeAccessService } from '../dev-mode/pulse-dev-mode-access.service';
 import { PulseStoreContextService } from '../pulse-store-context.service';
 import type { PulseTargetStoreSummary } from '../pulse-store-context.types';
-import { PULSE_MEMBERSHIP_BAN_REASON_KEY_PREFIX } from './membership.constants';
+import { syncAdminMemberBanReasonCache } from './membership-admin-ban-cache.writer';
 
 /** token-version key 的 TTL（秒），7 天后自动清理 */
 const TOKEN_VERSION_TTL_SECONDS = 7 * 24 * 60 * 60;
-/** 封禁原因 key 的 TTL（秒），30 天后自动清理（封禁信息已在数据库持久化） */
-const BAN_REASON_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+/** 开发者全量门店 ID 列表的 Redis 缓存 TTL（秒） */
+const DEV_STORE_IDS_CACHE_TTL_SECONDS = 30;
+const DEV_STORE_IDS_CACHE_KEY = PULSE_DEV_STORE_IDS_CACHE_KEY;
 
 @Injectable()
 export class PulseMembershipAccessService {
@@ -59,6 +62,15 @@ export class PulseMembershipAccessService {
 
   async resolveAdminMemberStoreIds(user: AuthenticatedUser): Promise<number[]> {
     if (this.isDeveloper(user)) {
+      // 开发者视角返回全量门店 ID 列表，门店数增长后每次请求都全表扫。
+      // 加 30s Redis 缓存后，热路径下不再每次都走 DB。
+      const cached = await this.redisService.getJson<number[]>(
+        DEV_STORE_IDS_CACHE_KEY,
+      );
+      if (cached && Array.isArray(cached)) {
+        return cached;
+      }
+
       const profiles = await this.prisma.storeMembershipProfile.findMany({
         where: {
           // 免费会员 currentPlanId 为 null，但仍应保留在会员管理列表中。
@@ -76,7 +88,15 @@ export class PulseMembershipAccessService {
         },
       });
 
-      return profiles.map((profile) => profile.storeId);
+      const storeIds = profiles.map((profile) => profile.storeId);
+
+      await this.redisService.setJson(
+        DEV_STORE_IDS_CACHE_KEY,
+        storeIds,
+        DEV_STORE_IDS_CACHE_TTL_SECONDS,
+      );
+
+      return storeIds;
     }
 
     if (user.currentMembership?.storeId) {
@@ -93,13 +113,16 @@ export class PulseMembershipAccessService {
    *
    * 在 Pulse 会员管理上下文中，"会员"即"门店"（store），storeId 就是 memberId。
    * 开发者可访问除自身测试门店外的所有门店；普通用户只能访问自己绑定的门店。
+   *
+   * 调用方若已加载门店行，可传入 `ownerEmail` 复用，避免权限判断再查一次同一个门店。
    */
   async canAccessAdminMember(
     user: AuthenticatedUser,
     storeId: number,
+    options?: { ownerEmail?: string },
   ): Promise<boolean> {
     if (this.isDeveloper(user)) {
-      return !(await this.isExcludedAdminStore(storeId));
+      return !(await this.isExcludedAdminStore(storeId, options?.ownerEmail));
     }
 
     if (user.currentMembership?.storeId === storeId) {
@@ -145,46 +168,57 @@ export class PulseMembershipAccessService {
     };
   }
 
-  getAdminMemberBanReason(storeId: number): Promise<string | null> {
-    return this.redisService.get(this.getAdminMemberBanReasonKey(storeId));
+  /**
+   * 开发者测试门店的 owner 邮箱（已小写）。
+   *
+   * 供需要把排除条件下推到原生 SQL 的取数层使用（如 Pulse 短信账户 join 查询），
+   * 语义与 `buildAdminStoreExclusionWhere` 一致。
+   */
+  listAdminStoreExcludedEmails(): string[] {
+    return Array.from(this.pulseDevAccountEmails);
   }
 
-  async listAdminMemberBanReasons(
-    storeIds: number[],
-  ): Promise<Map<number, string>> {
-    const normalizedStoreIds = Array.from(new Set(storeIds)).filter(
-      (storeId) => Number.isInteger(storeId) && storeId > 0,
-    );
-    if (normalizedStoreIds.length === 0) {
-      return new Map();
-    }
+  /**
+   * 读取封禁原因。
+   *
+   * 事实源是 `pulse_member_states`（原先只有 Redis，列表无法按封禁状态下推 SQL）。
+   * `banReason` 非 null 即视为已封禁。
+   */
+  async getAdminMemberBanReason(storeId: number): Promise<string | null> {
+    const state = await this.prisma.pulseMemberState.findUnique({
+      where: { storeId },
+      select: { banReason: true },
+    });
 
-    const keys = normalizedStoreIds.map((storeId) =>
-      this.getAdminMemberBanReasonKey(storeId),
-    );
-    const banReasons = await this.redisService.getClient().mget(keys);
-
-    return banReasons.reduce<Map<number, string>>((result, reason, index) => {
-      if (reason) {
-        result.set(normalizedStoreIds[index], reason);
-      }
-      return result;
-    }, new Map());
+    return state?.banReason ?? null;
   }
 
+  /**
+   * 写入封禁原因（与门店状态变更同语义：非 null 即封禁）。
+   *
+   * 库是事实源，Redis 是鉴权热路径的加速层，两边必须同一次操作里都写：
+   * 只写库会让 `AuthBanGuardService` 读不到封禁原因，已封禁门店仍可登录。
+   */
   async writeAdminMemberBanReason(
     storeId: number,
     reason: string,
   ): Promise<void> {
-    await this.redisService.set(
-      this.getAdminMemberBanReasonKey(storeId),
-      reason,
-      BAN_REASON_TTL_SECONDS,
-    );
+    const now = new Date();
+    await this.prisma.pulseMemberState.upsert({
+      where: { storeId },
+      create: { storeId, banReason: reason, bannedAt: now },
+      update: { banReason: reason, bannedAt: now },
+    });
+    await syncAdminMemberBanReasonCache(this.redisService, storeId, reason);
   }
 
+  /** 解除封禁：置空原因与时间（没有状态行时无需处理），并清掉 Redis 缓存。 */
   async clearAdminMemberBanReason(storeId: number): Promise<void> {
-    await this.redisService.del(this.getAdminMemberBanReasonKey(storeId));
+    await this.prisma.pulseMemberState.updateMany({
+      where: { storeId },
+      data: { banReason: null, bannedAt: null },
+    });
+    await syncAdminMemberBanReasonCache(this.redisService, storeId, null);
   }
 
   async kickAllStoreUsers(storeId: number): Promise<void> {
@@ -268,24 +302,32 @@ export class PulseMembershipAccessService {
     };
   }
 
-  private async isExcludedAdminStore(storeId: number): Promise<boolean> {
+  /** 判断门店是否属于开发者自己的测试门店；`ownerEmail` 已加载时不再查库。 */
+  private async isExcludedAdminStore(
+    storeId: number,
+    ownerEmail?: string,
+  ): Promise<boolean> {
     if (this.pulseDevAccountEmails.size === 0) {
       return false;
     }
 
-    const store = await this.prisma.store.findUnique({
-      where: { id: storeId },
-      select: {
-        owner: {
+    const email =
+      ownerEmail ??
+      (
+        await this.prisma.store.findUnique({
+          where: { id: storeId },
           select: {
-            email: true,
+            owner: {
+              select: {
+                email: true,
+              },
+            },
           },
-        },
-      },
-    });
+        })
+      )?.owner.email;
 
-    return store
-      ? this.pulseDevAccountEmails.has(store.owner.email.trim().toLowerCase())
+    return email
+      ? this.pulseDevAccountEmails.has(email.trim().toLowerCase())
       : false;
   }
 
@@ -323,9 +365,5 @@ export class PulseMembershipAccessService {
       pipeline.set(keys[i], String(next), 'EX', TOKEN_VERSION_TTL_SECONDS);
     }
     await pipeline.exec();
-  }
-
-  private getAdminMemberBanReasonKey(storeId: number): string {
-    return `${PULSE_MEMBERSHIP_BAN_REASON_KEY_PREFIX}${storeId}:ban-reason`;
   }
 }

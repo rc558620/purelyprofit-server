@@ -1,82 +1,16 @@
 import type { MembershipPlanConfig } from '../../purely-profit/member/platform-membership/platform-membership.types';
-import { Money } from '../../shared/money.utils';
-import type { PulseAdminMembershipProfileListRecord } from './membership-admin-query.helper';
 import type {
   PulseAdminMemberDetailRawData,
   PulseAdminMemberDetailSnapshot,
-  PulseAdminMemberListDependencies,
-  PulseAdminPaidOrderSummaryGroup,
   PulseAdminRenewalPriceAuditRow,
 } from './membership-admin-member-read.types';
-import type {
-  PulseAdminMemberOrderSummary,
-  PulseAdminPartnerRecord,
-  PulseAdminRenewalPriceAdjustRecord,
-} from './membership.types';
+import type { PulseAdminRenewalPriceAdjustRecord } from './membership.types';
 
 /**
  * 会员读模型的装配层：把取数层拿到的行折成 builder 直接能吃的形态。
  *
  * 全部是纯函数（不碰库、不计时），金额一律过 `Money` 折算，便于单独测。
  */
-
-export interface PulseAdminMemberListDependencyInput {
-  profiles: PulseAdminMembershipProfileListRecord[];
-  paidOrderSummaries: PulseAdminPaidOrderSummaryGroup[];
-  partners: Array<PulseAdminPartnerRecord & { storeId: number }>;
-  banReasons: Map<number, string>;
-}
-
-/** 列表依赖：四份门店维度数据各自按 storeId 建成索引，供逐行装配 O(1) 取用。 */
-export function buildAdminMemberListDependencies(
-  input: PulseAdminMemberListDependencyInput,
-): PulseAdminMemberListDependencies {
-  const { profiles, paidOrderSummaries, partners, banReasons } = input;
-
-  return {
-    profileByStoreId: new Map(
-      profiles.map((profile) => [profile.storeId, profile]),
-    ),
-    orderSummaryByStoreId: buildOrderSummaryByStoreId(paidOrderSummaries),
-    partnerByStoreId: buildPartnerByStoreId(partners),
-    banReasons,
-  };
-}
-
-export function buildOrderSummaryByStoreId(
-  paidOrderSummaries: PulseAdminPaidOrderSummaryGroup[],
-): Map<number, PulseAdminMemberOrderSummary> {
-  return new Map(
-    paidOrderSummaries.map((summary) => [
-      summary.storeId,
-      {
-        rechargeCount: summary._count._all,
-        totalRecharged: Money.fromDbCents(summary._sum.amount ?? 0).toDbCents(),
-        lastPaidAt: summary._max.createdAt?.getTime() ?? null,
-      },
-    ]),
-  );
-}
-
-/** 一家门店只认一条合伙人记录：查询已按审核 / 加入时间倒序，取首条即可。 */
-export function buildPartnerByStoreId(
-  partners: Array<PulseAdminPartnerRecord & { storeId: number }>,
-): Map<number, PulseAdminPartnerRecord> {
-  const partnerByStoreId = new Map<number, PulseAdminPartnerRecord>();
-  for (const partner of partners) {
-    if (!partnerByStoreId.has(partner.storeId)) {
-      partnerByStoreId.set(partner.storeId, {
-        id: partner.id,
-        status: partner.status,
-        beanBalance: partner.beanBalance,
-        totalEarnedBeans: partner.totalEarnedBeans,
-        totalWithdrawnBeans: partner.totalWithdrawnBeans,
-      });
-    }
-  }
-
-  return partnerByStoreId;
-}
 
 /** 把原始材料折成详情 builder 的入参（档位名 / 配置价在此补齐）。 */
 export function buildAdminMemberDetailSnapshot(
@@ -86,13 +20,16 @@ export function buildAdminMemberDetailSnapshot(
     store,
     profile,
     paidOrders,
+    paidOrderTotals,
     partner,
     promoCount,
     subAccountSummary,
     lockedPrices,
     planCatalog,
     renewalPriceAuditRows,
+    renewalPriceAuditCount,
     subAccountQuotaAudits,
+    subAccountQuotaAuditCount,
     banReason,
   } = raw;
 
@@ -100,6 +37,7 @@ export function buildAdminMemberDetailSnapshot(
     store,
     profile,
     paidOrders,
+    paidOrderTotals,
     partner,
     promoCount,
     subAccountSummary,
@@ -108,7 +46,9 @@ export function buildAdminMemberDetailSnapshot(
       renewalPriceAuditRows,
       planCatalog,
     ),
+    renewalPriceAdjustCount: renewalPriceAuditCount,
     subAccountQuotaAudits,
+    subAccountQuotaAuditCount,
     planPrices: buildPlanPriceByPlanId(planCatalog),
     banReason,
   };

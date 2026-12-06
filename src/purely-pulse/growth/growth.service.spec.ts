@@ -455,13 +455,8 @@ describe('PulseGrowthAdminQueryService', () => {
       stats,
       limit: 30,
     });
-    expect(refreshableCache.getOrLoadRefreshableJson).toHaveBeenCalledWith(
-      expect.objectContaining({
-        cacheKey:
-          'pulse:growth:admin:partner-applications:mode:normal:scope:store%3A18:tab:pending:cursor:1747123200000_128:limit:30',
-        ttlSeconds: 30,
-      }),
-    );
+    // 游标页结果唯一，不进缓存（避免 keyspace 随翻页膨胀）
+    expect(refreshableCache.getOrLoadRefreshableJson).not.toHaveBeenCalled();
   });
 
   it('listAdminPartnerApplications cursor 非法时抛错', async () => {
@@ -526,13 +521,8 @@ describe('PulseGrowthAdminQueryService', () => {
       stats,
       limit: 30,
     });
-    expect(refreshableCache.getOrLoadRefreshableJson).toHaveBeenCalledWith(
-      expect.objectContaining({
-        cacheKey:
-          'pulse:growth:admin:payouts:mode:normal:scope:store%3A18:tab:pending:cursor:1747123200000_128:limit:30',
-        ttlSeconds: 30,
-      }),
-    );
+    // 游标页结果唯一，不进缓存（避免 keyspace 随翻页膨胀）
+    expect(refreshableCache.getOrLoadRefreshableJson).not.toHaveBeenCalled();
   });
 
   it('listAdminPayouts cursor 非法时抛错', async () => {

@@ -1,4 +1,4 @@
-import { buildPulseDashboardHomePattern } from '../purely-pulse/pulse.cache-keys';
+import { buildPulseDashboardHomeVersionKey } from '../purely-pulse/pulse.cache-keys';
 import type { CacheInvalidatorProvider } from './cache-invalidator.registry';
 import type {
   PulseCacheInvalidatorInput,
@@ -9,7 +9,8 @@ export const pulseDashboardHomeCacheInvalidatorProvider: CacheInvalidatorProvide
   PulseCacheInvalidatorInput,
   Pick<PulseCacheInvalidatorRegistry, 'invalidatePulseDashboardHome'>
 > = (input: PulseCacheInvalidatorInput) => ({
+  // 只递增版本号（O(1)），不再扫描整个 keyspace；旧版本键随 TTL 自然过期。
   invalidatePulseDashboardHome: async (): Promise<void> => {
-    await input.redisService.delByPattern(buildPulseDashboardHomePattern());
+    await input.redisService.incr(buildPulseDashboardHomeVersionKey());
   },
 });

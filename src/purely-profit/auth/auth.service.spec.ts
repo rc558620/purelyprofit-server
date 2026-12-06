@@ -73,6 +73,10 @@ describe('AuthService', () => {
       findUnique: jest.fn(),
       findMany: jest.fn(),
     },
+    // 封禁事实源：登录闸门按库里的封禁原因判定
+    pulseMemberState: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     // 更新头像会同步回写营销会员头像
     marketingCustomer: {
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -485,7 +489,10 @@ describe('AuthService', () => {
       },
     ]);
     prismaService.store.findMany.mockResolvedValue([{ id: 18 }]);
-    redisService.get.mockResolvedValue('违规操作');
+    // 登录闸门以库为事实源：门店 18 在 pulse_member_states 里存在封禁原因
+    prismaService.pulseMemberState.findMany.mockResolvedValue([
+      { storeId: 18, banReason: '违规操作' },
+    ]);
 
     await expect(
       service.login({
@@ -516,9 +523,10 @@ describe('AuthService', () => {
       { id: 18, deletedAt: null },
       { id: 19, deletedAt: null },
     ]);
-    // ensureUserNotBanned 使用 mgetJson 批量查询封禁状态
-    // 门店 18 被封（返回 reason），门店 19 未被封（返回 null）
-    redisService.mgetJson.mockResolvedValue(['违规操作', null]);
+    // 登录闸门以库为事实源：门店 18 被封，门店 19 未被封
+    prismaService.pulseMemberState.findMany.mockResolvedValue([
+      { storeId: 18, banReason: '违规操作' },
+    ]);
     // signToken.getTokenVersion 使用 get 查 token version
     redisService.get.mockResolvedValue('0');
     redisService.set.mockResolvedValue(undefined);

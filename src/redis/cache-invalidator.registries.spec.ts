@@ -17,8 +17,9 @@ import {
   buildFinanceOverviewPattern,
 } from '../purely-profit/finance/finance.cache-keys';
 import {
-  buildPulseDashboardHomePattern,
-  buildPulseDashboardOverviewPattern,
+  buildPulseDashboardHomeVersionKey,
+  buildPulseDashboardOverviewVersionKey,
+  buildPulseMembershipAdminMemberListVersionKey,
   buildPulseSessionNotificationCacheKey,
 } from '../purely-pulse/pulse.cache-keys';
 
@@ -26,6 +27,7 @@ type RedisServiceMock = {
   del: jest.Mock<Promise<void>, [string]>;
   delByPattern: jest.Mock<Promise<number>, [string]>;
   delByPatterns: jest.Mock<Promise<number>, [string[]]>;
+  incr: jest.Mock<Promise<number>, [string]>;
 };
 
 function createRedisServiceMock(): RedisServiceMock {
@@ -40,6 +42,10 @@ function createRedisServiceMock(): RedisServiceMock {
     }),
     delByPatterns: jest.fn((_patterns: string[]) => {
       void _patterns;
+      return Promise.resolve(1);
+    }),
+    incr: jest.fn((_key: string) => {
+      void _key;
       return Promise.resolve(1);
     }),
   };
@@ -143,6 +149,7 @@ describe('cache invalidator registries', () => {
       'invalidatePulseDashboardRevenueDetail',
       'invalidatePulseGrowthAdminQueries',
       'invalidatePulseGrowthEarnings',
+      'invalidatePulseMembershipAdminMemberList',
       'invalidatePulseOnboardingStatus',
       'invalidatePulseOnboardingStatusByUser',
       'invalidatePulseSessionBootstrap',
@@ -153,12 +160,16 @@ describe('cache invalidator registries', () => {
     await registry.invalidatePulseDashboardHome();
     await registry.invalidatePulseDashboardOverview(18);
     await registry.invalidatePulseSessionNotification(18);
+    await registry.invalidatePulseMembershipAdminMemberList();
 
-    expect(redisService.delByPattern).toHaveBeenCalledWith(
-      buildPulseDashboardHomePattern(),
+    expect(redisService.incr).toHaveBeenCalledWith(
+      buildPulseDashboardHomeVersionKey(),
     );
-    expect(redisService.delByPattern).toHaveBeenCalledWith(
-      buildPulseDashboardOverviewPattern(18),
+    expect(redisService.incr).toHaveBeenCalledWith(
+      buildPulseDashboardOverviewVersionKey(18),
+    );
+    expect(redisService.incr).toHaveBeenCalledWith(
+      buildPulseMembershipAdminMemberListVersionKey(),
     );
     expect(redisService.del).toHaveBeenCalledWith(
       buildPulseSessionNotificationCacheKey(18),

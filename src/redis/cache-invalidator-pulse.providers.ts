@@ -4,6 +4,7 @@ import { pulseDashboardOverviewCacheInvalidatorProvider } from './cache-invalida
 import { pulseDashboardRevenueDetailCacheInvalidatorProvider } from './cache-invalidator-pulse-dashboard-revenue-detail.provider';
 import { pulseGrowthAdminCacheInvalidatorProvider } from './cache-invalidator-pulse-growth-admin.provider';
 import { pulseGrowthEarningsCacheInvalidatorProvider } from './cache-invalidator-pulse-growth-earnings.provider';
+import { pulseMembershipAdminMemberListCacheInvalidatorProvider } from './cache-invalidator-pulse-membership-members.provider';
 import { pulseOnboardingStatusCacheInvalidatorProvider } from './cache-invalidator-pulse-onboarding-status.provider';
 import { pulseOnboardingStatusByUserCacheInvalidatorProvider } from './cache-invalidator-pulse-onboarding-status-user.provider';
 import { pulseSessionBootstrapCacheInvalidatorProvider } from './cache-invalidator-pulse-session-bootstrap.provider';
@@ -13,7 +14,10 @@ import type { CacheInvalidatorProvider } from './cache-invalidator.registry';
 import type { RedisService } from './redis.service';
 
 export type PulseCacheInvalidatorInput = {
-  redisService: Pick<RedisService, 'del' | 'delByPattern'>;
+  redisService: Pick<
+    RedisService,
+    'del' | 'delByPattern' | 'delByPatterns' | 'incr'
+  >;
 };
 
 export type PulseCacheInvalidatorRegistry = {
@@ -22,6 +26,7 @@ export type PulseCacheInvalidatorRegistry = {
   invalidatePulseDashboardOverview: (storeId: number) => Promise<void>;
   invalidatePulseGrowthEarnings: (storeId: number) => Promise<void>;
   invalidatePulseGrowthAdminQueries: () => Promise<void>;
+  invalidatePulseMembershipAdminMemberList: () => Promise<void>;
   invalidatePulseSessionNotification: (storeId: number) => Promise<void>;
   invalidatePulseSessionBootstrap: (storeId: number) => Promise<void>;
   invalidatePulseSessionBootstrapByUser: (userId: number) => Promise<void>;
@@ -38,6 +43,7 @@ const pulseCacheInvalidatorProviders: readonly CacheInvalidatorProvider<
   pulseDashboardOverviewCacheInvalidatorProvider,
   pulseGrowthEarningsCacheInvalidatorProvider,
   pulseGrowthAdminCacheInvalidatorProvider,
+  pulseMembershipAdminMemberListCacheInvalidatorProvider,
   pulseSessionNotificationCacheInvalidatorProvider,
   pulseSessionBootstrapCacheInvalidatorProvider,
   pulseSessionBootstrapByUserCacheInvalidatorProvider,

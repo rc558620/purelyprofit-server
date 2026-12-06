@@ -74,12 +74,11 @@ describe('PulseMembershipAdminQuotaLogsService', () => {
     await expect(service.listAdminQuotaLogs(user, 12, {})).rejects.toThrow(
       NotFoundException,
     );
-    expect(prisma.storeNewCustomerQuotaLog.count).not.toHaveBeenCalled();
+    expect(prisma.storeNewCustomerQuotaLog.groupBy).not.toHaveBeenCalled();
   });
 
   it('管理员调整 Tab 只查 admin_adjust 流水', async () => {
     const { prisma, service } = createContext();
-    prisma.storeNewCustomerQuotaLog.count.mockResolvedValue(2);
     prisma.storeNewCustomerQuotaLog.findMany.mockResolvedValue([
       buildLogRow(1),
     ]);
@@ -119,7 +118,9 @@ describe('PulseMembershipAdminQuotaLogsService', () => {
 
   it('第 2 页按 skip / take 真分页，并按总数判断 hasMore', async () => {
     const { prisma, service } = createContext();
-    prisma.storeNewCustomerQuotaLog.count.mockResolvedValue(45);
+    prisma.storeNewCustomerQuotaLog.groupBy.mockResolvedValue([
+      { type: 'recharge', _count: { _all: 45 } },
+    ]);
 
     const result = await service.listAdminQuotaLogs(user, 12, {
       tab: 'all',
@@ -137,7 +138,6 @@ describe('PulseMembershipAdminQuotaLogsService', () => {
 
   it('统计与列表同源：切到充值 Tab 时总记录等于该 Tab 的条数', async () => {
     const { prisma, service } = createContext();
-    prisma.storeNewCustomerQuotaLog.count.mockResolvedValue(8);
     prisma.storeNewCustomerQuotaLog.groupBy.mockResolvedValue([
       { type: 'recharge', _count: { _all: 8 } },
     ]);

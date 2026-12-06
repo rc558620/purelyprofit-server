@@ -4,6 +4,7 @@ import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { toOptionalText } from '../../commerce/commerce.utils';
 import { InventoryService } from '../../goods/inventory/inventory.service';
 import { MembershipDowngradeService } from '../../member/platform-membership/membership-downgrade.service';
+import { addStoreMemberRevenue } from '../../member/platform-membership/store-member-metric.query';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../../redis/invalidator';
 import type {
@@ -241,7 +242,7 @@ export class SalesRecordWriteService {
   async remove(user: AuthenticatedUser, salesRecordId: number): Promise<void> {
     const record = await this.prisma.saleOrder.findUnique({
       where: { id: salesRecordId },
-      select: { id: true, storeId: true },
+      select: { id: true, storeId: true, totalRevenue: true },
     });
 
     if (!record) {
@@ -282,6 +283,11 @@ export class SalesRecordWriteService {
       });
       await transaction.saleOrder.delete({
         where: { id: salesRecordId },
+      });
+      // 累计营业额物化（会员列表排序 / Pulse 会员详情读取）：与删单同事务扣回
+      await addStoreMemberRevenue(transaction, {
+        storeId: record.storeId,
+        deltaFen: -record.totalRevenue,
       });
     });
 

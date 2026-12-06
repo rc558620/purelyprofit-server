@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { PULSE_DEV_STORE_IDS_CACHE_KEY } from '../purely-pulse/pulse.cache-keys';
 import {
   createMembershipCacheInvalidatorRegistry,
   type MembershipCacheInvalidatorRegistry,
@@ -42,6 +43,9 @@ export class CacheInvalidatorMembershipService {
       this.pulseInvalidator.invalidatePulseSessionNotification(storeId),
       this.pulseInvalidator.invalidatePulseSessionBootstrap(storeId),
       this.pulseInvalidator.invalidatePulseOnboardingStatus(storeId),
+      // 开发者全量门店 ID 缓存：门店创建 / 注销 / 会籍变更后主动清除，
+      // 避免新门店 30s 内不出现在列表、已注销门店 30s 内仍可见。
+      this.redisService.del(PULSE_DEV_STORE_IDS_CACHE_KEY),
     ]);
   }
 }

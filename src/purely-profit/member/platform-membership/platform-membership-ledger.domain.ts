@@ -63,6 +63,32 @@ export function mapOrder(
   };
 }
 
+/**
+ * 积分概览：直接吃聚合后的累计获得 / 消耗，避免为了两个数字拉全量流水。
+ * 分页接口（开发者跨商家视图）走这里，门店视图仍复用 {@link buildPointsOverview}。
+ */
+export function buildPointsOverviewFromTotals(
+  availablePoints: number,
+  totalEarned: number,
+  totalSpent: number,
+  pointsRate: number = POINTS_RATE,
+): PlatformMembershipPointsLogsResponseDto['overview'] {
+  // 可抵扣金额（分）：⌊积分 / 比率⌋ × 100（1积分=1分，100积分=1元=100分）
+  // 使用 Money 链路保证金额精度
+  const deductibleAmount = Money.fromDbCents(
+    new Decimal(availablePoints).div(pointsRate).floor().mul(100).toNumber(),
+  ).toDbCents();
+  const canUsePoints = availablePoints >= pointsRate;
+
+  return {
+    availablePoints,
+    totalEarned,
+    totalSpent,
+    deductibleAmount,
+    canUsePoints,
+  };
+}
+
 export function buildPointsOverview(
   availablePoints: number,
   logs: StoreMembershipPointsLogRecord[],
@@ -79,20 +105,12 @@ export function buildPointsOverview(
     0,
   );
 
-  // 可抵扣金额（分）：⌊积分 / 比率⌋ × 100（1积分=1分，100积分=1元=100分）
-  // 使用 Money 链路保证金额精度
-  const deductibleAmount = Money.fromDbCents(
-    new Decimal(availablePoints).div(pointsRate).floor().mul(100).toNumber(),
-  ).toDbCents();
-  const canUsePoints = availablePoints >= pointsRate;
-
-  return {
+  return buildPointsOverviewFromTotals(
     availablePoints,
     totalEarned,
     totalSpent,
-    deductibleAmount,
-    canUsePoints,
-  };
+    pointsRate,
+  );
 }
 
 export function mapPointsLog(

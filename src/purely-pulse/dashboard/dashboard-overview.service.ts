@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { BusinessAnalysisService } from '../../purely-profit/dashboard/business-analysis/business-analysis.service';
 import type { GetBusinessAnalysisQueryDto } from '../../purely-profit/dashboard/business-analysis/dto/business-analysis-query.dto';
 import type { BusinessAnalysisResponseDto } from '../../purely-profit/dashboard/business-analysis/dto/business-analysis-response.dto';
@@ -6,6 +7,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { buildCacheRefreshTaskKey } from '../../redis/keys';
 import {
   buildPulseDashboardOverviewCacheKey,
+  buildPulseDashboardOverviewVersionKey,
   buildPulseDashboardStoresCacheKey,
 } from '../pulse.cache-keys';
 import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
@@ -24,17 +26,13 @@ import type {
   DashboardOverviewCompareStats,
   DashboardOverviewCurrentStats,
   DashboardStoreRankContext,
-  DashboardStoreSummaryRow,
 } from './dashboard.types';
 import {
   calculatePercentChange,
   calculateRatioPercent,
   subtractMoney,
 } from './dashboard-math.utils';
-import {
-  buildDashboardSalesTrend,
-  buildDashboardTrendQueryRange,
-} from './dashboard-trend.utils';
+import { buildDashboardSalesTrendFromBuckets } from './dashboard-trend.utils';
 import {
   buildCompareRange,
   buildCurrentRange,
@@ -86,6 +84,8 @@ export class PulseDashboardOverviewService {
     return this.refreshableCache.getOrLoadRefreshableJson({
       cacheKey,
       taskKey: buildCacheRefreshTaskKey(cacheKey),
+      // 门店维度版本号：写路径只 INCR，读路径多一次 GET
+      versionKey: buildPulseDashboardOverviewVersionKey(targetStore.id),
       ttlSeconds: PULSE_DASHBOARD_OVERVIEW_CACHE_TTL_SECONDS,
       refreshAfterMs: PULSE_DASHBOARD_OVERVIEW_REFRESH_AFTER_MS,
       loadValue: () => this.buildOverview(targetStore, period),
@@ -107,6 +107,7 @@ export class PulseDashboardOverviewService {
     return this.refreshableCache.getOrLoadRefreshableJson({
       cacheKey,
       taskKey: buildCacheRefreshTaskKey(cacheKey),
+      versionKey: buildPulseDashboardOverviewVersionKey(targetStore.id),
       ttlSeconds: PULSE_DASHBOARD_OVERVIEW_CACHE_TTL_SECONDS,
       refreshAfterMs: PULSE_DASHBOARD_OVERVIEW_REFRESH_AFTER_MS,
       loadValue: () => this.buildStores(targetStore, period),
@@ -121,13 +122,13 @@ export class PulseDashboardOverviewService {
     const nowMs = Date.now();
     const currentRange = buildCurrentRange(period, nowMs);
 
-    const storeRows: DashboardStoreSummaryRow[] =
-      await this.prisma.store.findMany({
+    // 门店基础信息与两项汇总互不依赖，合并进同一个 Promise.all：
+    // 单用户场景下述瓶颈是单请求往返次数，而不是并发吞吐。
+    const [storeRows, salesTotals, costTotals] = await Promise.all([
+      this.prisma.store.findMany({
         where: { id: { in: storeIds }, deletedAt: null },
         select: { id: true, name: true, address: true },
-      });
-
-    const [salesTotals, costTotals] = await Promise.all([
+      }),
       this.dashboardAggregatorService.aggregateSalesByStore(
         storeIds,
         currentRange,
@@ -225,14 +226,27 @@ export class PulseDashboardOverviewService {
     const currentRange = buildCurrentRange(period, nowMs);
     const compareRange = buildCompareRange(period, currentRange);
 
-    const [currentAgg, compareAgg, costSum, compareCostSum] = await Promise.all(
-      [
-        this.dashboardAggregatorService.aggregateSales(storeIds, currentRange),
-        this.dashboardAggregatorService.aggregateSales(storeIds, compareRange),
-        this.dashboardAggregatorService.aggregateCosts(storeIds, currentRange),
-        this.dashboardAggregatorService.aggregateCosts(storeIds, compareRange),
-      ],
-    );
+    // 合并 current / compare 查询：原 5 路（2 × aggregateSales + 2 × aggregateCosts +
+    // 1 × salesTrend）合并为 3 路（aggregateSalesWithCompare + aggregateCostsWithCompare
+    // + salesTrend），减少两次 DB 往返并各少一遍全条件扫描。
+    const [salesAgg, costsAgg, salesTrend] = await Promise.all([
+      this.dashboardAggregatorService.aggregateSalesWithCompare(
+        storeIds,
+        currentRange,
+        compareRange,
+      ),
+      this.dashboardAggregatorService.aggregateCostsWithCompare(
+        storeIds,
+        currentRange,
+        compareRange,
+      ),
+      this.buildSalesTrend(storeIds, period, currentRange),
+    ]);
+
+    const currentAgg = salesAgg.current;
+    const compareAgg = salesAgg.compare;
+    const costSum = costsAgg.current;
+    const compareCostSum = costsAgg.compare;
 
     const currentProfit = subtractMoney(currentAgg.totalRevenue, costSum);
     const compareProfit = subtractMoney(
@@ -249,7 +263,7 @@ export class PulseDashboardOverviewService {
         compareProfit,
         costSum,
       ),
-      salesTrend: await this.buildSalesTrend(storeIds, period, currentRange),
+      salesTrend,
       meta: this.buildMeta(
         period,
         targetStore.id,
@@ -271,23 +285,41 @@ export class PulseDashboardOverviewService {
     });
   }
 
+  /**
+   * 趋势数据：SQL 侧按粒度分桶聚合后只返回 ≤ 366 行，不再把全量订单行拉回 Node。
+   *
+   * - today: 按上海时区小时分桶
+   * - week / month: 按上海时区天分桶
+   * - year: 按上海时区月分桶
+   *
+   * `date` 列是 `timestamp without time zone`（存 UTC 墙钟），
+   * 先按 UTC 解释再转上海时区截断，最后还原成 UTC 毫秒返回。
+   */
   private async buildSalesTrend(
     storeIds: number[],
     period: PulseDashboardPeriodValue,
     currentRange: TimeRange,
   ): Promise<PulseDashboardSalesTrendDto> {
-    const rows = await this.prisma.saleOrder.findMany({
-      where: {
-        storeId: { in: storeIds },
-        date: buildDashboardTrendQueryRange(currentRange),
-      },
-      select: { totalRevenue: true, date: true },
-      ...(period === 'year' || period === 'today'
-        ? {}
-        : { orderBy: [{ date: 'asc' }, { id: 'asc' }] }),
-    });
+    const granularity =
+      period === 'today' ? 'hour' : period === 'year' ? 'month' : 'day';
 
-    return buildDashboardSalesTrend(rows, period);
+    const rows = await this.prisma.$queryRaw<
+      Array<{ bucketMs: number; totalRevenue: number }>
+    >`SELECT
+        (extract(epoch from (
+          date_trunc(${Prisma.raw(`'${granularity}'`)},
+            (so.date AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Shanghai'
+          ) AT TIME ZONE 'Asia/Shanghai'
+        )) * 1000)::double precision AS "bucketMs",
+        COALESCE(SUM(so.total_revenue), 0)::double precision AS "totalRevenue"
+      FROM sale_orders so
+      WHERE so.store_id IN (${Prisma.join(storeIds)})
+        AND so.date >= ${new Date(currentRange.start)}
+        AND so.date <= ${new Date(currentRange.end)}
+      GROUP BY 1
+      ORDER BY 1`;
+
+    return buildDashboardSalesTrendFromBuckets(rows, period);
   }
 
   private buildStats(

@@ -262,11 +262,27 @@ export class PlatformMembershipAccessService {
    * executor 用于在事务内复用同一连接：续费定价等「同一事务内既要读快照又要读
    * 锁定价」的场景必须显式传入事务客户端，否则快照会落在事务外、与事务内其它
    * 读取不在同一快照视图上。
+   *
+   * `preloadedProfile` 用于调用方已经加载过同一行档案的场景（如 Pulse 会员详情），
+   * 传入后不再重复 findUnique；显式传 null 表示「确认该门店没有档案行」。
    */
   async getSubAccountBenefitSnapshot(
     storeId: number,
     executor: PrismaExecutor = this.prisma,
+    preloadedProfile?: StoreMembershipProfileSnapshot | null,
   ): Promise<SubAccountBenefitSnapshot> {
+    if (preloadedProfile !== undefined) {
+      return buildSubAccountBenefitSnapshot(
+        preloadedProfile
+          ? {
+              ...preloadedProfile,
+              pulseSubAccountQuota:
+                preloadedProfile.pulseSubAccountQuota ?? null,
+            }
+          : null,
+      );
+    }
+
     const profile = await this.loadStoreMembershipProfile(storeId, executor);
     const pulseQuota = await this.safeLoadPulseSubAccountQuota(
       storeId,

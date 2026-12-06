@@ -1,0 +1,58 @@
+// 会员累计指标（读模型汇总额）。
+//
+// 背景：Pulse 管理端的会员列表与会员详情需要「累计充值次数 / 金额 / 最近一次」
+// 与「累计营业额」，原先每次快照重建都用 `groupBy` 聚合全部历史订单
+// （`store_membership_orders` / `sale_orders`），扫描量随历史总量线性增长，
+// 而会员列表快照重建周期只有 8–20s，属于持续负载。
+//
+// 这里把累计值物化到按门店一行（`store_member_metrics`），写入时增量维护：
+// - 微信充值订单转 paid           → rechargeCount / rechargedAmountFen / lastRechargedAt
+// - 后台设置会员等级（paid）      → adminGrantCount
+// - 销售订单创建 / 删除           → totalRevenueFen
+//
+// 口径保证：列表与详情都读同一行，因此「列表金额」与「详情金额」不会漂移。
+// 一次性回填脚本见迁移 SQL；若需要纠偏，重跑迁移里的回填语句即可。
+
+model StoreMemberMetric {
+  /// 门店 ID（一对一，门店删除时级联清理）
+  storeId Int @id @map("store_id")
+  /// 商家端真实微信充值：累计笔数
+  rechargeCount Int @default(0) @map("recharge_count")
+  /// 商家端真实微信充值：累计金额（分）
+  rechargedAmountFen Int @default(0) @map("recharged_amount_fen")
+  /// 商家端真实微信充值：最近一次充值时间
+  lastRechargedAt DateTime? @map("last_recharged_at")
+  /// 后台设置会员等级（admin / gift 等非真实充值）的已支付订单笔数
+  adminGrantCount Int @default(0) @map("admin_grant_count")
+  /// 累计营业额（分）：`sale_orders.total_revenue` 求和
+  totalRevenueFen BigInt @default(0) @map("total_revenue_fen")
+  /// 合伙人活跃标记：1 = 该门店有至少一条已收费推广记录（`store_membership_promo_records.has_charged = true`）
+  /// 首页 `activePartnerCount` 用 `SUM(active_partner_flag)` 取代全量 join count
+  activePartnerFlag Int @default(0) @map("active_partner_flag")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  /// 会员列表「按营业额排序」：按累计营业额倒序翻页
+  @@index([totalRevenueFen(sort: Desc), storeId(sort: Asc)], map: "idx_store_member_metrics_revenue")
+  @@map("store_member_metrics")
+}
+
+// 平台侧会员状态（封禁）。
+//
+// 背景：封禁原因原先只存 Redis（`pulse:membership:<id>:ban-reason`），
+// 会员列表只能先拉全部门店再按 Redis 内存过滤，`status=banned` 无法下推 SQL。
+// 这里把封禁状态落到库内（Redis 仍作为读缓存），列表 / 统计可直接按 SQL 过滤。
+model PulseMemberState {
+  storeId   Int       @id @map("store_id")
+  /// 封禁原因；非 null 即视为已封禁
+  banReason String?   @map("ban_reason")
+  /// 封禁时间（解封时清空）
+  bannedAt  DateTime? @map("banned_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  store     Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([bannedAt], map: "idx_pulse_member_states_banned", where: raw("ban_reason IS NOT NULL"))
+  @@map("pulse_member_states")
+}

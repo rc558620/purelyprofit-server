@@ -184,7 +184,11 @@ export class PulseMembershipAdminRenewalPriceService {
       // 门店端（purelyProfit 会员中心 / 套餐页）不主动推送失效：
       // 其读缓存 TTL 为 30s，且续费价在每次读时都按 resolveRenewalPriceFen 现算，
       // 因此最迟 30s 后就会展示新价，不必为此承担踢下线的代价。
-      await this.mutationStateService.invalidatePulseDashboardHome();
+      // 会员列表带「已调价」徽章，必须一起失效，否则改完价返回列表仍显示旧状态。
+      await Promise.all([
+        this.mutationStateService.invalidatePulseDashboardHome(),
+        this.mutationStateService.invalidatePulseMembershipAdminMemberList(),
+      ]);
     }
 
     return this.listRenewalPrices(user, memberId);

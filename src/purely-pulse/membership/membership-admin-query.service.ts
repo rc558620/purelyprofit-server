@@ -5,6 +5,13 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
+import { buildCacheRefreshTaskKey } from '../../redis/keys';
+import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
+import {
+  buildPulseMembershipAdminMemberListVersionKey,
+  buildPulseMembershipAdminMemberPageCacheKey,
+  buildPulseMembershipAdminMemberStatsCacheKey,
+} from '../pulse.cache-keys';
 import type { GetPulseAdminMemberLogsQueryDto } from './dto/pulse-membership-admin-logs.request.dto';
 import type {
   PulseAdminMemberBeanLogsResponseDto,
@@ -20,28 +27,50 @@ import { PulseMembershipAccessService } from './membership-access.service';
 import { PulseMembershipAdminClubStatsService } from './membership-admin-club-stats.service';
 import { PulseMembershipAdminLogsQueryService } from './membership-admin-logs-query.service';
 import { PulseMembershipAdminMemberReadService } from './membership-admin-member-read.service';
-import {
-  fetchAdminMemberListSortMetrics,
-  sortAdminMemberListItems,
-} from './membership-admin-member-sort';
+import { buildEmptyAdminMemberListResponse } from './membership-admin-query.helper';
 import { PulseMembershipAdminSalesStatsService } from './membership-admin-sales-stats.service';
 import { PulseMembershipAdminSubAccountReadService } from './membership-admin-sub-account-read.service';
-import { buildAdminMemberListStats } from './membership-admin-query.helper';
+import {
+  loadAdminMemberListStats,
+  loadAdminMemberPage,
+} from './membership-admin-member-page.query';
+import type { PulseAdminMemberPageFilters } from './membership-admin-member-page.types';
+import {
+  toAdminMemberOrderSummary,
+  toAdminMemberPartnerRecord,
+  toAdminMemberProfileRecord,
+  toAdminMemberStoreRecord,
+} from './membership-admin-member-page.mapper';
+import { buildPulseAdminMemberListItem } from './membership-admin-member.builder';
+import { StoreMembershipLockedPriceService } from '../../purely-profit/member/platform-membership/store-membership-locked-price.service';
 import {
   PULSE_ADMIN_MEMBER_LIST_DEFAULT_PAGE_SIZE,
+  PULSE_ADMIN_MEMBER_LIST_MAX_PAGE,
   PULSE_ADMIN_MEMBER_LIST_MAX_PAGE_SIZE,
 } from './dto/pulse-membership-admin-members.constants';
+
+/** 会员管理列表缓存 TTL / 提前刷新窗口（秒 / 毫秒） */
+const PULSE_ADMIN_MEMBER_LIST_CACHE_TTL_SECONDS = 20;
+const PULSE_ADMIN_MEMBER_LIST_REFRESH_AFTER_MS = 8_000;
+
+/** 单页缓存载荷：当前页列表行 + 筛选后的总条数（统计单独缓存）。 */
+type PulseAdminMemberPageResult = {
+  items: PulseAdminMembersResponseDto['items'];
+  total: number;
+};
 
 @Injectable()
 export class PulseMembershipAdminQueryService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly refreshableCache: RefreshableCacheService,
     private readonly accessService: PulseMembershipAccessService,
     private readonly memberReadService: PulseMembershipAdminMemberReadService,
     private readonly subAccountReadService: PulseMembershipAdminSubAccountReadService,
     private readonly logsQueryService: PulseMembershipAdminLogsQueryService,
     private readonly clubStatsService: PulseMembershipAdminClubStatsService,
     private readonly salesStatsService: PulseMembershipAdminSalesStatsService,
+    private readonly lockedPriceService: StoreMembershipLockedPriceService,
   ) {}
 
   async listAdminPointsLogs(
@@ -62,48 +91,166 @@ export class PulseMembershipAdminQueryService {
     user: AuthenticatedUser,
     query: GetPulseAdminMembersQueryDto,
   ): Promise<PulseAdminMembersResponseDto> {
-    const storeIds = await this.accessService.resolveAdminMemberStoreIds(user);
-    const items = await this.memberReadService.buildAdminMemberListItems(
-      storeIds,
-      query,
+    const page = Math.min(
+      Math.max(1, query.page ?? 1),
+      PULSE_ADMIN_MEMBER_LIST_MAX_PAGE,
     );
-
-    // 排序必须在切片前作用于全量结果：营业额 / 会员数是跨表聚合指标，
-    // 数据库层只能排当前页，排出来的不是全量 Top N。
-    const sortBy = query.sortBy ?? 'default';
-    const sortOrder = query.sortOrder ?? 'desc';
-    const sortMetrics = await fetchAdminMemberListSortMetrics(
-      this.prisma,
-      storeIds,
-      sortBy,
-    );
-    const sortedItems = sortAdminMemberListItems(
-      items,
-      sortMetrics,
-      sortBy,
-      sortOrder,
-    );
-
-    // 分页切片必须建立在**全量过滤结果**之上：封禁状态存 Redis、无法下推到
-    // 数据库层过滤，因此先在内存里过滤完，再切片 + 统计（统计与分页无关）。
-    const page = query.page ?? 1;
     const pageSize = Math.min(
       query.pageSize ?? PULSE_ADMIN_MEMBER_LIST_DEFAULT_PAGE_SIZE,
       PULSE_ADMIN_MEMBER_LIST_MAX_PAGE_SIZE,
     );
-    const startIndex = (page - 1) * pageSize;
-    const pagedItems = sortedItems.slice(startIndex, startIndex + pageSize);
+
+    // 开发者且无清单收窄时不需要枚举门店：直接把「全平台 + 排除测试门店」
+    // 交给 SQL，省掉一次全表门店 id 查询（这正是原实现的主要扫描来源）。
+    const narrowed =
+      query.pendingSubAccountBackfill === true ||
+      query.renewalPriceAdjusted === true;
+    const canQueryWholePlatform =
+      this.accessService.isDeveloper(user) && !narrowed;
+
+    // 「待补录子账号加价」「已调续费价」是门店维度的清单筛选，先收窄门店集合，
+    // 再交给库内分页（不再把全量门店拉回内存求交集）。
+    let storeIds: number[] | null = null;
+    if (!canQueryWholePlatform) {
+      const visibleStoreIds =
+        await this.accessService.resolveAdminMemberStoreIds(user);
+      storeIds = await this.applyStoreIdFilters(visibleStoreIds, query);
+      if (storeIds.length === 0) {
+        return buildEmptyAdminMemberListResponse(page, pageSize);
+      }
+    }
+
+    const cacheQuery = {
+      scope: this.resolveAdminMemberScope(user, storeIds ?? []),
+      status: query.status,
+      level: query.level,
+      partner: query.partner,
+      expiry: query.expiry,
+      keyword: query.keyword,
+      pendingSubAccountBackfill: query.pendingSubAccountBackfill,
+      renewalPriceAdjusted: query.renewalPriceAdjusted,
+      sortBy: query.sortBy,
+      sortOrder: query.sortOrder,
+    };
+    const filters: PulseAdminMemberPageFilters = {
+      storeIds,
+      excludedOwnerEmails: this.accessService.listAdminStoreExcludedEmails(),
+      keyword: query.keyword,
+      status: query.status,
+      level: query.level,
+      expiry: query.expiry,
+      partner: query.partner,
+      sortBy: query.sortBy,
+      sortOrder: query.sortOrder,
+    };
+
+    const pageCacheKey = buildPulseMembershipAdminMemberPageCacheKey(
+      cacheQuery,
+      { page, pageSize },
+    );
+    const statsCacheKey =
+      buildPulseMembershipAdminMemberStatsCacheKey(cacheQuery);
+
+    // 分页结果与统计各自短 TTL 缓存，写路径只 INCR 版本号：
+    // 不再缓存「过滤 + 排序后的全量快照」，也不再随筛选组合爆炸式存整表。
+    const [pageResult, stats] = await Promise.all([
+      this.refreshableCache.getOrLoadRefreshableJson<PulseAdminMemberPageResult>(
+        {
+          cacheKey: pageCacheKey,
+          taskKey: buildCacheRefreshTaskKey(pageCacheKey),
+          versionKey: buildPulseMembershipAdminMemberListVersionKey(),
+          ttlSeconds: PULSE_ADMIN_MEMBER_LIST_CACHE_TTL_SECONDS,
+          refreshAfterMs: PULSE_ADMIN_MEMBER_LIST_REFRESH_AFTER_MS,
+          loadValue: () =>
+            this.buildAdminMemberPage(filters, { page, pageSize }),
+        },
+      ),
+      this.refreshableCache.getOrLoadRefreshableJson<
+        PulseAdminMembersResponseDto['stats']
+      >({
+        cacheKey: statsCacheKey,
+        taskKey: buildCacheRefreshTaskKey(statsCacheKey),
+        versionKey: buildPulseMembershipAdminMemberListVersionKey(),
+        ttlSeconds: PULSE_ADMIN_MEMBER_LIST_CACHE_TTL_SECONDS,
+        refreshAfterMs: PULSE_ADMIN_MEMBER_LIST_REFRESH_AFTER_MS,
+        loadValue: () => loadAdminMemberListStats(this.prisma, filters),
+      }),
+    ]);
 
     return {
-      items: pagedItems,
-      // 全量过滤后的数量作为 total，因为封禁状态存储在 Redis 中，
-      // 数据库层过滤无法完整排除 banned 会员，需要二次过滤补全。
-      total: sortedItems.length,
+      items: pageResult.items,
+      total: pageResult.total,
       page,
       pageSize,
-      hasMore: startIndex + pagedItems.length < sortedItems.length,
-      stats: buildAdminMemberListStats(sortedItems),
+      hasMore: page * pageSize < pageResult.total,
+      stats,
     };
+  }
+
+  /** 清单筛选（子账号加价补录 / 已调续费价）逐级收窄门店集合。 */
+  private async applyStoreIdFilters(
+    storeIds: number[],
+    query: GetPulseAdminMembersQueryDto,
+  ): Promise<number[]> {
+    let effectiveStoreIds = storeIds;
+
+    if (query.pendingSubAccountBackfill === true) {
+      effectiveStoreIds =
+        await this.lockedPriceService.listStoresPendingSubAccountBackfill(
+          effectiveStoreIds,
+        );
+    }
+
+    if (query.renewalPriceAdjusted === true) {
+      effectiveStoreIds =
+        await this.lockedPriceService.listStoresEverRenewalPriceAdjusted(
+          effectiveStoreIds,
+        );
+    }
+
+    return effectiveStoreIds;
+  }
+
+  /** 库内分页取数 + 行 → DTO 装配（缓存未命中时执行）。 */
+  private async buildAdminMemberPage(
+    filters: PulseAdminMemberPageFilters,
+    pagination: { page: number; pageSize: number },
+  ): Promise<PulseAdminMemberPageResult> {
+    const { rows, total } = await loadAdminMemberPage(
+      this.prisma,
+      filters,
+      pagination,
+    );
+    if (rows.length === 0) {
+      return { items: [], total };
+    }
+
+    return {
+      items: rows.map((row) =>
+        buildPulseAdminMemberListItem({
+          store: toAdminMemberStoreRecord(row),
+          profile: toAdminMemberProfileRecord(row),
+          orderSummary: toAdminMemberOrderSummary(row),
+          partner: toAdminMemberPartnerRecord(row),
+          banReason: row.banReason,
+          // EXISTS 子查询直接在分页 SQL 里产出，不再额外查库
+          renewalPriceAdjusted: row.renewalPriceAdjusted,
+        }),
+      ),
+      total,
+    };
+  }
+
+  /** 缓存作用域：开发者看全局，普通用户只看当前门店集合。 */
+  private resolveAdminMemberScope(
+    user: AuthenticatedUser,
+    storeIds: number[],
+  ): string {
+    if (this.accessService.isDeveloper(user)) {
+      return 'dev';
+    }
+
+    return storeIds.length > 0 ? `store:${storeIds.join(',')}` : 'store:none';
   }
 
   async getAdminMemberDetail(

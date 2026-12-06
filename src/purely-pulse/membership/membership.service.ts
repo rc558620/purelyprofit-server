@@ -13,6 +13,7 @@ import type {
 import type { PurchasePlatformMembershipOrderDto } from '../../purely-profit/member/platform-membership/dto/platform-membership-query.dto';
 import { PlatformMembershipService } from '../../purely-profit/member/platform-membership/platform-membership.service';
 import type { GetPulseAdminMemberLogsQueryDto } from './dto/pulse-membership-admin-logs.request.dto';
+import type { GetPulseMembershipLedgerQueryDto } from './dto/pulse-membership-ledger.query.dto';
 import type {
   PulseAdminMemberBeanLogsResponseDto,
   PulseAdminMemberPointsLogsResponseDto,
@@ -99,14 +100,16 @@ export class PulseMembershipService {
 
   listPointsLogs(
     user: AuthenticatedUser,
+    query?: GetPulseMembershipLedgerQueryDto,
   ): Promise<PlatformMembershipPointsLogsResponseDto> {
-    return this.ledgerService.listPointsLogs(user);
+    return this.ledgerService.listPointsLogs(user, query);
   }
 
   listBeanLogs(
     user: AuthenticatedUser,
+    query?: GetPulseMembershipLedgerQueryDto,
   ): Promise<PlatformMembershipBeanLogsResponseDto> {
-    return this.ledgerService.listBeanLogs(user);
+    return this.ledgerService.listBeanLogs(user, query);
   }
 
   listAdminPointsLogs(

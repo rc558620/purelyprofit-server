@@ -44,6 +44,7 @@ import {
   addPlatformPartnerFollowUpNote,
   applyPlatformPartner,
   approvePlatformPartnerApplication,
+  approvePlatformPartnerApplicationWriteOnly,
   cancelPlatformPartnerApplication,
   ensurePlatformMembershipOwnerOnly,
   getPlatformMembershipStoreIdOrThrow,
@@ -337,6 +338,20 @@ export class PlatformMembershipService {
       this.platformMembershipPartnerService,
       user,
       applicationId,
+    );
+  }
+
+  /** 审批通过（只写不读）：不需要返回档案时避开事务内的整份档案重建。 */
+  async approvePartnerApplicationWriteOnly(
+    user: AuthenticatedUser,
+    applicationId: number,
+    note?: string,
+  ): Promise<void> {
+    return approvePlatformPartnerApplicationWriteOnly(
+      this.platformMembershipPartnerService,
+      user,
+      applicationId,
+      note,
     );
   }
 

@@ -82,6 +82,29 @@ export const approvePlatformPartnerApplication = (
   );
 };
 
+/**
+ * 审批通过（只写不读）。
+ *
+ * 给不需要返回档案的调用方（Pulse 管理端）用：事务内不再重建整份合伙人档案，
+ * `note` 与状态流转同事务写入。
+ */
+export const approvePlatformPartnerApplicationWriteOnly = (
+  partnerService: PlatformMembershipPartnerService,
+  user: AuthenticatedUser,
+  applicationId: number,
+  note?: string,
+): Promise<void> => {
+  ensurePlatformMembershipOwnerOnly(
+    user,
+    PLATFORM_MEMBERSHIP_SUB_ACCOUNT_FORBIDDEN_MESSAGE,
+  );
+  return partnerService.approvePartnerApplicationWriteOnly(
+    getPlatformMembershipStoreIdOrThrow(user),
+    applicationId,
+    note,
+  );
+};
+
 export const rejectPlatformPartnerApplication = (
   partnerService: PlatformMembershipPartnerService,
   user: AuthenticatedUser,

@@ -35,6 +35,10 @@ export class CacheInvalidatorPulseService {
     await this.registry.invalidatePulseGrowthAdminQueries();
   }
 
+  async invalidatePulseMembershipAdminMemberList(): Promise<void> {
+    await this.registry.invalidatePulseMembershipAdminMemberList();
+  }
+
   async invalidatePulseSessionNotification(storeId: number): Promise<void> {
     await this.registry.invalidatePulseSessionNotification(storeId);
   }

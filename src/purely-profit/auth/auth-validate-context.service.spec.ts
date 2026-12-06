@@ -77,6 +77,11 @@ class FakeAuthRedis {
     return Promise.resolve(keys.map((key) => this.parse<T>(key)));
   }
 
+  del(key: string): Promise<number> {
+    this.commands.push(`DEL ${key}`);
+    return Promise.resolve(this.strings.delete(key) ? 1 : 0);
+  }
+
   zscore(key: string, member: string): Promise<string | null> {
     this.commands.push(`ZSCORE ${key} ${member}`);
     return Promise.resolve(this.readZScore(key, member));
@@ -132,6 +137,7 @@ describe('AuthValidateContextService', () => {
   let prisma: {
     user: { findUnique: jest.Mock };
     store: { findMany: jest.Mock };
+    pulseMemberState: { findMany: jest.Mock };
   };
   let service: AuthValidateContextService;
 
@@ -162,6 +168,8 @@ describe('AuthValidateContextService', () => {
     prisma = {
       user: { findUnique: jest.fn().mockResolvedValue(userRecord) },
       store: { findMany: jest.fn().mockResolvedValue([{ id: STORE_ID }]) },
+      // 封禁事实源：默认未封禁；需要「库里已封禁」的用例自行覆盖返回值
+      pulseMemberState: { findMany: jest.fn().mockResolvedValue([]) },
     };
 
     const configService = { get: jest.fn().mockReturnValue(undefined) };
@@ -194,6 +202,13 @@ describe('AuthValidateContextService', () => {
     redis.seedString(tokenVersionKey, '0');
     redis.seedSession(sessionSetKey, 'sid-1');
     redis.seedJson(relatedStoreIdsKey, [STORE_ID]);
+  };
+
+  /** 让库内封禁状态与用例预期一致：热路径复核与登录闸门都以库为事实源 */
+  const seedBannedInDb = (storeIds: number[]): void => {
+    prisma.pulseMemberState.findMany.mockResolvedValue(
+      storeIds.map((storeId) => ({ storeId, banReason: '违规经营' })),
+    );
   };
 
   it('热缓存命中只需 2 次往返：1 次 pipeline + 1 次封禁 MGET', async () => {
@@ -273,6 +288,7 @@ describe('AuthValidateContextService', () => {
   it('全部关联门店被封禁时抛出原封禁文案', async () => {
     seedWarmCache();
     redis.seedJson(buildPulseAdminMemberBanReasonKey(STORE_ID), '违规经营');
+    seedBannedInDb([STORE_ID]);
 
     await expect(service.load(payload)).rejects.toThrow('账号已被封禁');
   });
@@ -292,6 +308,7 @@ describe('AuthValidateContextService', () => {
     redis.seedString(userCacheKey, 'null');
     prisma.user.findUnique.mockResolvedValue(null);
     redis.seedJson(buildPulseAdminMemberBanReasonKey(STORE_ID), '违规经营');
+    seedBannedInDb([STORE_ID]);
 
     await expect(service.load(payload)).rejects.toBeInstanceOf(
       UnauthorizedException,
@@ -315,14 +332,16 @@ describe('AuthValidateContextService', () => {
       `GET ${tokenVersionKey}`,
       `ZSCORE ${sessionSetKey} sid-1`,
       `GETJSON ${relatedStoreIdsKey}`,
-      'MGETJSON 1',
     ]);
+    // 降级路径的封禁判定直接查库（登录闸门以库为事实源），不再 MGET 封禁 key
+    expect(prisma.pulseMemberState.findMany).toHaveBeenCalledTimes(1);
   });
 
   it('pipeline 失败后封禁判定照旧生效，不放行', async () => {
     seedWarmCache();
     redis.failPipeline = true;
     redis.seedJson(buildPulseAdminMemberBanReasonKey(STORE_ID), '违规经营');
+    seedBannedInDb([STORE_ID]);
 
     await expect(service.load(payload)).rejects.toThrow('账号已被封禁');
   });
@@ -331,6 +350,7 @@ describe('AuthValidateContextService', () => {
     seedWarmCache();
     redis.failMget = true;
     redis.seedJson(buildPulseAdminMemberBanReasonKey(STORE_ID), '违规经营');
+    seedBannedInDb([STORE_ID]);
 
     await expect(service.load(payload)).rejects.toThrow('账号已被封禁');
     expect(redis.commands).toContain(

@@ -53,6 +53,9 @@ model SmsWalletLog {
   @@index([storeId, type, createdAt])
   /// 对账 / 报表按支付模式过滤
   @@index([payMode, createdAt])
+  /// 短信钱包流水游标分页：WHERE store_id = ? [AND type = ?]
+  /// ORDER BY created_at DESC, id DESC
+  @@index([storeId, type, createdAt(sort: Desc), id(sort: Desc)], map: "idx_sms_wallet_logs_store_type_created_id")
   @@map("sms_wallet_logs")
 }
 

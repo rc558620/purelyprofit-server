@@ -1,23 +1,15 @@
+import { Prisma } from '@prisma/client';
 import type { PrismaExecutor } from '../../purely-profit/member/platform-membership/platform-membership.types';
-import type { GetPulseAdminMembersQueryDto } from './dto/pulse-membership-admin-members.query.request.dto';
+import { isMissingMetricsTableError } from './membership-admin-member-page.filters';
 import {
   isMissingSubAccountQuotaSchemaError,
-  loadAdminOperatorNames,
   type LegacyPulseAdminMembershipProfileRecord,
   type PulseAdminMembershipProfileListRecord,
 } from './membership-admin-query.helper';
-import { buildAdminMemberListStoreWhere } from './membership-admin-store-where.utils';
 import type {
   PulseAdminMembershipOrderRecord,
   PulseAdminMembershipProfileRecord,
-  PulseAdminPartnerRecord,
-  PulseAdminStoreRecord,
-  PulseAdminSubAccountQuotaAuditRecord,
 } from './membership.types';
-import type {
-  PulseAdminPaidOrderSummaryGroup,
-  PulseAdminRenewalPriceAuditRow,
-} from './membership-admin-member-read.types';
 
 /**
  * 会员读模型的取数层：只负责「把库里的行捞出来」，不做任何金额 / 展示口径的折算。
@@ -25,25 +17,187 @@ import type {
  * 所有函数都以 `prisma` 为首参（事务 / 直连均可），便于在 service 里自由并发编排。
  */
 
-/** 列表与详情共用的门店 + owner 身份字段（展示名 / 手机号 / 在线态都靠它）。 */
-const ADMIN_MEMBER_STORE_SELECT = {
-  id: true,
-  name: true,
-  contactPhone: true,
-  createdAt: true,
-  updatedAt: true,
-  deletedAt: true,
-  owner: {
-    select: {
-      email: true,
-      name: true,
-      realName: true,
-      avatar: true,
-      wechatPhone: true,
-      lastActiveAt: true,
-    },
-  },
-} as const;
+// ─── 合并快照 ─────────────────────────────────────────────────────────────
+
+/**
+ * 会员详情「单行快照」合并查询的返回结构。
+ *
+ * 把原先需要 5 个独立查询（store / profile / banReason / metrics / partner）
+ * 的单行数据合并为一次 `LATERAL JOIN` SQL，减少 DB 往返。
+ *
+ * ⚠️ 下方原先的独立查询函数（`fetchAdminMemberStore` / `fetchAdminPaidOrderTotals` /
+ * `fetchAdminApprovedPartner` / `fetchAdminApprovedPartners` / `fetchAdminMembershipProfiles`）
+ * 已被合并快照或库内分页替代，不再保留。
+ */
+export interface AdminMemberSnapshotRow {
+  // store + owner
+  storeId: number;
+  storeName: string;
+  contactPhone: string | null;
+  storeCreatedAt: Date;
+  storeUpdatedAt: Date;
+  storeDeletedAt: Date | null;
+  ownerEmail: string;
+  ownerName: string | null;
+  ownerRealName: string | null;
+  ownerAvatar: string | null;
+  ownerWechatPhone: string | null;
+  ownerLastActiveAt: Date | null;
+  // membership profile
+  profileCurrentPlanId: string | null;
+  profilePreviousPlanId: string | null;
+  profileStartsAt: Date | null;
+  profileExpiresAt: Date | null;
+  profileTotalPoints: number;
+  profileAvailablePoints: number;
+  profileSubAccountQuota: number | null;
+  profilePulseSubAccountQuota: number | null;
+  // ban state
+  banReason: string | null;
+  // metrics
+  rechargeCount: number;
+  rechargedAmountFen: number;
+  adminGrantCount: number;
+  // partner
+  partnerId: number | null;
+  partnerStatus: string | null;
+  partnerBeanBalance: number | null;
+  partnerTotalEarnedBeans: number | null;
+  partnerTotalWithdrawnBeans: number | null;
+}
+
+/**
+ * 一次查询拿回门店 + owner + 档案 + 封禁状态 + 累计指标 + 合伙人快照。
+ *
+ * 把原先 5 个独立查询（`fetchAdminMemberStore` + `fetchAdminMembershipProfile` +
+ * `getAdminMemberBanReason` + `fetchAdminPaidOrderTotals` + `fetchAdminApprovedPartner`）
+ * 合并为一条 SQL，减少详情页首次 miss 时的 DB 连接数。
+ *
+ * 返回 null 表示门店不存在。所有 LEFT JOIN 的缺失列返回 null，
+ * 由调用方做 `?? 0` / `?? null` 兜底。
+ *
+ * 容错：`pulse_member_states` / `store_member_metrics` 表尚未迁移落地时
+ * （迁移 `20261205140000` / `20261205150000` 未执行），回退到不含这两张表的
+ * 查询，封禁状态返回 NULL、累计指标返回 0，保证详情页不因 schema 时序问题 500。
+ */
+export async function fetchAdminMemberSnapshot(
+  prisma: PrismaExecutor,
+  storeId: number,
+): Promise<AdminMemberSnapshotRow | null> {
+  const baseSelect = Prisma.sql`
+    SELECT
+      s.id AS "storeId",
+      s.name AS "storeName",
+      s.contact_phone AS "contactPhone",
+      s.created_at AS "storeCreatedAt",
+      s.updated_at AS "storeUpdatedAt",
+      s.deleted_at AS "storeDeletedAt",
+      u.email AS "ownerEmail",
+      u.name AS "ownerName",
+      u.real_name AS "ownerRealName",
+      u.avatar AS "ownerAvatar",
+      u.wechat_phone AS "ownerWechatPhone",
+      u.last_active_at AS "ownerLastActiveAt",
+      p.current_plan_id AS "profileCurrentPlanId",
+      p.previous_plan_id AS "profilePreviousPlanId",
+      p.starts_at AS "profileStartsAt",
+      p.expires_at AS "profileExpiresAt",
+      COALESCE(p.total_points, 0) AS "profileTotalPoints",
+      COALESCE(p.available_points, 0) AS "profileAvailablePoints",
+      p.sub_account_quota AS "profileSubAccountQuota",
+      p.pulse_sub_account_quota AS "profilePulseSubAccountQuota",
+      st.ban_reason AS "banReason",
+      COALESCE(m.recharge_count, 0) AS "rechargeCount",
+      COALESCE(m.recharged_amount_fen, 0) AS "rechargedAmountFen",
+      COALESCE(m.admin_grant_count, 0) AS "adminGrantCount",
+      pt.id AS "partnerId",
+      pt.status::text AS "partnerStatus",
+      pt.bean_balance AS "partnerBeanBalance",
+      pt.total_earned_beans AS "partnerTotalEarnedBeans",
+      pt.total_withdrawn_beans AS "partnerTotalWithdrawnBeans"
+  `;
+
+  const fromClause = Prisma.sql`
+    FROM stores s
+    JOIN users u ON u.id = s.owner_id
+    LEFT JOIN store_membership_profiles p ON p.store_id = s.id
+    LEFT JOIN pulse_member_states st ON st.store_id = s.id
+    LEFT JOIN store_member_metrics m ON m.store_id = s.id
+    LEFT JOIN LATERAL (
+      SELECT sp.id, sp.status, sp.bean_balance, sp.total_earned_beans, sp.total_withdrawn_beans
+      FROM store_partners sp
+      WHERE sp.store_id = s.id AND sp.deleted_at IS NULL AND sp.status = 'approved'
+      ORDER BY sp.reviewed_at DESC NULLS LAST, sp.joined_at DESC NULLS LAST, sp.id DESC
+      LIMIT 1
+    ) pt ON TRUE
+    WHERE s.id = ${storeId}
+  `;
+
+  const fromClauseLegacy = Prisma.sql`
+    FROM stores s
+    JOIN users u ON u.id = s.owner_id
+    LEFT JOIN store_membership_profiles p ON p.store_id = s.id
+    LEFT JOIN LATERAL (
+      SELECT sp.id, sp.status, sp.bean_balance, sp.total_earned_beans, sp.total_withdrawn_beans
+      FROM store_partners sp
+      WHERE sp.store_id = s.id AND sp.deleted_at IS NULL AND sp.status = 'approved'
+      ORDER BY sp.reviewed_at DESC NULLS LAST, sp.joined_at DESC NULLS LAST, sp.id DESC
+      LIMIT 1
+    ) pt ON TRUE
+    WHERE s.id = ${storeId}
+  `;
+
+  let rows: AdminMemberSnapshotRow[];
+  try {
+    rows = await prisma.$queryRaw<AdminMemberSnapshotRow[]>`
+      ${baseSelect}
+      ${fromClause}
+    `;
+  } catch (error: unknown) {
+    if (!isMissingMetricsTableError(error)) {
+      throw error;
+    }
+    // 回退：不含 pulse_member_states / store_member_metrics
+    // banReason = NULL, rechargeCount/rechargedAmountFen/adminGrantCount = 0
+    rows = await prisma.$queryRaw<AdminMemberSnapshotRow[]>`
+      SELECT
+        s.id AS "storeId",
+        s.name AS "storeName",
+        s.contact_phone AS "contactPhone",
+        s.created_at AS "storeCreatedAt",
+        s.updated_at AS "storeUpdatedAt",
+        s.deleted_at AS "storeDeletedAt",
+        u.email AS "ownerEmail",
+        u.name AS "ownerName",
+        u.real_name AS "ownerRealName",
+        u.avatar AS "ownerAvatar",
+        u.wechat_phone AS "ownerWechatPhone",
+        u.last_active_at AS "ownerLastActiveAt",
+        p.current_plan_id AS "profileCurrentPlanId",
+        p.previous_plan_id AS "profilePreviousPlanId",
+        p.starts_at AS "profileStartsAt",
+        p.expires_at AS "profileExpiresAt",
+        COALESCE(p.total_points, 0) AS "profileTotalPoints",
+        COALESCE(p.available_points, 0) AS "profileAvailablePoints",
+        p.sub_account_quota AS "profileSubAccountQuota",
+        p.pulse_sub_account_quota AS "profilePulseSubAccountQuota",
+        NULL::text AS "banReason",
+        0 AS "rechargeCount",
+        0 AS "rechargedAmountFen",
+        0 AS "adminGrantCount",
+        pt.id AS "partnerId",
+        pt.status::text AS "partnerStatus",
+        pt.bean_balance AS "partnerBeanBalance",
+        pt.total_earned_beans AS "partnerTotalEarnedBeans",
+        pt.total_withdrawn_beans AS "partnerTotalWithdrawnBeans"
+      ${fromClauseLegacy}
+    `;
+  }
+
+  return rows[0] ?? null;
+}
+
+// `ADMIN_MEMBER_STORE_SELECT` 已随 `fetchAdminMemberStore` 一起移除（合并快照替代）
 
 /** 子账号额度两列（sub_account_quota / pulse_sub_account_quota）尚未迁移时的字段集。 */
 const LEGACY_ADMIN_MEMBERSHIP_PROFILE_SELECT = {
@@ -68,30 +222,6 @@ const SUB_ACCOUNT_QUOTA_SCHEMA_FALLBACK_MESSAGES = {
   profileList:
     '[pulse-membership-admin] store_membership_profiles.sub_account_quota schema not ready, fallback to legacy profile list query',
 } as const;
-
-// ─── Stores ─────────────────────────────────────────────────────────────────
-
-export async function fetchAdminMemberListStores(
-  prisma: PrismaExecutor,
-  storeIds: number[],
-  query: GetPulseAdminMembersQueryDto,
-): Promise<PulseAdminStoreRecord[]> {
-  return prisma.store.findMany({
-    where: buildAdminMemberListStoreWhere(storeIds, query),
-    select: ADMIN_MEMBER_STORE_SELECT,
-    orderBy: [{ id: 'asc' }],
-  });
-}
-
-export async function fetchAdminMemberStore(
-  prisma: PrismaExecutor,
-  storeId: number,
-): Promise<PulseAdminStoreRecord | null> {
-  return prisma.store.findUnique({
-    where: { id: storeId },
-    select: ADMIN_MEMBER_STORE_SELECT,
-  });
-}
 
 // ─── Membership profiles ────────────────────────────────────────────────────
 
@@ -183,6 +313,7 @@ export async function fetchAdminMembershipProfiles(
 export async function fetchAdminPaidOrders(
   prisma: PrismaExecutor,
   storeId: number,
+  limit: number,
 ): Promise<PulseAdminMembershipOrderRecord[]> {
   return prisma.storeMembershipOrder.findMany({
     where: { storeId, status: 'paid' },
@@ -195,73 +326,7 @@ export async function fetchAdminPaidOrders(
       createdAt: true,
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-  });
-}
-
-/** 列表用：按门店聚合商家端充值（次数 / 总额 / 最近一次）。 */
-export async function groupAdminPaidOrderSummaries(
-  prisma: PrismaExecutor,
-  storeIds: number[],
-): Promise<PulseAdminPaidOrderSummaryGroup[]> {
-  const summaries = await prisma.storeMembershipOrder.groupBy({
-    by: ['storeId'],
-    where: {
-      storeId: { in: storeIds },
-      status: 'paid',
-      // 只统计商家端真实充值：后台设置会员等级（admin / gift）单独成组展示，
-      // 不能虚增列表的「充值次数 / 累计充值」
-      paymentChannel: 'wechat',
-    },
-    _count: { _all: true },
-    _sum: { amount: true },
-    _max: { createdAt: true },
-  });
-
-  return summaries;
-}
-
-export async function fetchAdminApprovedPartner(
-  prisma: PrismaExecutor,
-  storeId: number,
-): Promise<PulseAdminPartnerRecord | null> {
-  return prisma.storePartner.findFirst({
-    where: { storeId, deletedAt: null, status: 'approved' },
-    select: {
-      id: true,
-      beanBalance: true,
-      status: true,
-      totalEarnedBeans: true,
-      totalWithdrawnBeans: true,
-    },
-    orderBy: [{ reviewedAt: 'desc' }, { joinedAt: 'desc' }, { id: 'desc' }],
-  });
-}
-
-/** 列表用：每家门店只保留一条已通过的合伙人记录（按审核 / 加入时间取最新）。 */
-export async function fetchAdminApprovedPartners(
-  prisma: PrismaExecutor,
-  storeIds: number[],
-): Promise<Array<PulseAdminPartnerRecord & { storeId: number }>> {
-  return prisma.storePartner.findMany({
-    where: {
-      storeId: { in: storeIds },
-      deletedAt: null,
-      status: 'approved',
-    },
-    select: {
-      storeId: true,
-      id: true,
-      status: true,
-      beanBalance: true,
-      totalEarnedBeans: true,
-      totalWithdrawnBeans: true,
-    },
-    orderBy: [
-      { storeId: 'asc' },
-      { reviewedAt: 'desc' },
-      { joinedAt: 'desc' },
-      { id: 'desc' },
-    ],
+    take: limit,
   });
 }
 
@@ -272,74 +337,4 @@ export async function countAdminPromoRecords(
   return prisma.storeMembershipPromoRecord.count({
     where: { storeId },
   });
-}
-
-// ─── Audits ─────────────────────────────────────────────────────────────────
-
-/** 调整续费价审计（新→旧）；只存 planId，档位名由套餐目录补全。 */
-export async function fetchAdminRenewalPriceAuditRows(
-  prisma: PrismaExecutor,
-  storeId: number,
-): Promise<PulseAdminRenewalPriceAuditRow[]> {
-  return prisma.storeMembershipPriceOverrideAudit.findMany({
-    where: { storeId },
-    select: {
-      id: true,
-      planId: true,
-      oldPrice: true,
-      newPrice: true,
-      operatorName: true,
-      createdAt: true,
-    },
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-  });
-}
-
-/**
- * 子账号额度变更审计（新→旧）。
- *
- * 审计行只有 `operatorUserId`：用户改名后历史行会跟着变，但至少比显示一串 id 强；
- * 查不到用户（已注销 / 早期数据）时回落 null，前端按「平台操作」兜底展示。
- */
-export async function fetchAdminSubAccountQuotaAudits(
-  prisma: PrismaExecutor,
-  storeId: number,
-): Promise<PulseAdminSubAccountQuotaAuditRecord[]> {
-  const rows = await prisma.storeSubAccountQuotaAudit.findMany({
-    where: { storeId },
-    select: {
-      id: true,
-      oldQuota: true,
-      newQuota: true,
-      operatorUserId: true,
-      reason: true,
-      createdAt: true,
-    },
-    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-  });
-
-  const operatorIds = [
-    ...new Set(
-      rows
-        .map((row) => row.operatorUserId)
-        .filter((id): id is number => typeof id === 'number'),
-    ),
-  ];
-  // 空 id 集合不查库：既省一次往返，也避免 mock 环境下多打一枪
-  const nameById =
-    operatorIds.length === 0
-      ? new Map<number, string>()
-      : await loadAdminOperatorNames(prisma, operatorIds);
-
-  return rows.map((row) => ({
-    id: row.id,
-    oldQuota: row.oldQuota,
-    newQuota: row.newQuota,
-    operatorName:
-      typeof row.operatorUserId === 'number'
-        ? (nameById.get(row.operatorUserId) ?? null)
-        : null,
-    reason: row.reason,
-    createdAt: row.createdAt,
-  }));
 }

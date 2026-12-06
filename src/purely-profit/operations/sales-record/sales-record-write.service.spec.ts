@@ -33,6 +33,9 @@ describe('SalesRecordWriteService', () => {
     financeCashFlowRecord: {
       deleteMany: jest.fn(),
     },
+    storeMemberMetric: {
+      upsert: jest.fn().mockResolvedValue({}),
+    },
   };
 
   const prismaService = {
@@ -786,6 +789,7 @@ describe('SalesRecordWriteService', () => {
     prismaService.saleOrder.findUnique.mockResolvedValue({
       id: 11,
       storeId: 18,
+      totalRevenue: 4900,
     });
 
     await service.remove(user, 11);
@@ -817,6 +821,7 @@ describe('SalesRecordWriteService', () => {
     prismaService.saleOrder.findUnique.mockResolvedValue({
       id: 11,
       storeId: 18,
+      totalRevenue: 4900,
     });
     transactionClient.saleOrderRefund.findUnique.mockResolvedValue({ id: 77 });
 

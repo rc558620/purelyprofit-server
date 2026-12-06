@@ -1,4 +1,5 @@
 import { ConflictException, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../../redis/invalidator';
 import {
@@ -136,43 +137,7 @@ export class PlatformMembershipPartnerService {
     applicationId: number,
   ): Promise<PlatformMembershipPartnerProfileResponseDto> {
     const response = await this.prisma.$transaction(async (tx) => {
-      const application = await getScopedStorePartnerApplicationOrThrow(
-        tx,
-        storeId,
-        applicationId,
-      );
-
-      if (
-        application.status !== 'pending' &&
-        application.status !== 'reviewing'
-      ) {
-        throw new ConflictException('当前申请状态不可执行通过操作');
-      }
-
-      const now = new Date();
-      const updateResult = await tx.storePartnerApplication.updateMany({
-        where: {
-          id: applicationId,
-          storeId,
-          status: { in: ['pending', 'reviewing'] },
-        },
-        data: {
-          status: 'approved',
-          reviewedAt: now,
-          joinedAt: now,
-        },
-      });
-
-      if (updateResult.count !== 1) {
-        throw new ConflictException('申请状态已变化，请刷新后重试');
-      }
-
-      await upsertApprovedPartnerSnapshot({
-        prismaExecutor: tx,
-        storeId,
-        application,
-        approvedAt: now,
-      });
+      await this.applyApproval(tx, storeId, applicationId);
 
       return buildPartnerProfileByStoreId(tx, storeId);
     });
@@ -180,6 +145,80 @@ export class PlatformMembershipPartnerService {
     await this.cacheInvalidatorService.invalidateMembershipDerived(storeId);
 
     return response;
+  }
+
+  /**
+   * 审批通过（**只写不读**）。
+   *
+   * Pulse 管理端只需要「审批成功」，不使用返回的合伙人档案；原实现会在**写事务内**
+   * 重建整份档案（全量推广记录 + 全部申请，均无 take），返回值随后被丢弃。
+   *
+   * 这里改为只做写入：状态流转 + 合伙人快照 + 可选跟进备注放在同一事务，
+   * 事务内不再触发任何全量读取；`note` 并入同一事务后也省掉了
+   * 「审批完再调一次 addPartnerFollowUpNote 再重建一次档案」的第二轮重算。
+   */
+  async approvePartnerApplicationWriteOnly(
+    storeId: number,
+    applicationId: number,
+    note?: string,
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await this.applyApproval(tx, storeId, applicationId);
+
+      const content = note?.trim();
+      if (content) {
+        await tx.storePartnerApplicationNote.create({
+          data: { applicationId, content },
+        });
+      }
+    });
+
+    await this.cacheInvalidatorService.invalidateMembershipDerived(storeId);
+  }
+
+  /** 审批状态流转 + 合伙人快照写入（事务内复用已查到的申请，不再二次查询）。 */
+  private async applyApproval(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    applicationId: number,
+  ): Promise<void> {
+    const application = await getScopedStorePartnerApplicationOrThrow(
+      tx,
+      storeId,
+      applicationId,
+    );
+
+    if (
+      application.status !== 'pending' &&
+      application.status !== 'reviewing'
+    ) {
+      throw new ConflictException('当前申请状态不可执行通过操作');
+    }
+
+    const now = new Date();
+    const updateResult = await tx.storePartnerApplication.updateMany({
+      where: {
+        id: applicationId,
+        storeId,
+        status: { in: ['pending', 'reviewing'] },
+      },
+      data: {
+        status: 'approved',
+        reviewedAt: now,
+        joinedAt: now,
+      },
+    });
+
+    if (updateResult.count !== 1) {
+      throw new ConflictException('申请状态已变化，请刷新后重试');
+    }
+
+    await upsertApprovedPartnerSnapshot({
+      prismaExecutor: tx,
+      storeId,
+      application,
+      approvedAt: now,
+    });
   }
 
   async rejectPartnerApplication(

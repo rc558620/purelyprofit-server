@@ -1,6 +1,12 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsArray, IsInt, IsString, ValidateNested } from 'class-validator';
+import {
+  IsArray,
+  IsBoolean,
+  IsInt,
+  IsString,
+  ValidateNested,
+} from 'class-validator';
 import {
   PulseDashboardRevenueSummaryDto,
   PulseDashboardRevenueTrendDto,
@@ -78,6 +84,18 @@ export class PulseRevenueDetailResponseDto {
   @ApiProperty({ example: 28, description: '充值记录总数' })
   @IsInt()
   totalRecords: number;
+
+  @ApiProperty({ example: 1, description: '当前页码（从 1 开始）' })
+  @IsInt()
+  page: number;
+
+  @ApiProperty({ example: 10, description: '每页充值记录条数' })
+  @IsInt()
+  pageSize: number;
+
+  @ApiProperty({ example: true, description: '是否还有下一页充值记录' })
+  @IsBoolean()
+  hasMore: boolean;
 
   @ApiProperty({ example: 1747212600000, description: '接口生成时间戳（ms）' })
   @IsInt()

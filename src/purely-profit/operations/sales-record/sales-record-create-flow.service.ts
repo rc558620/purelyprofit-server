@@ -4,6 +4,7 @@ import { Money } from '../../../shared/money.utils';
 import { isDeductionItem } from '../../commerce/commerce.utils';
 import { InventoryService } from '../../goods/inventory/inventory.service';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { addStoreMemberRevenue } from '../../member/platform-membership/store-member-metric.query';
 import type {
   CreateSalesRecordDto,
   SalesRecordResponseDto,
@@ -335,6 +336,13 @@ export class SalesRecordCreateFlowService {
           },
         });
       }
+
+      // 累计营业额物化（会员列表「按营业额排序」与 Pulse 会员详情都读它）：
+      // 与建单同事务，避免订单已落库而累计值没加上。
+      await addStoreMemberRevenue(transaction, {
+        storeId: params.storeId,
+        deltaFen: Money.fromInputYuan(params.totalRevenue).toDbCents(),
+      });
 
       return {
         ...createdOrder,

@@ -29,6 +29,11 @@ export class PulseMembershipAdminMutationStateService {
     return this.cacheInvalidatorService.invalidatePulseDashboardHome();
   }
 
+  /** 会员管理列表缓存失效（不含踢下线，供改价等轻量变更复用）。 */
+  invalidatePulseMembershipAdminMemberList(): Promise<void> {
+    return this.cacheInvalidatorService.invalidatePulseMembershipAdminMemberList();
+  }
+
   async invalidateAdminMemberDerived(memberId: number): Promise<void> {
     await Promise.all([
       this.cacheInvalidatorService.invalidatePulseDashboardHome(),
@@ -36,6 +41,7 @@ export class PulseMembershipAdminMutationStateService {
       this.cacheInvalidatorService.invalidatePulseDashboardRevenueDetail(),
       this.cacheInvalidatorService.invalidatePulseGrowthEarnings(memberId),
       this.cacheInvalidatorService.invalidatePulseGrowthAdminQueries(),
+      this.cacheInvalidatorService.invalidatePulseMembershipAdminMemberList(),
       this.cacheInvalidatorService.invalidatePulseSessionNotification(memberId),
       this.cacheInvalidatorService.invalidatePulseSessionBootstrap(memberId),
       this.cacheInvalidatorService.invalidatePulseOnboardingStatus(memberId),

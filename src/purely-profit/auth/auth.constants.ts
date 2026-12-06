@@ -70,6 +70,13 @@ export const ADMIN_LOGIN_ALIAS = 'admin';
 export const ADMIN_LOGIN_PHONE = '13619654020';
 export const PULSE_ADMIN_MEMBER_BAN_REASON_KEY_PREFIX =
   'pulse:membership:admin:member:';
+/**
+ * 封禁原因缓存的 TTL（秒）：30 天。
+ *
+ * 事实源是 `pulse_member_states`，Redis 只是鉴权热路径的加速层。
+ * 设 TTL 而不是永久缓存，是为了让「解封时删除失败」这类脏缓存能自行过期收敛。
+ */
+export const PULSE_ADMIN_MEMBER_BAN_REASON_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 /** 活跃会话列表 Redis sorted set key 前缀 */
 export const AUTH_SESSION_SET_KEY_PREFIX = 'auth:sessions:';

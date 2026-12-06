@@ -31,6 +31,7 @@ import {
 } from '../../purely-profit/member/platform-membership/dto/platform-membership-response.dto';
 import { PlatformMembershipProfileResponseDto } from '../../purely-profit/member/platform-membership/dto/platform-membership-shared.response.dto';
 import { PulseMembershipOrderPreviewDto } from './dto/pulse-membership-orders.request.dto';
+import { GetPulseMembershipLedgerQueryDto } from './dto/pulse-membership-ledger.query.dto';
 import {
   PulseMembershipOrderDetailResponseDto,
   PulseMembershipOrderPayStatusResponseDto,
@@ -160,8 +161,9 @@ export class PulseMembershipController {
   })
   listPointsLogs(
     @CurrentUser() user: AuthenticatedUser,
+    @Query() query: GetPulseMembershipLedgerQueryDto,
   ): Promise<PlatformMembershipPointsLogsResponseDto> {
-    return this.pulseMembershipService.listPointsLogs(user);
+    return this.pulseMembershipService.listPointsLogs(user, query);
   }
 
   @Get('beans/logs')
@@ -172,8 +174,9 @@ export class PulseMembershipController {
   })
   listBeanLogs(
     @CurrentUser() user: AuthenticatedUser,
+    @Query() query: GetPulseMembershipLedgerQueryDto,
   ): Promise<PlatformMembershipBeanLogsResponseDto> {
-    return this.pulseMembershipService.listBeanLogs(user);
+    return this.pulseMembershipService.listBeanLogs(user, query);
   }
 
   @Get('promo')

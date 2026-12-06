@@ -1,4 +1,7 @@
-import { PULSE_SELECTED_STORE_KEY_PREFIX } from './pulse-store-context.constants';
+import {
+  PULSE_SELECTED_STORE_KEY_PREFIX,
+  PULSE_STORE_SUMMARY_KEY_PREFIX,
+} from './pulse-store-context.constants';
 import type {
   PulseStoreRow,
   PulseTargetStoreSummary,
@@ -6,6 +9,10 @@ import type {
 
 export function buildPulseSelectedStoreKey(userId: number): string {
   return `${PULSE_SELECTED_STORE_KEY_PREFIX}${userId}`;
+}
+
+export function buildPulseStoreSummaryKey(storeId: number): string {
+  return `${PULSE_STORE_SUMMARY_KEY_PREFIX}${storeId}`;
 }
 
 export function mapPulseStoreSummary(

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RedisService } from '../../redis/redis.service';
 import type { GetPulseAdminMemberLogsQueryDto } from './dto/pulse-membership-admin-logs.request.dto';
 import type {
   PulseAdminMemberBeanLogsResponseDto,
@@ -37,11 +38,23 @@ const EMPTY_POINTS_LOGS_STATS: PulseAdminMemberPointsLogsStatsDto = {
   todayChangeCount: 0,
 };
 
+/**
+ * 流水统计 Redis 缓存 TTL（秒）。
+ *
+ * 游标分页每翻一页都会重新请求接口，统计卡片的数字在同一筛选条件下不会变。
+ * 加 30s TTL 后，翻页时不重复执行 groupBy 统计。
+ *
+ * 原先进程内 Map 缓存无法跨实例共享，多副本部署时每个副本各跑一遍 groupBy。
+ * 改为 Redis 后所有副本共享同一份缓存。
+ */
+const LOGS_STATS_CACHE_TTL_SECONDS = 30;
+
 @Injectable()
 export class PulseMembershipAdminLogsQueryService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly accessService: PulseMembershipAccessService,
+    private readonly redisService: RedisService,
   ) {}
 
   /**
@@ -169,14 +182,11 @@ export class PulseMembershipAdminLogsQueryService {
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
 
-    const [grouped, adminAdjustCount, todayChangeCount] = await Promise.all([
+    const [grouped, todayChangeCount] = await Promise.all([
       this.prisma.storeMembershipPointsLog.groupBy({
         by: ['source'],
         where,
         _count: { _all: true },
-      }),
-      this.prisma.storeMembershipPointsLog.count({
-        where: { ...where, source: 'admin_adjust' },
       }),
       this.prisma.storeMembershipPointsLog.count({
         where: { ...where, createdAt: { gte: startOfToday } },
@@ -184,8 +194,13 @@ export class PulseMembershipAdminLogsQueryService {
     ]);
 
     let totalRecords = 0;
+    let adminAdjustCount = 0;
     for (const row of grouped) {
       totalRecords += row._count._all;
+      // 管理员调整条数已包含在分组结果里，不再单独 count 一次。
+      if (row.source === 'admin_adjust') {
+        adminAdjustCount = row._count._all;
+      }
     }
 
     return { totalRecords, adminAdjustCount, todayChangeCount };
@@ -243,10 +258,19 @@ export class PulseMembershipAdminLogsQueryService {
   }> {
     const storeIds = await this.accessService.resolveAdminMemberStoreIds(user);
     const cursorPagination = resolveAdminMemberLogsCursorPagination(query);
-    // 列表与统计互不依赖：并行发起，概览卡不用等列表切片完成
+    // 列表与统计互不依赖：并行发起，概览卡不用等列表切片完成。
+    // 统计结果在 30s 内复用（同一筛选条件下翻页时统计不变），避免每次分页都重跑 groupBy。
+    //
+    // cacheKey 只取影响统计结果的字段（tab / keyword / storeId），
+    // 排除 cursor / limit：翻页时这两项变化但统计数字不变，
+    // 把它们放进 key 会让每次翻页都 miss 并重跑 groupBy 聚合。
     const [logs, stats] = await Promise.all([
       fetchLogs(storeIds, cursorPagination),
-      fetchStats ? fetchStats(storeIds) : Promise.resolve(undefined),
+      fetchStats
+        ? this.loadStatsWithCache(this.buildStatsCacheKey(user.id, query), () =>
+            fetchStats(storeIds),
+          )
+        : Promise.resolve(undefined),
     ]);
     const hasMore =
       cursorPagination.limit !== undefined &&
@@ -261,5 +285,49 @@ export class PulseMembershipAdminLogsQueryService {
         : null,
       ...(stats !== undefined ? { stats } : {}),
     };
+  }
+
+  /**
+   * 统计缓存 key：只包含影响统计结果的字段，排除 cursor / limit。
+   *
+   * 翻页时 cursor 和 limit 会变化，但统计数字（总量 / 管理员调整条数等）不变。
+   * 如果把 cursor / limit 放进 key，每次翻页都会 miss 并重跑 groupBy 聚合。
+   */
+  private buildStatsCacheKey(
+    userId: number,
+    query: GetPulseAdminMemberLogsQueryDto,
+  ): string {
+    return [
+      `user:${userId}`,
+      `pointsTab:${query.pointsTab ?? 'all'}`,
+      `beanTab:${query.beanTab ?? 'all'}`,
+      `storeId:${query.storeId ?? 'all'}`,
+      `keyword:${(query.keyword ?? '').trim().toLowerCase()}`,
+    ].join(':');
+  }
+
+  /**
+   * 带进程内 TTL 缓存的统计加载。
+   *
+   * 游标分页下每翻一页都会重新请求接口，统计数字在同一筛选条件下不变。
+   * 30s TTL 缓存避免翻页时重复执行 groupBy 聚合。
+   */
+  private async loadStatsWithCache<T>(
+    cacheKey: string,
+    loader: () => Promise<T>,
+  ): Promise<T> {
+    const redisKey = `pulse:membership:logs-stats:${cacheKey}`;
+    const cached = await this.redisService.getJson<T>(redisKey);
+    if (cached !== null) {
+      return cached;
+    }
+
+    const value = await loader();
+    await this.redisService.setJson(
+      redisKey,
+      value,
+      LOGS_STATS_CACHE_TTL_SECONDS,
+    );
+    return value;
   }
 }

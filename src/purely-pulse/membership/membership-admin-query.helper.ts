@@ -4,19 +4,13 @@ import type {
   PulseAdminMembershipProfileRecord,
   PulseAdminStoreIdentityRecord,
 } from './membership.types';
-import type {
-  PulseAdminMemberListStatsDto,
-  PulseMemberListItemDto,
-} from './dto/pulse-membership-admin-members.response.dto';
-import type { GetPulseAdminMembersQueryDto } from './dto/pulse-membership-admin-members.query.request.dto';
+import type { PulseAdminMembersResponseDto } from './dto/pulse-membership-admin-members.response.dto';
 
 // ─── Re-exports for backward compatibility ───────────────────────────────────
 export {
   resolveAdminMemberLogsCursorPagination,
   encodeAdminMemberLogsCursor,
 } from './membership-admin-cursor.utils';
-
-export { buildAdminMemberListStoreWhere } from './membership-admin-store-where.utils';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -61,112 +55,29 @@ export function isMissingSubAccountQuotaSchemaError(error: unknown): boolean {
  * 统计必须吃**分页切片之前**的全量结果，否则「共 X 位 / 活跃」会跟着页大小缩水。
  * cancelled 会员历史上只在注销后短暂出现，不单独计数（对齐前端概览行五个指标）。
  */
-export function buildAdminMemberListStats(
-  members: Array<Pick<PulseMemberListItemDto, 'status' | 'isPartner'>>,
-): PulseAdminMemberListStatsDto {
-  let activeCount = 0;
-  let inactiveCount = 0;
-  let bannedCount = 0;
-  let partnerCount = 0;
-
-  for (const member of members) {
-    if (member.status === 'active') {
-      activeCount += 1;
-    } else if (member.status === 'inactive') {
-      inactiveCount += 1;
-    } else if (member.status === 'banned') {
-      bannedCount += 1;
-    }
-
-    if (member.isPartner) {
-      partnerCount += 1;
-    }
-  }
-
+/**
+ * 无可见门店 / 清单筛选无命中时的空分页结果。
+ *
+ * 结构与正常分页一致（items 空、total 0、统计归零），前端无需分支处理。
+ */
+export function buildEmptyAdminMemberListResponse(
+  page: number,
+  pageSize: number,
+): PulseAdminMembersResponseDto {
   return {
-    totalCount: members.length,
-    activeCount,
-    inactiveCount,
-    partnerCount,
-    bannedCount,
+    items: [],
+    total: 0,
+    page,
+    pageSize,
+    hasMore: false,
+    stats: {
+      totalCount: 0,
+      activeCount: 0,
+      inactiveCount: 0,
+      bannedCount: 0,
+      partnerCount: 0,
+    },
   };
-}
-
-export function matchesAdminMemberFilters(
-  member: Pick<
-    PulseMemberListItemDto,
-    'name' | 'phone' | 'status' | 'level' | 'isPartner' | 'membershipExpiry'
-  >,
-  query: GetPulseAdminMembersQueryDto,
-): boolean {
-  if (
-    query.status &&
-    query.status !== 'all' &&
-    member.status !== query.status
-  ) {
-    return false;
-  }
-
-  if (query.level && query.level !== 'all' && member.level !== query.level) {
-    return false;
-  }
-
-  if (query.partner === true && !member.isPartner) {
-    return false;
-  }
-
-  if (query.expiry && query.expiry !== 'all') {
-    if (!shouldIncludeByExpiry(member.membershipExpiry, query.expiry)) {
-      return false;
-    }
-  }
-
-  const keyword = query.keyword?.trim().toLowerCase();
-  if (!keyword) {
-    return true;
-  }
-
-  return (
-    member.name.toLowerCase().includes(keyword) ||
-    member.phone.toLowerCase().includes(keyword)
-  );
-}
-
-function shouldIncludeByExpiry(
-  membershipExpiry: number | null | undefined,
-  expiry: string,
-): boolean {
-  if (!membershipExpiry || membershipExpiry === null) {
-    return false;
-  }
-
-  const now = Date.now();
-  const dayMs = 86_400_000;
-  let days = 0;
-
-  switch (expiry) {
-    case '1m':
-      days = 30;
-      break;
-    case '3m':
-      days = 90;
-      break;
-    case '6m':
-      days = 180;
-      break;
-    case '1y':
-      days = 365;
-      break;
-    case '2y':
-      days = 730;
-      break;
-    default:
-      return false;
-  }
-
-  // 精准过滤：到期时间 > 当前时间 且 <= 阈值时间
-  const thresholdTime = now + days * dayMs;
-  return membershipExpiry > now && membershipExpiry <= thresholdTime;
 }
 
 // ─── Operator display names ──────────────────────────────────────────────────

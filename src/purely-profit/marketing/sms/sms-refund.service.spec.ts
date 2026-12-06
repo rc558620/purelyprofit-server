@@ -30,7 +30,7 @@ describe('SmsRefundService', () => {
   let tx: {
     smsBroadcastRecipient: {
       findUnique: jest.Mock;
-      update: jest.Mock;
+      updateMany: jest.Mock;
       findMany: jest.Mock;
     };
     smsBroadcastTask: { findUnique: jest.Mock; update: jest.Mock };
@@ -38,7 +38,7 @@ describe('SmsRefundService', () => {
     smsWalletLog: { create: jest.Mock };
   };
   let prisma: {
-    smsBroadcastRecipient: { findMany: jest.Mock };
+    smsBroadcastRecipient: { findMany: jest.Mock; findUnique: jest.Mock };
     $transaction: jest.Mock;
   };
 
@@ -50,8 +50,8 @@ describe('SmsRefundService', () => {
           refundedAt: null,
           taskId: TASK_ID,
         }),
-        update: jest.fn().mockResolvedValue({ id: RECIPIENT_ID }),
-        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findMany: jest.fn().mockResolvedValue([{ id: RECIPIENT_ID }]),
       },
       smsBroadcastTask: {
         findUnique: jest.fn().mockResolvedValue(buildTask()),
@@ -65,7 +65,14 @@ describe('SmsRefundService', () => {
     };
 
     prisma = {
-      smsBroadcastRecipient: { findMany: jest.fn().mockResolvedValue([]) },
+      smsBroadcastRecipient: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn().mockResolvedValue({
+          id: RECIPIENT_ID,
+          refundedAt: null,
+          taskId: TASK_ID,
+        }),
+      },
       $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
     };
 
@@ -91,15 +98,16 @@ describe('SmsRefundService', () => {
       }),
     );
     // 退费闸门落库，保证不会再退第二次
-    expect(tx.smsBroadcastRecipient.update).toHaveBeenCalledWith(
+    expect(tx.smsBroadcastRecipient.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: expect.objectContaining({ refundedAt: null }),
         data: expect.objectContaining({ refundedAt: expect.any(Date) }),
       }),
     );
   });
 
   it('已退过费的明细：并发重入也只退一次', async () => {
-    tx.smsBroadcastRecipient.findUnique.mockResolvedValue({
+    prisma.smsBroadcastRecipient.findUnique.mockResolvedValue({
       id: RECIPIENT_ID,
       refundedAt: new Date(),
       taskId: TASK_ID,
@@ -107,6 +115,14 @@ describe('SmsRefundService', () => {
 
     await expect(service.refundRecipient(RECIPIENT_ID)).resolves.toBe(0);
     expect(tx.smsWalletLog.create).not.toHaveBeenCalled();
+  });
+
+  it('事务内二次确认：明细已被别的批次退掉时不重复退款', async () => {
+    tx.smsBroadcastRecipient.findMany.mockResolvedValue([]);
+
+    await expect(service.refundRecipient(RECIPIENT_ID)).resolves.toBe(0);
+    expect(tx.smsWalletLog.create).not.toHaveBeenCalled();
+    expect(tx.storeSmsAccount.updateMany).not.toHaveBeenCalled();
   });
 
   it('绝不退超：以「扣费额 - 已退额」为上限（含人工已退的部分）', async () => {
@@ -133,7 +149,7 @@ describe('SmsRefundService', () => {
 
     await expect(service.refundRecipient(RECIPIENT_ID)).resolves.toBe(0);
     expect(tx.smsWalletLog.create).not.toHaveBeenCalled();
-    expect(tx.smsBroadcastRecipient.update).not.toHaveBeenCalled();
+    expect(tx.smsBroadcastRecipient.updateMany).not.toHaveBeenCalled();
   });
 
   it('任务不存在时安全返回 0', async () => {
@@ -155,18 +171,44 @@ describe('SmsRefundService', () => {
 
   it('不传 taskId 时扫全库，用于兜住历史存量', async () => {
     prisma.smsBroadcastRecipient.findMany.mockResolvedValue([
-      { id: 1, status: 'failed', deliveryStatus: null },
-      { id: 2, status: 'failed', deliveryStatus: null },
+      { id: 1, taskId: TASK_ID },
+      { id: 2, taskId: TASK_ID },
     ]);
+    tx.smsBroadcastRecipient.findMany.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+    tx.smsBroadcastRecipient.updateMany.mockResolvedValue({ count: 2 });
 
     const result = await service.refundUndeliveredFailures();
 
-    // 两条各退 10 分
+    // 两条各退 10 分，同一任务只开一个事务、只落一条汇总流水
     expect(result.recipients).toBe(2);
     expect(result.amountFen).toBe(20);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.smsWalletLog.create).toHaveBeenCalledTimes(1);
+    expect(tx.smsWalletLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ changeFen: 20 }),
+      }),
+    );
     expect(
       prisma.smsBroadcastRecipient.findMany.mock.calls[0][0].where.taskId,
     ).toBeUndefined();
+  });
+
+  it('跨任务批量退费时按任务各自结算', async () => {
+    prisma.smsBroadcastRecipient.findMany.mockResolvedValue([
+      { id: 1, taskId: 900 },
+      { id: 2, taskId: 901 },
+    ]);
+    tx.smsBroadcastRecipient.findMany.mockResolvedValue([{ id: 1 }]);
+    tx.smsBroadcastTask.findUnique.mockResolvedValue(
+      buildTask({ id: 900, broadcastId: 'bc_900' }),
+    );
+
+    const result = await service.refundUndeliveredFailures();
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(result.recipients).toBe(2);
+    expect(result.amountFen).toBe(20);
   });
 
   it('没有可退明细时不产生任何写操作', async () => {

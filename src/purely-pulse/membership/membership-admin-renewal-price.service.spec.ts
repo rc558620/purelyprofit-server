@@ -73,6 +73,7 @@ describe('PulseMembershipAdminRenewalPriceService', () => {
 
   const mutationStateService = {
     invalidatePulseDashboardHome: jest.fn(),
+    invalidatePulseMembershipAdminMemberList: jest.fn(),
   };
 
   const lockedPriceService = {

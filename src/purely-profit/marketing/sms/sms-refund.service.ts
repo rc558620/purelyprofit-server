@@ -12,6 +12,12 @@ export interface SmsRefundScanResult {
   amountFen: number;
 }
 
+/** 单个任务的批量退费结果 */
+interface SmsTaskRefundResult {
+  recipients: number;
+  amountFen: number;
+}
+
 /**
  * 群发短信退费服务（**唯一**的退费实现）。
  *
@@ -45,6 +51,10 @@ export class SmsRefundService {
   /**
    * 扫描并退掉「已确定未送达、且还没退过」的明细。
    *
+   * 按 taskId 分组，一个任务一个事务、一条汇总流水：
+   * 原先每条明细一个 Serializable 事务（最多 200 个事务 + 200 条流水），
+   * 现在退费笔数不变，事务数与流水数收敛到「涉及的任务数」。
+   *
    * @param taskId 指定任务；不传则扫全库（用于兜底任务，可覆盖历史存量）
    */
   async refundUndeliveredFailures(
@@ -63,26 +73,38 @@ export class SmsRefundService {
         ...(taskId === undefined ? {} : { taskId }),
         status: 'failed',
       },
-      select: { id: true, status: true, deliveryStatus: true },
+      select: { id: true, taskId: true },
       orderBy: { id: 'asc' },
       take: MAX_REFUND_PER_RUN,
     });
+    if (recipients.length === 0) {
+      return { recipients: 0, amountFen: 0 };
+    }
 
-    let amountFen = 0;
+    const recipientIdsByTask = new Map<number, number[]>();
     for (const recipient of recipients) {
-      const refunded = await this.refundRecipient(recipient.id);
-      amountFen += refunded;
+      const ids = recipientIdsByTask.get(recipient.taskId) ?? [];
+      ids.push(recipient.id);
+      recipientIdsByTask.set(recipient.taskId, ids);
+    }
+
+    let refundedCount = 0;
+    let amountFen = 0;
+    for (const [currentTaskId, recipientIds] of recipientIdsByTask) {
+      const result = await this.refundTaskBatch(currentTaskId, recipientIds);
+      refundedCount += result.recipients;
+      amountFen += result.amountFen;
     }
 
     if (amountFen > 0) {
       this.logger.warn(
-        `[sms-refund] 自动退费 ${recipients.length} 条 / ${amountFen} 分${
+        `[sms-refund] 自动退费 ${refundedCount} 条 / ${amountFen} 分${
           taskId === undefined ? '（全库扫描）' : `（taskId=${taskId}）`
         }`,
       );
     }
 
-    return { recipients: recipients.length, amountFen };
+    return { recipients: refundedCount, amountFen };
   }
 
   /**
@@ -91,19 +113,52 @@ export class SmsRefundService {
    * @returns 实际退费金额（分）；0 表示不满足退费条件（已退过 / 任务异常 / 无可退金额）
    */
   async refundRecipient(recipientId: number): Promise<number> {
+    const recipient = await this.prisma.smsBroadcastRecipient.findUnique({
+      where: { id: recipientId },
+      select: { id: true, refundedAt: true, taskId: true },
+    });
+    if (!recipient || recipient.refundedAt) {
+      return 0;
+    }
+
+    const result = await this.refundTaskBatch(recipient.taskId, [recipient.id]);
+    return result.amountFen;
+  }
+
+  /**
+   * 在一个 Serializable 事务里批量退掉某任务下的若干明细。
+   *
+   * 三条不变式仍然成立：
+   * 1. 幂等：事务内二次确认 `refundedAt IS NULL`，只对仍未退的明细落闸门；
+   * 2. 不超退：金额被 `chargedAmountFen - refundedAmountFen` 卡住；
+   * 3. 一条汇总流水 + 一次账户加减，退费笔数不变、写入次数收敛。
+   */
+  private async refundTaskBatch(
+    taskId: number,
+    recipientIds: number[],
+  ): Promise<SmsTaskRefundResult> {
+    if (recipientIds.length === 0) {
+      return { recipients: 0, amountFen: 0 };
+    }
+
     return this.prisma.$transaction(
       async (tx) => {
-        const recipient = await tx.smsBroadcastRecipient.findUnique({
-          where: { id: recipientId },
-          select: { id: true, refundedAt: true, taskId: true },
+        // 事务内二次确认：并发重入 / 已被别的批次退掉的明细要剔掉
+        const eligible = await tx.smsBroadcastRecipient.findMany({
+          where: {
+            id: { in: recipientIds },
+            taskId,
+            refundedAt: null,
+            status: 'failed',
+          },
+          select: { id: true },
         });
-        // 事务内二次确认：并发重入也只退一次
-        if (!recipient || recipient.refundedAt) {
-          return 0;
+        if (eligible.length === 0) {
+          return { recipients: 0, amountFen: 0 };
         }
 
         const task = await tx.smsBroadcastTask.findUnique({
-          where: { id: recipient.taskId },
+          where: { id: taskId },
           select: {
             id: true,
             storeId: true,
@@ -117,7 +172,7 @@ export class SmsRefundService {
           },
         });
         if (!task) {
-          return 0;
+          return { recipients: 0, amountFen: 0 };
         }
 
         const perRecipientSegments =
@@ -126,11 +181,11 @@ export class SmsRefundService {
             : 0;
         // refundedAmountFen 含人工退费：两套退费共用这一个上限，绝不会退超
         const amount = Math.min(
-          perRecipientSegments * task.unitPriceFen,
+          perRecipientSegments * task.unitPriceFen * eligible.length,
           task.chargedAmountFen - task.refundedAmountFen,
         );
         if (amount <= 0) {
-          return 0;
+          return { recipients: 0, amountFen: 0 };
         }
 
         await tx.storeSmsAccount.updateMany({
@@ -151,13 +206,17 @@ export class SmsRefundService {
             type: 'refund',
             changeFen: amount,
             balanceAfterFen: account.balanceFen,
-            description: `群发短信未送达自动退费（任务 ${task.broadcastId}）`,
+            description: `群发短信未送达自动退费（任务 ${task.broadcastId}，${eligible.length} 条）`,
             broadcastId: task.broadcastId,
           },
         });
 
-        await tx.smsBroadcastRecipient.update({
-          where: { id: recipientId },
+        // 只对「仍未退」的明细落闸门，返回实际标记条数
+        const marked = await tx.smsBroadcastRecipient.updateMany({
+          where: {
+            id: { in: eligible.map((row) => row.id) },
+            refundedAt: null,
+          },
           data: { refundedAt: new Date() },
         });
 
@@ -169,7 +228,7 @@ export class SmsRefundService {
           },
         });
 
-        return amount;
+        return { recipients: marked.count, amountFen: amount };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );

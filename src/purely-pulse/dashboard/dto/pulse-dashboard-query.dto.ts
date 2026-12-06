@@ -6,6 +6,7 @@ import {
   IsOptional,
   IsString,
   Matches,
+  Max,
   Min,
 } from 'class-validator';
 import { transformOptionalInt } from '../../../purely-profit/stores/dto/store-response.dto';
@@ -19,6 +20,7 @@ import {
   DASHBOARD_PERIOD_WEEK,
   DASHBOARD_PERIOD_YEAR,
   HOME_REVENUE_PERIOD_SEASON,
+  PULSE_REVENUE_DETAIL_MAX_PAGE,
 } from '../dashboard.constants';
 
 // ─────────────────────────────────────────────────────────────
@@ -284,4 +286,27 @@ export class GetPulseRevenueDetailQueryDto {
   @IsOptional()
   @IsString({ message: '区编码必须是字符串' })
   districtCode?: string;
+
+  @ApiPropertyOptional({
+    example: 1,
+    description:
+      '充值记录页码，从 1 开始（上限 1000，防止 OFFSET 深翻页丢弃大量行）',
+  })
+  @IsOptional()
+  @Transform(transformOptionalInt)
+  @IsInt({ message: '页码必须是整数' })
+  @Min(1, { message: '页码必须大于等于 1' })
+  @Max(PULSE_REVENUE_DETAIL_MAX_PAGE, { message: '页码不能超过 1000' })
+  page?: number;
+
+  @ApiPropertyOptional({
+    example: 10,
+    description: '每页充值记录条数，最大 100',
+  })
+  @IsOptional()
+  @Transform(transformOptionalInt)
+  @IsInt({ message: '每页条数必须是整数' })
+  @Min(1, { message: '每页条数必须大于等于 1' })
+  @Max(100, { message: '每页条数不能超过 100' })
+  pageSize?: number;
 }

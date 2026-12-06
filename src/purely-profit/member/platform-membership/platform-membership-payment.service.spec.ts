@@ -116,6 +116,12 @@ const buildPrismaMock = (): PrismaMockShape => {
     storeMembershipPointsLog: {
       create: jest.fn(() => Promise.resolve(undefined)),
     },
+    /** 会员累计指标：会员激活写单后同步物化 */
+    storeMemberMetric: {
+      upsert: jest.fn().mockResolvedValue({}),
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     storeMembershipOrder: {
       create: jest.fn(() => Promise.resolve({ id: 31 })),
       findFirst: jest.fn(() =>
@@ -389,10 +395,14 @@ describe('PlatformMembershipPaymentService', () => {
       notifyUrl: 'https://api.example.com/api/profit/payments/wechat/callback',
     });
 
-    const result = await service.createMembershipPaymentOrder(USER_ID, STORE_ID, {
-      planId: 'yearly',
-      useBeans: 50,
-    });
+    const result = await service.createMembershipPaymentOrder(
+      USER_ID,
+      STORE_ID,
+      {
+        planId: 'yearly',
+        useBeans: 50,
+      },
+    );
 
     expect(result.codeUrl).toBe('weixin://wxpay/x');
     expect(result.orderNo).toBe(ORDER_NO);

@@ -43,21 +43,13 @@ export class PulseGrowthAdminPartnerApplicationService {
       application.storeId,
     );
 
-    await this.platformMembershipService.approvePartnerApplication(
+    // 只写不读：Pulse 侧不需要返回的合伙人档案，备注并入同一事务，
+    // 避免事务内重建整份档案、也避免「审批完再单独加备注」触发第二轮重算。
+    await this.platformMembershipService.approvePartnerApplicationWriteOnly(
       scopedUser,
       applicationId,
+      dto.note?.trim() || undefined,
     );
-
-    const note = dto.note?.trim();
-    if (note) {
-      await this.platformMembershipService.addPartnerFollowUpNote(
-        scopedUser,
-        applicationId,
-        {
-          content: note,
-        },
-      );
-    }
 
     await this.invalidatePartnerApplicationDerivedCaches(application.storeId);
 
@@ -100,6 +92,8 @@ export class PulseGrowthAdminPartnerApplicationService {
   ): Promise<void> {
     await Promise.all([
       this.cacheInvalidatorService.invalidatePulseGrowthAdminQueries(),
+      // 合伙人审批结果直接决定会员列表的「合伙人」标记
+      this.cacheInvalidatorService.invalidatePulseMembershipAdminMemberList(),
       this.cacheInvalidatorService.invalidatePulseGrowthEarnings(storeId),
       this.cacheInvalidatorService.invalidatePulseDashboardHome(),
       this.cacheInvalidatorService.invalidatePulseDashboardRevenueDetail(),

@@ -40,6 +40,19 @@ export const REVENUE_DETAIL_SINGLE_DAY_PERIOD: PulseHomeRevenuePeriodValue =
 export const REVENUE_DETAIL_RANGE_PERIOD: PulseHomeRevenuePeriodValue =
   DASHBOARD_PERIOD_MONTH;
 
+/** 收入明细记录分页：默认页大小与上限（与前端「加载更多」步长对齐） */
+export const PULSE_REVENUE_DETAIL_DEFAULT_PAGE_SIZE = 10;
+export const PULSE_REVENUE_DETAIL_MAX_PAGE_SIZE = 100;
+
+/**
+ * 收入明细页码上限。
+ *
+ * OFFSET 分页下 `page=100000` 会让数据库丢弃近百万行再返回一页；
+ * 周期内的记录量远小于 1000 × pageSize，这里直接拒绝越界页码，
+ * 避免恶意深翻页把数据库拖慢。
+ */
+export const PULSE_REVENUE_DETAIL_MAX_PAGE = 1000;
+
 export const UNKNOWN_REGION_LABEL = '未知';
 export const EMPTY_REGION_PLACEHOLDER = '--';
 

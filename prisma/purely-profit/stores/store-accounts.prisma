@@ -25,6 +25,10 @@ model User {
   staffMembership Staff?
   store           Store?
 
+  /// Pulse 首页在线统计按 last_active_at 做范围扫描（昨日 / 近 10 小时窗口），
+  /// 无索引时是全表扫；该列只在鉴权成功且距上次写入超过节流窗口时更新，
+  /// 写入频率低、基数高，适合独立 btree。
+  @@index([lastActiveAt], map: "idx_users_last_active_at")
   @@map("users")
 }
 
@@ -150,6 +154,8 @@ model Store {
   membershipPointsLogs        StoreMembershipPointsLog[]
   membershipProfile           StoreMembershipProfile?
   membershipPromoRecords      StoreMembershipPromoRecord[]
+  memberMetric                StoreMemberMetric?
+  memberState                 PulseMemberState?
   partnerApplications         StorePartnerApplication[]
   partnerBeanLogs             StorePartnerBeanLog[]
   partners                    StorePartner[]

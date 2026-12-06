@@ -26,6 +26,11 @@ model StorePartner {
   store               Store                        @relation(fields: [storeId], references: [id])
 
   @@index([storeId, status, updatedAt])
+  /// Pulse 首页 / 推广统计按 status + deletedAt 统计全平台合伙人，无 storeId 前导
+  @@index([status, deletedAt], map: "idx_store_partners_status_deleted_at")
+  /// 增长中心「最新已通过合伙人」按 reviewedAt 取首条：等值列后直接提供有序输入，
+  /// 避免对该店全部 approved 合伙人做一次 Sort。
+  @@index([storeId, status, reviewedAt(sort: Desc), id(sort: Desc)], map: "idx_store_partners_store_status_reviewed_at")
   @@map("store_partners")
 }
 
@@ -51,6 +56,8 @@ model StorePartnerApplication {
 
   @@index([storeId, createdAt])
   @@index([storeId, status, updatedAt])
+  /// 平台级申请列表按 createdAt 翻页（无 storeId 前导），等值 status 后直接有序
+  @@index([status, createdAt(sort: Desc), id(sort: Desc)], map: "idx_store_partner_applications_status_created_at")
   @@map("store_partner_applications")
 }
 
@@ -82,6 +89,8 @@ model StorePartnerBeanLog {
   @@index([storeId, createdAt])
   @@index([partnerId, createdAt])
   @@index([source, createdAt])
+  /// 门店级纯利豆流水游标分页：ORDER BY created_at DESC, id DESC 取一页。
+  @@index([storeId, createdAt(sort: Desc), id(sort: Desc)], map: "idx_store_partner_bean_logs_store_created_id")
   @@map("store_partner_bean_logs")
 }
 
@@ -117,6 +126,10 @@ model PartnerWithdrawal {
   @@index([partnerId, appliedAt])
   @@index([status, appliedAt])
   @@index([operatorStaffId, appliedAt])
+  /// 提现列表游标分页：WHERE store_id = ? ORDER BY applied_at DESC, id DESC
+  @@index([storeId, appliedAt(sort: Desc), id(sort: Desc)], map: "idx_partner_withdrawals_store_applied_id")
+  /// 平台级提现列表：WHERE status = ? ORDER BY applied_at DESC, id DESC
+  @@index([status, appliedAt(sort: Desc), id(sort: Desc)], map: "idx_partner_withdrawals_status_applied_id")
   @@map("partner_withdrawals")
 }
 

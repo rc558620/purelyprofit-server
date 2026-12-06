@@ -2,49 +2,62 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { loadPlanCatalog } from '../../purely-profit/member/platform-membership/platform-membership.query';
 import { StoreMembershipLockedPriceService } from '../../purely-profit/member/platform-membership/store-membership-locked-price.service';
-import type { GetPulseAdminMembersQueryDto } from './dto/pulse-membership-admin-members.query.request.dto';
+import type { StoreMembershipProfileSnapshot } from '../../purely-profit/member/platform-membership/platform-membership-access.shared';
 import type { PulseMemberDetailDto } from './dto/pulse-membership-admin-member-detail.response.dto';
-import type { PulseMemberListItemDto } from './dto/pulse-membership-admin-members.response.dto';
 import { PulseMembershipAccessService } from './membership-access.service';
-import {
-  buildAdminMemberDetailSnapshot,
-  buildAdminMemberListDependencies,
-} from './membership-admin-member-read.builder';
+import { buildAdminMemberDetailSnapshot } from './membership-admin-member-read.builder';
 import {
   countAdminPromoRecords,
-  fetchAdminApprovedPartner,
-  fetchAdminApprovedPartners,
-  fetchAdminMemberListStores,
-  fetchAdminMemberStore,
+  fetchAdminMemberSnapshot,
   fetchAdminMembershipProfile,
-  fetchAdminMembershipProfiles,
   fetchAdminPaidOrders,
-  fetchAdminRenewalPriceAuditRows,
-  fetchAdminSubAccountQuotaAudits,
-  groupAdminPaidOrderSummaries,
+  type AdminMemberSnapshotRow,
 } from './membership-admin-member-read.query';
-import type {
-  PulseAdminMemberDetailSnapshot,
-  PulseAdminMemberListDependencies,
-} from './membership-admin-member-read.types';
+import {
+  fetchAdminRenewalPriceAuditPage,
+  fetchAdminSubAccountQuotaAuditPage,
+} from './membership-admin-audit.query';
+import { PULSE_ADMIN_MEMBER_HISTORY_LIMIT } from './dto/pulse-membership-admin-members.constants';
+import type { PulseAdminMemberDetailSnapshot } from './membership-admin-member-read.types';
 import { buildPulseAdminMemberDetail } from './membership-admin-member-detail.builder';
-import { buildPulseAdminMemberListItem } from './membership-admin-member.builder';
-import { matchesAdminMemberFilters } from './membership-admin-query.helper';
 import { PulseMembershipAdminSubAccountReadService } from './membership-admin-sub-account-read.service';
-import type { PulseAdminMembershipProfileRecord } from './membership.types';
+import type {
+  PulseAdminMembershipProfileRecord,
+  PulseAdminPartnerRecord,
+  PulseAdminStoreRecord,
+} from './membership.types';
+import type { PulseAdminPaidOrderTotals } from './membership-admin-member-read.types';
 
 /**
- * 会员读服务：只做编排（清单收敛 → 并发取数 → 装配 → 映射成 DTO）。
+ * 会员详情快照进程内缓存 TTL（毫秒）。
  *
- * 取数见 `membership-admin-member-read.query`，
+ * 详情页一次请求内部并发 10+ 个查询，多端同时刷新会员详情时会冲击 DB。
+ * 加 15s TTL 进程内缓存后，同一门店的详情在窗口内只走一次 DB。
+ * 写路径（充值 / 调级 / 封禁）后最多延迟 15s 生效，可接受。
+ */
+const MEMBER_DETAIL_CACHE_TTL_MS = 15_000;
+
+/**
+ * 会员读服务：只做编排（并发取数 → 装配 → 映射成 DTO）。
+ *
+ * 取数见 `membership-admin-member-read.query` / `membership-admin-audit.query`，
  * 行 → 装配结构的折算见 `membership-admin-member-read.builder`，
  * 装配结构 → DTO 的展示口径见 `membership-admin-member.builder`。
+ *
+ * 列表的分页 / 过滤 / 排序已整体下推数据库（`membership-admin-member-page.query`），
+ * 不再在这里做全量内存装配。
  */
 @Injectable()
 export class PulseMembershipAdminMemberReadService {
   private readonly logger = new Logger(
     PulseMembershipAdminMemberReadService.name,
   );
+
+  /** storeId → { snapshot, expiresAt } 的进程内 TTL 缓存 */
+  private readonly snapshotCache = new Map<
+    number,
+    { snapshot: PulseMemberDetailDto; expiresAt: number }
+  >();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -54,78 +67,20 @@ export class PulseMembershipAdminMemberReadService {
   ) {}
 
   async buildAdminMemberDetail(storeId: number): Promise<PulseMemberDetailDto> {
+    const now = Date.now();
+    const cached = this.snapshotCache.get(storeId);
+    if (cached && cached.expiresAt > now) {
+      return cached.snapshot;
+    }
+
     const snapshot = await this.loadAdminMemberDetailSnapshot(storeId);
+    const dto = buildPulseAdminMemberDetail(snapshot);
 
-    return buildPulseAdminMemberDetail(snapshot);
-  }
-
-  async buildAdminMemberListItems(
-    storeIds: number[],
-    query: GetPulseAdminMembersQueryDto,
-  ): Promise<PulseMemberListItemDto[]> {
-    if (storeIds.length === 0) {
-      return [];
-    }
-
-    // 「待补录子账号加价」清单：有子账号能力但成交价快照里缺子账号加价的门店。
-    // 这些门店的续费价会退化为 max(配置价, 成交总额)，配置价涨过成交总额即白送子账号，
-    // 需要运营补录；过滤在进库查询前完成，避免拉全量再筛。
-    //
-    // 两个开关都是门店维度的清单筛选，同时打开时取交集（先补录、再已调价，逐级收窄）。
-    let effectiveStoreIds = storeIds;
-
-    // 收窄动作下沉到查询里（带上 storeId in (...)），不在内存里求交集
-    if (query.pendingSubAccountBackfill === true) {
-      effectiveStoreIds =
-        await this.lockedPriceService.listStoresPendingSubAccountBackfill(
-          effectiveStoreIds,
-        );
-    }
-
-    // 「已调续费价」清单：续费价**被调整过**的门店（以审计为准，清空覆盖后仍算调过）。
-    if (query.renewalPriceAdjusted === true) {
-      effectiveStoreIds =
-        await this.lockedPriceService.listStoresEverRenewalPriceAdjusted(
-          effectiveStoreIds,
-        );
-    }
-
-    if (effectiveStoreIds.length === 0) {
-      return [];
-    }
-
-    const stores = await fetchAdminMemberListStores(
-      this.prisma,
-      effectiveStoreIds,
-      query,
-    );
-    if (stores.length === 0) {
-      return [];
-    }
-
-    const dependencies = await this.loadAdminMemberListDependencies(
-      stores.map((store) => store.id),
-    );
-
-    // 「已调价」徽章：口径与 renewalPriceAdjusted 筛选一致（审计为准 + 当前覆盖价兜底）
-    const adjustedStoreIds = new Set(
-      await this.lockedPriceService.listStoresEverRenewalPriceAdjusted(
-        stores.map((store) => store.id),
-      ),
-    );
-
-    return stores
-      .map((store) =>
-        buildPulseAdminMemberListItem({
-          store,
-          profile: dependencies.profileByStoreId.get(store.id) ?? null,
-          orderSummary: dependencies.orderSummaryByStoreId.get(store.id),
-          partner: dependencies.partnerByStoreId.get(store.id) ?? null,
-          banReason: dependencies.banReasons.get(store.id) ?? null,
-          renewalPriceAdjusted: adjustedStoreIds.has(store.id),
-        }),
-      )
-      .filter((member) => matchesAdminMemberFilters(member, query));
+    this.snapshotCache.set(storeId, {
+      snapshot: dto,
+      expiresAt: now + MEMBER_DETAIL_CACHE_TTL_MS,
+    });
+    return dto;
   }
 
   async findMembershipProfileByStoreId(
@@ -136,71 +91,161 @@ export class PulseMembershipAdminMemberReadService {
     );
   }
 
+  /**
+   * 把合并快照行映射成详情 builder 所需的 store / profile / partner / totals / banReason。
+   *
+   * 原先这 5 份数据各自走一条 DB 查询（5 次往返），现在由一条 LATERAL JOIN SQL
+   * 一次拿回，这里只做行 → 类型化对象的映射。
+   */
+  private static mapSnapshotRow(row: AdminMemberSnapshotRow): {
+    store: PulseAdminStoreRecord;
+    profile: PulseAdminMembershipProfileRecord | null;
+    paidOrderTotals: PulseAdminPaidOrderTotals;
+    partner: PulseAdminPartnerRecord | null;
+    banReason: string | null;
+  } {
+    const store: PulseAdminStoreRecord = {
+      id: row.storeId,
+      name: row.storeName,
+      contactPhone: row.contactPhone,
+      createdAt: row.storeCreatedAt,
+      updatedAt: row.storeUpdatedAt,
+      deletedAt: row.storeDeletedAt,
+      owner: {
+        email: row.ownerEmail,
+        name: row.ownerName,
+        realName: row.ownerRealName,
+        avatar: row.ownerAvatar,
+        wechatPhone: row.ownerWechatPhone,
+        lastActiveAt: row.ownerLastActiveAt,
+      },
+    };
+
+    const profile: PulseAdminMembershipProfileRecord | null =
+      row.profileExpiresAt !== null || row.profileCurrentPlanId !== null
+        ? {
+            currentPlanId: row.profileCurrentPlanId as PulseAdminMembershipProfileRecord['currentPlanId'],
+            previousPlanId: (row.profilePreviousPlanId ?? null) as PulseAdminMembershipProfileRecord['previousPlanId'],
+            startsAt: row.profileStartsAt,
+            expiresAt: row.profileExpiresAt,
+            totalPoints: row.profileTotalPoints,
+            availablePoints: row.profileAvailablePoints,
+            subAccountQuota: row.profileSubAccountQuota ?? 0,
+            pulseSubAccountQuota: row.profilePulseSubAccountQuota ?? null,
+          }
+        : null;
+
+    const paidOrderTotals: PulseAdminPaidOrderTotals = {
+      rechargeCount: row.rechargeCount,
+      adminGrantCount: row.adminGrantCount,
+      totalRecharged: row.rechargedAmountFen,
+    };
+
+    const partner: PulseAdminPartnerRecord | null =
+      row.partnerId !== null
+        ? {
+            id: row.partnerId,
+            status: row.partnerStatus as PulseAdminPartnerRecord['status'],
+            beanBalance: row.partnerBeanBalance ?? 0,
+            totalEarnedBeans: row.partnerTotalEarnedBeans ?? 0,
+            totalWithdrawnBeans: row.partnerTotalWithdrawnBeans ?? 0,
+          }
+        : null;
+
+    return {
+      store,
+      profile,
+      paidOrderTotals,
+      partner,
+      banReason: row.banReason,
+    };
+  }
+
   private async loadAdminMemberDetailSnapshot(
     storeId: number,
   ): Promise<PulseAdminMemberDetailSnapshot> {
-    const banReason = await this.accessService.getAdminMemberBanReason(storeId);
+    // 一次 LATERAL JOIN 拿回 store + owner + profile + banReason + metrics + partner，
+    // 原先需要 5 个独立查询（2 次在第一阶段 + 3 次在第二阶段），现在合并为 1 次。
+    const snapshotRow = await fetchAdminMemberSnapshot(this.prisma, storeId);
+    if (!snapshotRow) {
+      throw new NotFoundException('目标门店不存在');
+    }
+
+    const { store, profile, paidOrderTotals, partner, banReason } =
+      PulseMembershipAdminMemberReadService.mapSnapshotRow(snapshotRow);
+
+    // 第二阶段：只剩 6 路并发（原 10 路），其中 subAccountSummary 依赖 profile。
     const [
-      store,
-      profile,
       paidOrders,
-      partner,
       promoCount,
       subAccountSummary,
       lockedPrices,
       planCatalog,
-      renewalPriceAuditRows,
-      subAccountQuotaAudits,
+      renewalPriceAuditPage,
+      subAccountQuotaAuditPage,
     ] = await Promise.all([
-      fetchAdminMemberStore(this.prisma, storeId),
-      this.findMembershipProfileByStoreId(storeId),
-      fetchAdminPaidOrders(this.prisma, storeId),
-      fetchAdminApprovedPartner(this.prisma, storeId),
+      fetchAdminPaidOrders(
+        this.prisma,
+        storeId,
+        PULSE_ADMIN_MEMBER_HISTORY_LIMIT,
+      ),
       countAdminPromoRecords(this.prisma, storeId),
-      this.subAccountReadService.buildAdminSubAccountDetail(storeId),
+      this.subAccountReadService.buildAdminSubAccountDetail(
+        storeId,
+        this.toBenefitProfileSnapshot(profile),
+      ),
       this.lockedPriceService.listLockedPrices(storeId),
       loadPlanCatalog(this.prisma),
-      fetchAdminRenewalPriceAuditRows(this.prisma, storeId),
-      fetchAdminSubAccountQuotaAudits(this.prisma, storeId),
+      fetchAdminRenewalPriceAuditPage(
+        this.prisma,
+        storeId,
+        PULSE_ADMIN_MEMBER_HISTORY_LIMIT,
+      ),
+      fetchAdminSubAccountQuotaAuditPage(
+        this.prisma,
+        storeId,
+        PULSE_ADMIN_MEMBER_HISTORY_LIMIT,
+      ),
     ]);
-
-    if (!store) {
-      throw new NotFoundException('目标门店不存在');
-    }
 
     return buildAdminMemberDetailSnapshot({
       store,
       profile,
       paidOrders,
+      paidOrderTotals,
       partner,
       promoCount,
       subAccountSummary,
       lockedPrices,
       planCatalog,
-      renewalPriceAuditRows,
-      subAccountQuotaAudits,
+      renewalPriceAuditRows: renewalPriceAuditPage.rows,
+      renewalPriceAuditCount: renewalPriceAuditPage.total,
+      subAccountQuotaAudits: subAccountQuotaAuditPage.rows,
+      subAccountQuotaAuditCount: subAccountQuotaAuditPage.total,
       banReason,
     });
   }
 
-  private async loadAdminMemberListDependencies(
-    storeIds: number[],
-  ): Promise<PulseAdminMemberListDependencies> {
-    const [profiles, paidOrderSummaries, partners, banReasons] =
-      await Promise.all([
-        fetchAdminMembershipProfiles(this.prisma, storeIds, (message) =>
-          this.logger.warn(message),
-        ),
-        groupAdminPaidOrderSummaries(this.prisma, storeIds),
-        fetchAdminApprovedPartners(this.prisma, storeIds),
-        this.accessService.listAdminMemberBanReasons(storeIds),
-      ]);
+  /**
+   * 把管理端档案行收敛成平台权益快照所需的字段子集。
+   *
+   * 详情页读到的档案列是权益判定的超集（还含积分），这里只挑快照需要的字段，
+   * 保证透传给 `getSubAccountBenefitSnapshot` 时不再触达数据库。
+   */
+  private toBenefitProfileSnapshot(
+    profile: PulseAdminMembershipProfileRecord | null,
+  ): StoreMembershipProfileSnapshot | null {
+    if (!profile) {
+      return null;
+    }
 
-    return buildAdminMemberListDependencies({
-      profiles,
-      paidOrderSummaries,
-      partners,
-      banReasons,
-    });
+    return {
+      currentPlanId: profile.currentPlanId,
+      previousPlanId: profile.previousPlanId ?? null,
+      startsAt: profile.startsAt ?? null,
+      expiresAt: profile.expiresAt,
+      subAccountQuota: profile.subAccountQuota,
+      pulseSubAccountQuota: profile.pulseSubAccountQuota,
+    };
   }
 }

@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PlatformMembershipService } from '../../purely-profit/member/platform-membership/platform-membership.service';
 import { StoreMembershipLockedPriceService } from '../../purely-profit/member/platform-membership/store-membership-locked-price.service';
+import { recordStoreAdminGrant } from '../../purely-profit/member/platform-membership/store-member-metric.query';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { PrismaExecutor } from '../../purely-profit/member/platform-membership/platform-membership.types';
 import {
@@ -94,6 +95,9 @@ export class PulseMembershipAdminMembershipMutationOrderService {
         paidAt: now,
       },
     });
+    // 后台设置等级不计入「累计充值」，但计入详情页「设置会员等级记录」笔数；
+    // 该笔数同样只能从订单表聚合，这里同步物化避免详情页回扫历史订单。
+    await recordStoreAdminGrant(this.prisma, memberId);
 
     this.logger.warn(
       JSON.stringify(

@@ -20,9 +20,6 @@ export function buildEarningsOverviewResponse(
 ): PulseEarningsOverviewResponseDto {
   const partner = data.partner;
   const isPartner = partner?.status === 'approved';
-  const chargedPromos = data.promoRecords.filter(
-    (record) => record.hasCharged,
-  ).length;
 
   const approved = buildApprovedPartnerResponse(partner);
 
@@ -40,8 +37,8 @@ export function buildEarningsOverviewResponse(
             .minus(partner.beanBalance),
         ).toNumber()
       : 0,
-    totalPromos: data.promoRecords.length,
-    chargedPromos,
+    totalPromos: data.totalPromos,
+    chargedPromos: data.chargedPromos,
     isPartner,
     pendingWithdrawals: data.pendingWithdrawals,
   };

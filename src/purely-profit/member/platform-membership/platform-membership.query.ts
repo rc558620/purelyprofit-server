@@ -19,6 +19,20 @@ import type {
 } from './platform-membership.types';
 
 /**
+ * 套餐目录进程内缓存。
+ *
+ * `loadPlanCatalog` 读取的 `membership_plan_settings` 行数固定（≤5 行）且极少变更，
+ * 但在会员详情 / 续费价格 / 记录构建等多个路径被高频调用。
+ * 加 30s TTL 进程内缓存后，热路径下不再每次都走 DB 往返。
+ * 写路径（管理端更新套餐价格）后最多延迟 30s 生效，可接受。
+ */
+const PLAN_CATALOG_CACHE_TTL_MS = 30_000;
+let planCatalogCache: {
+  value: MembershipPlanConfig[];
+  expiresAt: number;
+} | null = null;
+
+/**
  * 读取数据库当前时间（ms）；读取失败返回 null，由调用方自行回落。
  *
  * 为什么需要它：档案与订单的 `createdAt` 走 Prisma `@default(now())`，取的是
@@ -213,10 +227,18 @@ export async function getScopedStorePartnerApplicationOrThrow(
 export async function loadPlanCatalog(
   prismaExecutor: PrismaExecutor,
 ): Promise<MembershipPlanConfig[]> {
+  const now = Date.now();
+  if (planCatalogCache && planCatalogCache.expiresAt > now) {
+    return planCatalogCache.value;
+  }
+
   const settings = await loadMembershipPlanSettings(prismaExecutor);
-  return PLATFORM_MEMBERSHIP_PLAN_ORDER.map((planId) =>
+  const value = PLATFORM_MEMBERSHIP_PLAN_ORDER.map((planId) =>
     toPlanConfig(settings[planId]),
   );
+
+  planCatalogCache = { value, expiresAt: now + PLAN_CATALOG_CACHE_TTL_MS };
+  return value;
 }
 
 export async function loadMembershipPlanSettings(

@@ -152,9 +152,7 @@ describe('WithdrawalsService apply', () => {
     ).rejects.toThrow('已被会员待支付订单占用');
 
     // 可扣上限 = 提现额 + 占用额，回调生效时这 300 豆仍留在账户里
-    expect(
-      context.prismaService.storePartner.updateMany,
-    ).toHaveBeenCalledWith(
+    expect(context.prismaService.storePartner.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ beanBalance: { gte: 800 } }),
       }),

@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
-import { RedisService } from '../../redis/redis.service';
+import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
 import { PulseGrowthAccessService } from './growth-access.service';
 import {
   buildPulseGrowthEarningsLogsCacheKey,
@@ -15,12 +15,17 @@ describe('PulseGrowthEarningsService', () => {
   let service: PulseGrowthEarningsService;
 
   const prismaService = {};
-  const redisService = {
-    getJson: jest.fn(),
-    setJson: jest.fn(),
-  };
   const accessService = {
     resolveTargetStoreForGrowth: jest.fn(),
+  };
+
+  /**
+   * RefreshableCacheService mock：
+   * - 默认未命中缓存 → 执行 loadValue 并返回结果
+   * - 测试可通过 mockResolvedValue 让 getOrLoadRefreshableJson 直接返回缓存值
+   */
+  const refreshableCache = {
+    getOrLoadRefreshableJson: jest.fn(),
   };
 
   const user: AuthenticatedUser = {
@@ -39,12 +44,16 @@ describe('PulseGrowthEarningsService', () => {
   beforeEach(async () => {
     jest.restoreAllMocks();
     jest.clearAllMocks();
+    refreshableCache.getOrLoadRefreshableJson.mockReset();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PulseGrowthEarningsService,
         { provide: PrismaService, useValue: prismaService },
-        { provide: RedisService, useValue: redisService },
+        {
+          provide: RefreshableCacheService,
+          useValue: refreshableCache,
+        },
         { provide: PulseGrowthAccessService, useValue: accessService },
       ],
     }).compile();
@@ -53,6 +62,24 @@ describe('PulseGrowthEarningsService', () => {
       PulseGrowthEarningsService,
     );
   });
+
+  /**
+   * 模拟 RefreshableCacheService 行为：
+   * - options.loadValue 被调用时执行并返回结果
+   * - 可通过 cacheHitValue 让缓存直接命中
+   */
+  function mockRefreshableCache(cacheHitValue: unknown = null) {
+    refreshableCache.getOrLoadRefreshableJson.mockImplementation(
+      async (options: {
+        loadValue: () => Promise<unknown>;
+      }) => {
+        if (cacheHitValue !== null) {
+          return cacheHitValue;
+        }
+        return options.loadValue();
+      },
+    );
+  }
 
   it('getEarningsOverview 命中缓存时直接返回', async () => {
     const cached = {
@@ -68,23 +95,21 @@ describe('PulseGrowthEarningsService', () => {
       approvedPartners: [],
     };
     accessService.resolveTargetStoreForGrowth.mockResolvedValue({ id: 18 });
-    redisService.getJson.mockResolvedValue(cached);
+    mockRefreshableCache(cached);
     const querySpy = jest.spyOn(
       growthEarningsQuery,
       'queryEarningsOverviewData',
     );
 
     await expect(service.getEarningsOverview(user)).resolves.toEqual(cached);
-    expect(redisService.getJson).toHaveBeenCalledWith(
-      buildPulseGrowthEarningsOverviewCacheKey(18),
-    );
     expect(querySpy).not.toHaveBeenCalled();
   });
 
-  it('getEarningsOverview 未命中缓存时会查询并回填缓存', async () => {
+  it('getEarningsOverview 未命中缓存时会查询并返回', async () => {
     const overviewData = {
       partner: null,
-      promoRecords: [],
+      totalPromos: 0,
+      chargedPromos: 0,
       pendingWithdrawals: 1,
     };
     const mapped = {
@@ -100,7 +125,7 @@ describe('PulseGrowthEarningsService', () => {
       approvedPartners: [],
     };
     accessService.resolveTargetStoreForGrowth.mockResolvedValue({ id: 18 });
-    redisService.getJson.mockResolvedValue(null);
+    mockRefreshableCache(null);
     jest
       .spyOn(growthEarningsQuery, 'queryEarningsOverviewData')
       .mockResolvedValue(overviewData as never);
@@ -109,10 +134,10 @@ describe('PulseGrowthEarningsService', () => {
       .mockReturnValue(mapped as never);
 
     await expect(service.getEarningsOverview(user)).resolves.toEqual(mapped);
-    expect(redisService.setJson).toHaveBeenCalledWith(
-      buildPulseGrowthEarningsOverviewCacheKey(18),
-      mapped,
-      20,
+    expect(refreshableCache.getOrLoadRefreshableJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cacheKey: buildPulseGrowthEarningsOverviewCacheKey(18),
+      }),
     );
   });
 
@@ -129,29 +154,18 @@ describe('PulseGrowthEarningsService', () => {
       id: 18,
       ownerName: '张三',
     });
-    redisService.getJson.mockResolvedValue(cached);
-    const overviewSpy = jest.spyOn(
-      growthEarningsQuery,
-      'queryEarningsOverviewData',
-    );
+    mockRefreshableCache(cached);
+    const partnerSpy = jest.spyOn(growthEarningsQuery, 'queryEarningsPartner');
     const logsSpy = jest.spyOn(growthEarningsQuery, 'queryPartnerBeanLogs');
 
     await expect(
       service.getEarningsLogs(user, { type: 'earn' }),
     ).resolves.toEqual(cached);
-    expect(redisService.getJson).toHaveBeenCalledWith(
-      buildPulseGrowthEarningsLogsCacheKey(18, 'earn'),
-    );
-    expect(overviewSpy).not.toHaveBeenCalled();
+    expect(partnerSpy).not.toHaveBeenCalled();
     expect(logsSpy).not.toHaveBeenCalled();
   });
 
-  it('getEarningsLogs 未命中缓存时会查询并回填缓存', async () => {
-    const overviewData = {
-      partner: null,
-      promoRecords: [],
-      pendingWithdrawals: 0,
-    };
+  it('getEarningsLogs 未命中缓存时会查询并返回', async () => {
     const logs: Array<Record<string, unknown>> = [];
     const mapped = {
       approvedPartner: null,
@@ -165,10 +179,10 @@ describe('PulseGrowthEarningsService', () => {
       id: 18,
       ownerName: '张三',
     });
-    redisService.getJson.mockResolvedValue(null);
+    mockRefreshableCache(null);
     jest
-      .spyOn(growthEarningsQuery, 'queryEarningsOverviewData')
-      .mockResolvedValue(overviewData as never);
+      .spyOn(growthEarningsQuery, 'queryEarningsPartner')
+      .mockResolvedValue(null);
     jest
       .spyOn(growthEarningsQuery, 'queryPartnerBeanLogs')
       .mockResolvedValue(logs as never);
@@ -179,19 +193,14 @@ describe('PulseGrowthEarningsService', () => {
     await expect(
       service.getEarningsLogs(user, { type: 'withdraw' }),
     ).resolves.toEqual(mapped);
-    expect(redisService.setJson).toHaveBeenCalledWith(
-      buildPulseGrowthEarningsLogsCacheKey(18, 'withdraw'),
-      mapped,
-      20,
+    expect(refreshableCache.getOrLoadRefreshableJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cacheKey: buildPulseGrowthEarningsLogsCacheKey(18, 'withdraw'),
+      }),
     );
   });
 
   it('getEarningsLogs cursor 模式下跳过缓存并按游标查询下一页', async () => {
-    const overviewData = {
-      partner: null,
-      promoRecords: [],
-      pendingWithdrawals: 0,
-    };
     const logs: Array<Record<string, unknown>> = [];
     const mapped = {
       approvedPartner: null,
@@ -206,8 +215,8 @@ describe('PulseGrowthEarningsService', () => {
       ownerName: '张三',
     });
     jest
-      .spyOn(growthEarningsQuery, 'queryEarningsOverviewData')
-      .mockResolvedValue(overviewData as never);
+      .spyOn(growthEarningsQuery, 'queryEarningsPartner')
+      .mockResolvedValue(null);
     const logsSpy = jest
       .spyOn(growthEarningsQuery, 'queryPartnerBeanLogs')
       .mockResolvedValue(logs as never);
@@ -223,8 +232,7 @@ describe('PulseGrowthEarningsService', () => {
       }),
     ).resolves.toEqual(mapped);
 
-    expect(redisService.getJson).not.toHaveBeenCalled();
-    expect(redisService.setJson).not.toHaveBeenCalled();
+    expect(refreshableCache.getOrLoadRefreshableJson).not.toHaveBeenCalled();
     expect(logsSpy).toHaveBeenCalledWith(prismaService, {
       storeId: 18,
       typeFilter: 'spend',
@@ -235,7 +243,7 @@ describe('PulseGrowthEarningsService', () => {
       limit: 30,
     });
     expect(domainSpy).toHaveBeenCalledWith({
-      partner: overviewData.partner,
+      partner: null,
       logs,
       ownerName: '张三',
       limit: 30,

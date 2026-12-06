@@ -11,6 +11,7 @@ import type {
   DashboardRevenueTypeCountRow,
   DashboardRevenueTypeLabelRow,
 } from './dashboard.types';
+import type { RevenueTrendBucketRow } from './dashboard-revenue-detail.query';
 import type { PulseHomeRevenuePeriodValue } from './dto/pulse-dashboard-query.dto';
 import { formatDateLabel } from './dashboard-time.utils';
 import {
@@ -96,6 +97,23 @@ export function buildRevenueTypeDistributionFromPlanCounts(
   return mapRevenueTypeDistributionByCountMap(countMap, totalCount);
 }
 
+export function buildRevenueTypeDistributionFromLabelCounts(
+  rows: Array<{ typeLabel: string; count: number }>,
+): Array<{ label: string; value: number }> {
+  if (rows.length === 0) {
+    return REVENUE_TYPE_LABELS.map((label) => ({ label, value: 0 }));
+  }
+
+  const countMap = new Map<string, number>();
+  let totalCount = 0;
+  for (const row of rows) {
+    countMap.set(row.typeLabel, (countMap.get(row.typeLabel) ?? 0) + row.count);
+    totalCount += row.count;
+  }
+
+  return mapRevenueTypeDistributionByCountMap(countMap, totalCount);
+}
+
 export function buildRevenueTrend(
   orders: DashboardRevenueOrderRow[],
   displayPeriod: PulseHomeRevenuePeriodValue,
@@ -131,6 +149,39 @@ export function buildRevenueTrend(
   };
 }
 
+/**
+ * 从 SQL 分桶结果构建趋势 DTO。
+ *
+ * 与 {@link buildRevenueTrend} 的区别：输入已经是库侧聚合好的桶，
+ * 不再需要在 Node 里逐行归桶。桶粒度由调用方在 SQL 侧决定。
+ */
+export function buildRevenueTrendFromBuckets(
+  buckets: RevenueTrendBucketRow[],
+  displayPeriod: PulseHomeRevenuePeriodValue,
+  amountMapper: (amount: number) => number = (amount) => amount,
+): { dates: string[]; values: number[]; valuesDisplay: string[] } {
+  const sorted = [...buckets].sort(
+    (left, right) => left.bucketMs - right.bucketMs,
+  );
+
+  const dates: string[] = [];
+  const values: number[] = [];
+  const valuesDisplay: string[] = [];
+
+  for (const bucket of sorted) {
+    const date = new Date(bucket.bucketMs);
+    const label =
+      displayPeriod === 'today'
+        ? `${String(getShanghaiHour(date.getTime())).padStart(2, '0')}:00`
+        : formatDateLabel(date);
+    dates.push(label);
+    values.push(amountMapper(bucket.amount));
+    valuesDisplay.push(toRevenueAmountDisplay(bucket.amount));
+  }
+
+  return { dates, values, valuesDisplay };
+}
+
 export function calcRevenuePeakAmount(
   orders: DashboardRevenueOrderRow[],
   amountMapper: (amount: number) => number = (amount) => amount,
@@ -142,6 +193,22 @@ export function calcRevenuePeakAmount(
   }
 
   return amountMapper(Math.max(0, ...dailyTotals.values()));
+}
+
+/**
+ * 从按天分桶的结果计算峰值金额。
+ *
+ * 输入必须是按天粒度分桶的 SQL 聚合行。
+ */
+export function calcRevenuePeakFromBuckets(
+  buckets: RevenueTrendBucketRow[],
+  amountMapper: (amount: number) => number = (amount) => amount,
+): number {
+  if (buckets.length === 0) {
+    return amountMapper(0);
+  }
+
+  return amountMapper(Math.max(...buckets.map((b) => b.amount)));
 }
 
 export function formatHourMinute(date: Date): string {

@@ -20,6 +20,9 @@ describe('SalesRecordCreateFlowService', () => {
     financeCashFlowRecord: {
       create: jest.fn(),
     },
+    storeMemberMetric: {
+      upsert: jest.fn().mockResolvedValue({}),
+    },
   };
 
   const prismaService = {

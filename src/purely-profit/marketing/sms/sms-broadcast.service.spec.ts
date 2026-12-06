@@ -41,6 +41,8 @@ describe('SmsBroadcastService', () => {
       findMany: jest.Mock;
       groupBy: jest.Mock;
     };
+    /** 派发结果按批写回：`UPDATE ... FROM (VALUES ...)` */
+    $executeRaw: jest.Mock;
     $transaction: jest.Mock;
   };
   let tx: TxClient;
@@ -113,6 +115,7 @@ describe('SmsBroadcastService', () => {
           .fn()
           .mockResolvedValue([{ status: 'success', _count: { _all: 20 } }]),
       },
+      $executeRaw: jest.fn().mockResolvedValue(20),
       $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
     };
 

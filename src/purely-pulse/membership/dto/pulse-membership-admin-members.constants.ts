@@ -78,6 +78,23 @@ export const PULSE_ADMIN_MEMBER_LIST_MAX_PAGE_SIZE = 100;
 /** 会员列表默认单页条数。 */
 export const PULSE_ADMIN_MEMBER_LIST_DEFAULT_PAGE_SIZE = 20;
 
+/**
+ * 会员列表页码上限。
+ *
+ * OFFSET 分页下 `page=100000` 会让数据库丢弃近百万行再返回一页；
+ * 门店总数远小于 500 × pageSize（500 × 100 = 50000），这里直接拒绝越界页码，
+ * 避免恶意深翻页把数据库拖慢。与 revenue-detail 的 MAX_PAGE 同口径。
+ */
+export const PULSE_ADMIN_MEMBER_LIST_MAX_PAGE = 500;
+
+/* ────────────────── 详情历史记录 ────────────────── */
+
+/**
+ * 会员详情单个 tab 返回的历史记录上限。
+ * 计数走独立聚合，列表只保最近 N 条，避免老门店把全部历史拉回内存。
+ */
+export const PULSE_ADMIN_MEMBER_HISTORY_LIMIT = 100;
+
 /* ────────────────── 列表筛选 ────────────────── */
 
 /**
@@ -123,7 +140,8 @@ export type PulseMemberFilterExpiryValue =
  * 会员列表排序字段（对齐前端 MemberSortBy）
  *
  * - default：不按指标排序，维持既有的「门店 id 升序」稳定顺序
- * - revenue：按门店累计营业额排序（`sale_orders.total_revenue` 求和，单位分）
+ * - revenue：按门店累计营业额排序（单位分，读 `store_member_metrics` 物化值，
+ *   由建单 / 删单增量维护，不再对全历史 `sale_orders` 求和）
  * - memberCount：按门店在 purelyClub 的 C 端会员数排序（`marketing_customers` 计数）
  */
 export const PULSE_MEMBER_SORT_BY_VALUES = [

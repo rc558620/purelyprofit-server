@@ -17,21 +17,15 @@ describe('PulseMembershipService ledger', () => {
       store: null,
       source: null,
     });
-    context.prismaService.storeMembershipProfile.findMany.mockResolvedValue([
-      {
-        storeId: 18,
-        currentPlanId: 'quarterly',
-        expiresAt: new Date('2027-05-21T10:00:00.000Z'),
-        totalPoints: 120,
-        availablePoints: 80,
-      },
-      {
-        storeId: 19,
-        currentPlanId: null,
-        expiresAt: null,
-        totalPoints: 40,
-        availablePoints: 10,
-      },
+    context.prismaService.storeMembershipProfile.aggregate.mockResolvedValue({
+      _sum: { totalPoints: 160, availablePoints: 90 },
+    });
+    context.prismaService.storeMembershipProfile.findFirst.mockResolvedValue({
+      id: 18,
+    });
+    context.prismaService.storeMembershipPointsLog.groupBy.mockResolvedValue([
+      { changeType: 'increase', _sum: { changeAmount: 100 } },
+      { changeType: 'decrease', _sum: { changeAmount: 30 } },
     ]);
     context.prismaService.storeMembershipPointsLog.findMany.mockResolvedValue([
       {
@@ -60,7 +54,7 @@ describe('PulseMembershipService ledger', () => {
       context.pulseStoreContextService.resolveTargetStore,
     ).toHaveBeenCalledWith(context.user);
     expect(
-      context.prismaService.storeMembershipProfile.findMany,
+      context.prismaService.storeMembershipProfile.aggregate,
     ).toHaveBeenCalledWith({
       where: {
         store: {
@@ -71,13 +65,22 @@ describe('PulseMembershipService ledger', () => {
           },
         },
       },
-      select: {
-        storeId: true,
-        currentPlanId: true,
-        expiresAt: true,
-        totalPoints: true,
-        availablePoints: true,
+      _sum: { totalPoints: true, availablePoints: true },
+    });
+    expect(
+      context.prismaService.storeMembershipProfile.findFirst,
+    ).toHaveBeenCalledWith({
+      where: {
+        store: {
+          owner: {
+            email: {
+              notIn: ['dev@example.com'],
+            },
+          },
+        },
+        expiresAt: { gt: expect.any(Date) },
       },
+      select: { id: true },
     });
     expect(
       context.prismaService.storeMembershipPointsLog.findMany,
@@ -101,6 +104,7 @@ describe('PulseMembershipService ledger', () => {
         createdAt: true,
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 51,
     });
     expect(result).toEqual({
       memberInfo: {
@@ -140,6 +144,8 @@ describe('PulseMembershipService ledger', () => {
           expireAt: undefined,
         },
       ],
+      hasMore: false,
+      nextCursor: null,
     });
   });
 
@@ -148,20 +154,13 @@ describe('PulseMembershipService ledger', () => {
       store: null,
       source: null,
     });
-    context.prismaService.storePartner.findMany.mockResolvedValue([
-      {
-        status: 'approved',
-        beanBalance: 12,
-        totalEarnedBeans: 30,
-        totalWithdrawnBeans: 5,
+    context.prismaService.storePartner.aggregate.mockResolvedValue({
+      _sum: {
+        beanBalance: 20,
+        totalEarnedBeans: 50,
+        totalWithdrawnBeans: 8,
       },
-      {
-        status: 'approved',
-        beanBalance: 8,
-        totalEarnedBeans: 20,
-        totalWithdrawnBeans: 3,
-      },
-    ]);
+    });
     context.prismaService.storePartnerBeanLog.findMany.mockResolvedValue([
       {
         id: 11,
@@ -194,7 +193,7 @@ describe('PulseMembershipService ledger', () => {
     expect(
       context.pulseStoreContextService.resolveTargetStore,
     ).toHaveBeenCalledWith(context.user);
-    expect(context.prismaService.storePartner.findMany).toHaveBeenCalledWith({
+    expect(context.prismaService.storePartner.aggregate).toHaveBeenCalledWith({
       where: {
         deletedAt: null,
         status: 'approved',
@@ -206,8 +205,7 @@ describe('PulseMembershipService ledger', () => {
           },
         },
       },
-      select: {
-        status: true,
+      _sum: {
         beanBalance: true,
         totalEarnedBeans: true,
         totalWithdrawnBeans: true,
@@ -236,6 +234,7 @@ describe('PulseMembershipService ledger', () => {
         createdAt: true,
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 51,
     });
     expect(
       context.prismaService.partnerWithdrawal.aggregate,
@@ -286,6 +285,8 @@ describe('PulseMembershipService ledger', () => {
           createdAt: new Date('2026-05-20T10:00:00.000Z').getTime(),
         },
       ],
+      hasMore: false,
+      nextCursor: null,
     });
   });
 });

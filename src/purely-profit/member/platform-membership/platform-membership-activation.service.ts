@@ -14,6 +14,7 @@ import {
   resolveMembershipExpiry,
 } from './membership-expiry.utils';
 import { requirePlan } from './platform-membership.query';
+import { recordStoreWechatRecharge } from './store-member-metric.query';
 import type {
   PrismaExecutor,
   StoreMembershipOrderRecord,
@@ -124,6 +125,13 @@ export class PlatformMembershipActivationService {
     await this.writePointsLogs(tx, params, bonusPoints, plan.name);
 
     const order = await this.writeOrder(tx, params, plan.name, now);
+    // 订单置 paid 与累计充值指标必须在同一事务：指标漏记会让会员列表
+    // 永久少这一笔充值（列表 / 详情都读物化指标，不再回算历史订单）。
+    await recordStoreWechatRecharge(tx, {
+      storeId: params.storeId,
+      amountFen: params.finalAmount,
+      paidAt: now,
+    });
 
     this.logger.log(
       `[会员生效] storeId=${params.storeId} planId=${plan.id} orderId=${order.id} amountFen=${params.finalAmount}`,

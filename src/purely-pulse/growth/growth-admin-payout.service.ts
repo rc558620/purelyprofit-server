@@ -167,14 +167,12 @@ export class PulseGrowthAdminPayoutService {
       this.cacheInvalidatorService.invalidatePulseGrowthEarnings(storeId),
       this.cacheInvalidatorService.invalidatePulseDashboardHome(),
       this.cacheInvalidatorService.invalidatePulseDashboardRevenueDetail(),
-      this.cacheInvalidatorService.invalidatePulseDashboardOverview(storeId),
-      this.cacheInvalidatorService.invalidatePulseSessionNotification(storeId),
-      this.cacheInvalidatorService.invalidatePulseSessionBootstrap(storeId),
-      this.cacheInvalidatorService.invalidatePulseOnboardingStatus(storeId),
       // 打款/驳回会改动 partner_withdrawals 与合伙人豆余额，
       // 商家端提现列表、汇总、豆子中心与合伙人资料共用同一份数据，必须一并失效。
       this.cacheInvalidatorService.invalidateWithdrawalsDerived(storeId),
       this.cacheInvalidatorService.invalidatePlatformMembershipDerived(storeId),
+      // 该调用已包含 overview / session notification / bootstrap / onboarding 四项，
+      // 不要再单独重复调用，否则同一批 pattern 会被 SCAN 两遍。
       this.cacheInvalidatorService.invalidateDashboardAndPulseSession(storeId),
     ]);
   }

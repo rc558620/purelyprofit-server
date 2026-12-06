@@ -21,19 +21,47 @@ describe('PulseDashboardHomeService', () => {
       findMany: jest.fn(),
       count: jest.fn(),
       groupBy: jest.fn(),
+      aggregate: jest.fn(),
     },
     storeMembershipPromoRecord: {
       aggregate: jest.fn(),
-    },
-    user: {
-      count: jest.fn(),
-      findMany: jest.fn(),
     },
   };
 
   const refreshableCache = {
     getOrLoadRefreshableJson: jest.fn(),
   };
+
+  // $queryRaw 现已承载四类查询（合伙人排行 / 营收趋势 / 在线标量 / 在线分桶），
+  // 统一按 SQL 文本分流，避免用例之间相互覆盖。
+  let partnerTopRows: unknown[] = [];
+  let revenueTrendRows: unknown[] = [];
+  let onlineCountRows: unknown[] = [];
+  let onlineBucketRows: unknown[] = [];
+
+  const readSqlText = (first: unknown): string => {
+    if (typeof first === 'object' && first !== null && 'text' in first) {
+      return String((first as { text: string }).text);
+    }
+    return Array.isArray(first) ? first.join(' ') : String(first);
+  };
+
+  const toJson = (value: unknown): string =>
+    JSON.stringify(value, (_key, item: unknown) =>
+      typeof item === 'bigint' ? item.toString() : item,
+    );
+
+  /** 把每次 $queryRaw 的 SQL 与参数序列化成可断言字符串。 */
+  const serializeRawCalls = (): string[] =>
+    prismaService.$queryRaw.mock.calls.map((call: unknown[]) => {
+      const [first, ...rest] = call;
+      if (typeof first === 'object' && first !== null && 'text' in first) {
+        return `${(first as { text: string }).text} ${toJson(
+          (first as { values?: unknown[] }).values ?? [],
+        )}`;
+      }
+      return `${readSqlText(first)} ${toJson(rest)}`;
+    });
 
   const user: AuthenticatedUser = {
     id: 101,
@@ -68,8 +96,27 @@ describe('PulseDashboardHomeService', () => {
   beforeEach(async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-05-30T12:00:00.000Z'));
     jest.clearAllMocks();
-    // 在线统计默认无人在线，避免各用例都要显式桩 user 查询
-    prismaService.user.findMany.mockResolvedValue([]);
+    partnerTopRows = [];
+    revenueTrendRows = [];
+    onlineCountRows = [];
+    onlineBucketRows = [];
+    prismaService.storeMembershipOrder.aggregate.mockResolvedValue({
+      _sum: { amount: 0 },
+    });
+    prismaService.storeMembershipOrder.groupBy.mockResolvedValue([]);
+    prismaService.$queryRaw.mockImplementation((first: unknown) => {
+      const sqlText = readSqlText(first);
+      if (sqlText.includes('store_partners')) {
+        return Promise.resolve(partnerTopRows);
+      }
+      if (sqlText.includes('store_membership_orders')) {
+        return Promise.resolve(revenueTrendRows);
+      }
+      if (sqlText.includes('FILTER')) {
+        return Promise.resolve(onlineCountRows);
+      }
+      return Promise.resolve(onlineBucketRows);
+    });
     refreshableCache.getOrLoadRefreshableJson.mockImplementation(
       async ({ loadValue }: { loadValue: () => Promise<unknown> }) =>
         loadValue(),
@@ -127,24 +174,15 @@ describe('PulseDashboardHomeService', () => {
       .mockResolvedValueOnce(1)
       .mockResolvedValueOnce(1);
     prismaService.storePartnerApplication.count.mockResolvedValue(3);
-    prismaService.storeMembershipOrder.findMany.mockResolvedValue([
-      {
-        amount: 1000,
-        planId: 'monthly',
-        createdAt: new Date('2026-05-29T10:00:00.000Z'),
-      },
-      {
-        amount: 3000,
-        planId: 'quarterly',
-        createdAt: new Date('2026-05-30T09:00:00.000Z'),
-      },
-      {
-        amount: 2000,
-        planId: 'monthly',
-        createdAt: new Date('2026-05-30T11:00:00.000Z'),
-      },
+    revenueTrendRows = [
+      { bucketMs: Date.parse('2026-05-28T16:00:00.000Z'), amount: 1000 },
+      { bucketMs: Date.parse('2026-05-29T16:00:00.000Z'), amount: 5000 },
+    ];
+    prismaService.storeMembershipOrder.groupBy.mockResolvedValue([
+      { planId: 'monthly', _count: { _all: 2 } },
+      { planId: 'quarterly', _count: { _all: 1 } },
     ]);
-    prismaService.$queryRaw.mockResolvedValue([
+    partnerTopRows = [
       {
         id: 11,
         name: '张三',
@@ -159,20 +197,20 @@ describe('PulseDashboardHomeService', () => {
         orders: 1,
         revenue: 1000,
       },
-    ]);
+    ];
     prismaService.storeMembershipPromoRecord.aggregate.mockResolvedValue({
       _count: { _all: 3 },
       _sum: { chargedAmount: 6000 },
     });
     prismaService.storeMembershipOrder.count.mockResolvedValue(25);
-    prismaService.storeMembershipOrder.groupBy.mockResolvedValue([
-      { planId: 'monthly', _count: { _all: 2 } },
-      { planId: 'quarterly', _count: { _all: 1 } },
-    ]);
 
     const result = await service.getHome(user, { revenuePeriod: 'month' });
 
-    expect(prismaService.storeMembershipOrder.groupBy).toHaveBeenCalled();
+    // 分档统计下推 groupBy，趋势下推 SQL 分桶，不再把订单行读回内存
+    expect(prismaService.storeMembershipOrder.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({ by: ['planId'] }),
+    );
+    expect(prismaService.storeMembershipOrder.findMany).not.toHaveBeenCalled();
     expect(prismaService.$queryRaw).toHaveBeenCalled();
     expect(result.partnerTop).toEqual([
       {
@@ -212,60 +250,28 @@ describe('PulseDashboardHomeService', () => {
     // 冻结时间 2026-05-30T12:00Z；上海时区今日起点 = 05-29T16:00Z，昨日起点 = 05-28T16:00Z
     // 趋势窗口 = 最近 10 小时 = [05-30T02:00Z, 05-30T12:00Z)
     // 实时在线窗口 = [05-30T11:50Z, ∞)
-    prismaService.user.findMany.mockResolvedValue([
-      // 在线窗口内：2 个商家端（含历史 phone_ 前缀）+ 1 个个人端
-      {
-        lastActiveAt: new Date('2026-05-30T11:55:00.000Z'),
-        email: 'profit_phone_13800138000@purelyprofit.local',
-      },
-      {
-        lastActiveAt: new Date('2026-05-30T11:52:00.000Z'),
-        email: 'phone_13900139000@purelyprofit.local',
-      },
-      {
-        lastActiveAt: new Date('2026-05-30T11:51:00.000Z'),
-        email: 'club_phone_13700137000@purelyprofit.local',
-      },
-      // 今日活跃但已滑出在线窗口
-      {
-        lastActiveAt: new Date('2026-05-30T11:10:00.000Z'),
-        email: 'profit_phone_13600136000@purelyprofit.local',
-      },
-      {
-        lastActiveAt: new Date('2026-05-30T02:30:00.000Z'),
-        email: 'club_wechat_openid_1@purelyprofit.local',
-      },
-      {
-        lastActiveAt: new Date('2026-05-29T20:00:00.000Z'),
-        email: 'profit_phone_13500135000@purelyprofit.local',
-      },
-      {
-        lastActiveAt: new Date('2026-05-29T10:00:00.000Z'),
-        email: 'profit_phone_13400134000@purelyprofit.local',
-      },
-    ]);
+    // 库内已聚合为标量 + 小时桶，这里只验证展示层组装
+    onlineCountRows = [
+      { onlineTotal: 3, onlineClub: 1, todayActive: 6, yesterdayActive: 1 },
+    ];
+    onlineBucketRows = [
+      { todayBucket: 10, trendBucket: 0, count: 1 },
+      { todayBucket: 11, trendBucket: 9, count: 4 },
+    ];
     prismaService.storePartner.count
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(0);
     prismaService.storePartnerApplication.count.mockResolvedValue(0);
-    prismaService.storeMembershipOrder.findMany.mockResolvedValue([]);
-    prismaService.$queryRaw.mockResolvedValue([]);
     prismaService.storeMembershipPromoRecord.aggregate.mockResolvedValue({
       _count: { _all: 0 },
       _sum: { chargedAmount: 0 },
     });
-    prismaService.storeMembershipOrder.groupBy.mockResolvedValue([]);
 
     const result = await service.getHome(user, {});
 
-    // 趋势 / 环比 / 实时在线三个窗口取并集，一次查询拿全
-    expect(prismaService.user.findMany).toHaveBeenCalledWith({
-      where: {
-        lastActiveAt: { gte: new Date('2026-05-28T16:00:00.000Z') },
-      },
-      select: { lastActiveAt: true, email: true },
-    });
+    // 在线统计不再把活跃账号行读回 Node：走 $queryRaw 聚合
+    expect(serializeRawCalls().join('\n')).toContain('FILTER');
     // 今日 6 人活跃、昨日 1 人 → 环比 (6-1)/1 = 500%
     // 今日小时桶：11:00-12:00 有 4 人（峰值）
     expect(result.online).toEqual({
@@ -382,37 +388,27 @@ describe('PulseDashboardHomeService', () => {
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(0);
     prismaService.storePartnerApplication.count.mockResolvedValue(0);
-    prismaService.storeMembershipOrder.findMany.mockResolvedValue([]);
-    prismaService.$queryRaw.mockResolvedValue([]);
     prismaService.storeMembershipPromoRecord.aggregate.mockResolvedValue({
       _count: { _all: 0 },
       _sum: { chargedAmount: 0 },
     });
-    prismaService.storeMembershipOrder.groupBy.mockResolvedValue([]);
 
     const result = await service.getHome(user, {
       revenuePeriod: 'month',
       customDate: '2026-05-21',
     });
 
-    // 订单查询范围 = 所选当日 ∪ 前一天；上海时区下 05-21 = [05-20T16:00Z, 05-21T15:59:59.999Z]
-    expect(prismaService.storeMembershipOrder.findMany).toHaveBeenCalledWith(
+    // 上海时区下 05-21 = [05-20T16:00Z, 05-21T15:59:59.999Z]
+    // 趋势 SQL 只扫当前日；环比金额由 aggregate 单独取前一天
+    const rawSql = serializeRawCalls().join('\n');
+    expect(rawSql).toContain('2026-05-20T16:00:00.000Z');
+    expect(rawSql).toContain('2026-05-21T15:59:59.999Z');
+    expect(prismaService.storeMembershipOrder.aggregate).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
           createdAt: {
             gte: new Date('2026-05-19T16:00:00.000Z'),
-            lte: new Date('2026-05-21T15:59:59.999Z'),
-          },
-        }),
-      }),
-    );
-    // 趋势只统计所选当日，不含环比日
-    expect(prismaService.storeMembershipOrder.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          createdAt: {
-            gte: new Date('2026-05-20T16:00:00.000Z'),
-            lte: new Date('2026-05-21T15:59:59.999Z'),
+            lte: new Date('2026-05-20T15:59:59.999Z'),
           },
         }),
       }),

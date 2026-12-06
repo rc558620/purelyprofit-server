@@ -23,6 +23,8 @@ describe('PulseStoreContextService', () => {
     get: jest.fn(),
     set: jest.fn(),
     del: jest.fn(),
+    getJson: jest.fn(),
+    setJson: jest.fn(),
   };
 
   const developerUser: AuthenticatedUser = {
@@ -67,6 +69,9 @@ describe('PulseStoreContextService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    // 门店摘要缓存默认未命中，走库并回填
+    redisService.getJson.mockResolvedValue(null);
+    redisService.setJson.mockResolvedValue(undefined);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -77,6 +82,44 @@ describe('PulseStoreContextService', () => {
     }).compile();
 
     service = module.get<PulseStoreContextService>(PulseStoreContextService);
+  });
+
+  it('门店摘要命中缓存时不再回表查门店', async () => {
+    redisService.get.mockResolvedValue('18');
+    redisService.getJson.mockResolvedValue({
+      id: 18,
+      name: '纯利宝南山店',
+      address: '深圳市南山区科技园',
+      contactPhone: '0755-12345678',
+      ownerId: 301,
+      ownerName: '张三',
+    });
+
+    await expect(service.resolveTargetStore(memberUser)).resolves.toEqual({
+      store: {
+        id: 18,
+        name: '纯利宝南山店',
+        address: '深圳市南山区科技园',
+        contactPhone: '0755-12345678',
+        ownerId: 301,
+        ownerName: '张三',
+      },
+      source: 'selected',
+    });
+    expect(redisService.getJson).toHaveBeenCalledWith('pulse:store-summary:18');
+    expect(prismaService.store.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('门店摘要未命中时回表并写入 60s 缓存', async () => {
+    prismaService.store.findUnique.mockResolvedValue(createStoreRow());
+
+    await service.resolveTargetStore(memberUser, { requestedStoreId: 18 });
+
+    expect(redisService.setJson).toHaveBeenCalledWith(
+      'pulse:store-summary:18',
+      expect.objectContaining({ id: 18, ownerName: '张三' }),
+      60,
+    );
   });
 
   it('resolveTargetStore 在请求显式门店时返回 requested 并持久化选择', async () => {

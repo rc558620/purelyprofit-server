@@ -6,11 +6,13 @@ import {
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import type { ApplyWithdrawalResponseDto } from '../../purely-profit/member/withdrawals/dto/withdrawal-response.dto';
 import { PrismaService } from '../../prisma/prisma.service';
+import { buildCacheRefreshTaskKey } from '../../redis/keys';
+import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
 import {
   buildPulseGrowthEarningsLogsCacheKey,
   buildPulseGrowthEarningsOverviewCacheKey,
+  buildPulseGrowthEarningsVersionKey,
 } from '../pulse.cache-keys';
-import { RedisService } from '../../redis/redis.service';
 import {
   PULSE_EARNINGS_LOG_DEFAULT_LIMIT,
   type GetPulseEarningsLogsQueryDto,
@@ -29,11 +31,13 @@ import {
 } from './growth-earnings.domain';
 import {
   queryEarningsOverviewData,
+  queryEarningsPartner,
   queryPartnerBeanLogs,
   queryWithdrawalAccountPartner,
 } from './growth-earnings.query';
 
 const PULSE_GROWTH_EARNINGS_CACHE_TTL_SECONDS = 20;
+const PULSE_GROWTH_EARNINGS_REFRESH_AFTER_MS = 10_000;
 /** 非分页兼容模式下的默认查询上限，防止全量加载 */
 const PULSE_EARNINGS_COMPAT_DEFAULT_LIMIT = 200;
 
@@ -41,7 +45,7 @@ const PULSE_EARNINGS_COMPAT_DEFAULT_LIMIT = 200;
 export class PulseGrowthEarningsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly redisService: RedisService,
+    private readonly refreshableCache: RefreshableCacheService,
     private readonly accessService: PulseGrowthAccessService,
   ) {}
 
@@ -50,23 +54,23 @@ export class PulseGrowthEarningsService {
   ): Promise<PulseEarningsOverviewResponseDto> {
     const store = await this.accessService.resolveTargetStoreForGrowth(user);
     const cacheKey = buildPulseGrowthEarningsOverviewCacheKey(store.id);
-    const cachedResponse =
-      await this.redisService.getJson<PulseEarningsOverviewResponseDto>(
+
+    return this.refreshableCache.getOrLoadRefreshableJson<PulseEarningsOverviewResponseDto>(
+      {
         cacheKey,
-      );
-    if (cachedResponse !== null) {
-      return cachedResponse;
-    }
-
-    const overviewData = await queryEarningsOverviewData(this.prisma, store.id);
-    const response = buildEarningsOverviewResponse(overviewData);
-    await this.redisService.setJson(
-      cacheKey,
-      response,
-      PULSE_GROWTH_EARNINGS_CACHE_TTL_SECONDS,
+        taskKey: buildCacheRefreshTaskKey(cacheKey),
+        versionKey: buildPulseGrowthEarningsVersionKey(store.id),
+        ttlSeconds: PULSE_GROWTH_EARNINGS_CACHE_TTL_SECONDS,
+        refreshAfterMs: PULSE_GROWTH_EARNINGS_REFRESH_AFTER_MS,
+        loadValue: async () => {
+          const overviewData = await queryEarningsOverviewData(
+            this.prisma,
+            store.id,
+          );
+          return buildEarningsOverviewResponse(overviewData);
+        },
+      },
     );
-
-    return response;
   }
 
   async getEarningsLogs(
@@ -80,8 +84,10 @@ export class PulseGrowthEarningsService {
       return this.getCachedEarningsLogs(store.id, store.ownerName, typeFilter);
     }
 
-    const [overviewData, logs] = await Promise.all([
-      queryEarningsOverviewData(this.prisma, store.id),
+    // 流水分页只需要合伙人快照：不带游标的兼容路径走缓存，
+    // 带游标时逐页查询，两者都没必要把整店推广记录拉回来。
+    const [partner, logs] = await Promise.all([
+      queryEarningsPartner(this.prisma, store.id),
       queryPartnerBeanLogs(this.prisma, {
         storeId: store.id,
         typeFilter,
@@ -91,7 +97,7 @@ export class PulseGrowthEarningsService {
     ]);
 
     return buildEarningsLogsResponse({
-      partner: overviewData.partner,
+      partner,
       logs,
       ownerName: store.ownerName,
       limit: cursorPagination.limit,
@@ -104,33 +110,32 @@ export class PulseGrowthEarningsService {
     typeFilter: PulseEarningsLogTypeValue,
   ): Promise<PulseEarningsLogsResponseDto> {
     const cacheKey = buildPulseGrowthEarningsLogsCacheKey(storeId, typeFilter);
-    const cachedResponse =
-      await this.redisService.getJson<PulseEarningsLogsResponseDto>(cacheKey);
-    if (cachedResponse !== null) {
-      return cachedResponse;
-    }
 
-    const [overviewData, logs] = await Promise.all([
-      queryEarningsOverviewData(this.prisma, storeId),
-      queryPartnerBeanLogs(this.prisma, {
-        storeId,
-        typeFilter,
-        limit: PULSE_EARNINGS_COMPAT_DEFAULT_LIMIT,
-      }),
-    ]);
-    const response = buildEarningsLogsResponse({
-      partner: overviewData.partner,
-      logs,
-      ownerName,
-      limit: PULSE_EARNINGS_COMPAT_DEFAULT_LIMIT,
-    });
-    await this.redisService.setJson(
-      cacheKey,
-      response,
-      PULSE_GROWTH_EARNINGS_CACHE_TTL_SECONDS,
+    return this.refreshableCache.getOrLoadRefreshableJson<PulseEarningsLogsResponseDto>(
+      {
+        cacheKey,
+        taskKey: buildCacheRefreshTaskKey(cacheKey),
+        versionKey: buildPulseGrowthEarningsVersionKey(storeId),
+        ttlSeconds: PULSE_GROWTH_EARNINGS_CACHE_TTL_SECONDS,
+        refreshAfterMs: PULSE_GROWTH_EARNINGS_REFRESH_AFTER_MS,
+        loadValue: async () => {
+          const [partner, logs] = await Promise.all([
+            queryEarningsPartner(this.prisma, storeId),
+            queryPartnerBeanLogs(this.prisma, {
+              storeId,
+              typeFilter,
+              limit: PULSE_EARNINGS_COMPAT_DEFAULT_LIMIT,
+            }),
+          ]);
+          return buildEarningsLogsResponse({
+            partner,
+            logs,
+            ownerName,
+            limit: PULSE_EARNINGS_COMPAT_DEFAULT_LIMIT,
+          });
+        },
+      },
     );
-
-    return response;
   }
 
   private resolveLogsCursorPagination(query: GetPulseEarningsLogsQueryDto): {

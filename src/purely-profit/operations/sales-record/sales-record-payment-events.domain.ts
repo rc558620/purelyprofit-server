@@ -22,7 +22,8 @@ interface VoucherPrepaidSource {
  * 错标成「开台券 团购」并多出「券面金额」。因此必须有券标识才认定为券预付。
  */
 export function isVoucherPrepaidOrder(order: VoucherPrepaidSource): boolean {
-  if (String(order.customerPaymentMethod ?? '') === 'groupon_voucher') return true;
+  if (String(order.customerPaymentMethod ?? '') === 'groupon_voucher')
+    return true;
   if (order.voucherCode || order.voucherPlatform) return true;
   return order.spaceSession?.prepaidCustomerPaymentMethod === 'groupon_voucher';
 }

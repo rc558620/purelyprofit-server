@@ -61,6 +61,14 @@ model StoreMembershipOrder {
   @@index([storeId, createdAt])
   @@index([profileId, createdAt])
   @@index([storeId, status, createdAt])
+  /// 会员列表 / 记录页按支付渠道区分「真实充值」与「后台赠送」，
+  /// 现有 [storeId, status, createdAt] 缺 paymentChannel，只能回表过滤。
+  @@index([storeId, status, paymentChannel, createdAt(sort: Desc), id(sort: Desc)], map: "idx_store_membership_orders_store_status_channel_created_at")
+  /// Pulse 平台级营收聚合不带 storeId 前导，按 status + createdAt 收敛
+  @@index([status, createdAt], map: "idx_store_membership_orders_status_created_at")
+  /// 平台级营收明细游标分页：WHERE status = ? ORDER BY created_at DESC, id DESC。
+  /// 上面的 [status, created_at] 缺 id 兜底，同秒多行要额外排序。
+  @@index([status, createdAt(sort: Desc), id(sort: Desc)], map: "idx_store_membership_orders_status_created_id")
   @@map("store_membership_orders")
 }
 
@@ -153,6 +161,9 @@ model StoreMembershipPointsLog {
   @@index([storeId, createdAt])
   @@index([profileId, createdAt])
   @@index([source, createdAt])
+  /// 门店级积分流水游标分页：ORDER BY created_at DESC, id DESC 取一页。
+  /// 现有 [storeId, createdAt] 缺 id 第二排序键，同秒多行需额外排序。
+  @@index([storeId, createdAt(sort: Desc), id(sort: Desc)], map: "idx_store_membership_points_logs_store_created_id")
   @@map("store_membership_points_logs")
 }
 
@@ -175,8 +186,15 @@ model StoreMembershipPromoRecord {
   store         Store                @relation(fields: [storeId], references: [id])
 
   @@index([storeId, hasCharged, registeredAt])
+  /// 推广详情把成交日期下推 SQL 后，按门店取 chargedAt 区间
+  @@index([storeId, hasCharged, chargedAt], map: "idx_store_membership_promo_records_store_charged_at")
+  /// 收益侧按合伙人取成交区间（无 storeId 前导）
+  @@index([partnerId, hasCharged, chargedAt], map: "idx_store_membership_promo_records_partner_charged_at")
   @@index([chargedAt])
   @@index([partnerId, registeredAt])
+  /// 首页「累计推广订单 / 累计充值」全表聚合：部分索引只覆盖已成交行，
+  /// 支持 COUNT(*) + SUM(charged_amount) 的 index-only scan。
+  @@index([chargedAmount], map: "idx_store_membership_promo_records_charged_amount", where: raw("(has_charged = true)"))
   @@map("store_membership_promo_records")
 }
 

@@ -110,6 +110,10 @@ export class CacheInvalidatorService {
     await this.pulseInvalidator.invalidatePulseGrowthAdminQueries();
   }
 
+  async invalidatePulseMembershipAdminMemberList(): Promise<void> {
+    await this.pulseInvalidator.invalidatePulseMembershipAdminMemberList();
+  }
+
   async invalidatePulseSessionNotification(storeId: number): Promise<void> {
     await this.pulseInvalidator.invalidatePulseSessionNotification(storeId);
   }
@@ -185,9 +189,9 @@ export class CacheInvalidatorService {
       this.profitReadInvalidator.invalidateProfitDetail(storeId),
       this.profitReadInvalidator.invalidateCostsCaches(storeId),
       this.pulseInvalidator.invalidatePulseDashboardOverview(storeId),
+      // 销售会扣库存，可能触发「低库存」通知，通知计数仍需失效（单 key DEL，成本低）；
+      // session bootstrap / onboarding 描述用户身份、门店与会员状态，与销售无关。
       this.pulseInvalidator.invalidatePulseSessionNotification(storeId),
-      this.pulseInvalidator.invalidatePulseSessionBootstrap(storeId),
-      this.pulseInvalidator.invalidatePulseOnboardingStatus(storeId),
     ]);
   }
 

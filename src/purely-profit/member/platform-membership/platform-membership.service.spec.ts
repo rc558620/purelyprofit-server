@@ -77,6 +77,12 @@ describe('PlatformMembershipService', () => {
       findMany: jest.fn(),
       upsert: jest.fn(),
     },
+    /** 会员累计指标：会员激活写单后同步物化 */
+    storeMemberMetric: {
+      upsert: jest.fn().mockResolvedValue({}),
+      findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     storeMembershipOrder: {
       count: jest.fn(),
       findMany: jest.fn(),
