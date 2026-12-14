@@ -2,18 +2,34 @@ import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service';
 import type { RedisService } from '../../redis/redis.service';
 import { buildContainsPattern } from '../../shared/like.utils';
-import {
-  getShanghaiDayStartMs,
-  getShanghaiMonthStartMs,
-} from '../../shared/shanghai-time.utils';
-import { MEMBER_ONLINE_WINDOW_MS } from '../membership/membership.constants';
-import { ONLINE_TREND_HOURS } from './dashboard.constants';
-import type { HomeRevenueRangePlan } from './dashboard-home.revenue.utils';
-import { DAY_MS, HOUR_MS, type TimeRange } from './dashboard-time.utils';
+import { getShanghaiMonthStartMs } from '../../shared/shanghai-time.utils';
+import { queryOnlineStats } from './dashboard-home.online.query';
+import type {
+  LoadPulseHomeRawDataParams,
+  PulseHomeRawData,
+  PulseHomeRevenueAggregate,
+  PulseHomeRevenueTrendRow,
+  PulseHomeScalarStats,
+} from './dashboard-home.query.types';
+import type { TimeRange } from './dashboard-time.utils';
 import type {
   DashboardPartnerTopRow,
   DashboardRevenueTypeCountRow,
 } from './dashboard.types';
+
+// 兼容既有导入路径：外部仍可从本模块取到共享类型与在线查询函数。
+export type {
+  LoadPulseHomeRawDataParams,
+  PulseHomeOnlineBucketRow,
+  PulseHomeOnlineCounts,
+  PulseHomeOnlineStats,
+  PulseHomePromoSummary,
+  PulseHomeRawData,
+  PulseHomeRevenueAggregate,
+  PulseHomeRevenueTrendRow,
+  PulseHomeScalarStats,
+} from './dashboard-home.query.types';
+export { queryOnlineStats } from './dashboard-home.online.query';
 
 /**
  * 合伙人地区筛选条件。
@@ -101,176 +117,6 @@ export function queryPartnerTop(
   `;
 }
 
-/** 首页在线 / 活跃统计的标量结果（库内 FILTER 聚合，避免把 DAU 行拉回 Node）。 */
-export interface PulseHomeOnlineCounts {
-  onlineTotal: number;
-  onlineClub: number;
-  todayActive: number;
-  yesterdayActive: number;
-}
-
-/** 合并后的首页标量统计（原 4 个独立 count/aggregate 合并为一条 SQL）。 */
-export interface PulseHomeScalarStats {
-  totalPartners: number;
-  activePartnerCount: number;
-  pendingApplicationCount: number;
-  newThisMonthPartners: number;
-}
-
-/** 合并后的首页营收汇总（原 previousRevenue + revenueTypeCounts 两条合并为一条 SQL）。 */
-export interface PulseHomeRevenueAggregate {
-  previousRevenueTotalCents: number;
-  revenueTypeCounts: DashboardRevenueTypeCountRow[];
-}
-
-/**
- * 在线 / 活跃统计的小时桶。
- *
- * `todayBucket` 相对上海自然日 00:00，`trendBucket` 相对「now - 24h」滑动窗口；
- * 两者都由 SQL 直接算好，行数上限约 48 行（不再随活跃账号数线性增长）。
- */
-export interface PulseHomeOnlineBucketRow {
-  todayBucket: number;
-  trendBucket: number;
-  count: number;
-}
-
-export interface PulseHomeOnlineStats {
-  counts: PulseHomeOnlineCounts;
-  buckets: PulseHomeOnlineBucketRow[];
-}
-
-/** 首页营收趋势：SQL 侧按小时 / 自然日分桶后的结果（`bucketMs` 为分桶起点 UTC 毫秒）。 */
-export interface PulseHomeRevenueTrendRow {
-  bucketMs: number;
-  amount: number;
-}
-
-const EMPTY_ONLINE_COUNTS: PulseHomeOnlineCounts = {
-  onlineTotal: 0,
-  onlineClub: 0,
-  todayActive: 0,
-  yesterdayActive: 0,
-};
-
-/** 个人端账号登录邮箱前缀（与 `resolveProductAccountScopeFromEmail` 同口径）。 */
-const CLUB_LOGIN_EMAIL_PREFIXES = [
-  'club_phone_',
-  'club_account_',
-  'club_wechat_',
-] as const;
-
-/**
- * 在线统计：实时在线 / 今日 / 昨日 / 今日峰值 / 趋势。
- *
- * 把五项口径全部下推 SQL，用一条 CTE 查询同时产出标量 count 与分桶聚合：
- * - CTE active_users：用 WHERE 筛出活跃用户范围（minStartMs ~ now），只扫一遍；
- * - scalar_counts：从 CTE 做 `COUNT(*) FILTER (...)` 产出 4 个标量；
- * - buckets：从 CTE 做 `GROUP BY todayBucket, trendBucket` 产出最多 ~48 行。
- *
- * 原方案拆成两条并发 SQL 各自扫一遍 users 表，改为 CTE 后只扫一遍，
- * 减少一次全表扫描开销。PostgreSQL 12+ 可将 CTE inline 优化。
- */
-export async function queryOnlineStats(
-  prisma: PrismaService,
-  now: Date,
-): Promise<PulseHomeOnlineStats> {
-  const nowMs = now.getTime();
-  const todayStartMs = getShanghaiDayStartMs(nowMs);
-  const yesterdayStartMs = todayStartMs - DAY_MS;
-  const trendStartMs = nowMs - ONLINE_TREND_HOURS * HOUR_MS;
-  const onlineWindowStartMs = nowMs - MEMBER_ONLINE_WINDOW_MS;
-  const minStartMs = Math.min(
-    yesterdayStartMs,
-    trendStartMs,
-    onlineWindowStartMs,
-  );
-  // 昨日对比窗口按「今日已流逝时长」截断，保证与今日同一时刻口径可比
-  const yesterdayCompareEndMs = yesterdayStartMs + (nowMs - todayStartMs);
-  const clubPredicate = Prisma.join(
-    CLUB_LOGIN_EMAIL_PREFIXES.map(
-      (prefix) => Prisma.sql`starts_with(lower(btrim(email)), ${prefix})`,
-    ),
-    ' OR ',
-  );
-
-  const rows = await prisma.$queryRaw<
-    Array<{
-      onlineTotal: number;
-      onlineClub: number;
-      todayActive: number;
-      yesterdayActive: number;
-      buckets: PulseHomeOnlineBucketRow[];
-    }>
-  >`WITH active_users AS (
-      SELECT
-        last_active_at,
-        email,
-        floor((extract(epoch from last_active_at) * 1000 - ${BigInt(todayStartMs)}) / 3600000)::int AS "todayBucket",
-        floor((extract(epoch from last_active_at) * 1000 - ${BigInt(trendStartMs)}) / 3600000)::int AS "trendBucket"
-      FROM users
-      WHERE last_active_at >= ${new Date(minStartMs)}
-        AND last_active_at <= ${now}
-    ),
-    scalar_counts AS (
-      SELECT
-        COUNT(*) FILTER (
-          WHERE last_active_at >= ${new Date(onlineWindowStartMs)}
-        )::int AS "onlineTotal",
-        COUNT(*) FILTER (
-          WHERE last_active_at >= ${new Date(onlineWindowStartMs)}
-            AND (${clubPredicate})
-        )::int AS "onlineClub",
-        COUNT(*) FILTER (
-          WHERE last_active_at >= ${new Date(todayStartMs)}
-            AND last_active_at <= ${now}
-        )::int AS "todayActive",
-        COUNT(*) FILTER (
-          WHERE last_active_at >= ${new Date(yesterdayStartMs)}
-            AND last_active_at < ${new Date(yesterdayCompareEndMs)}
-        )::int AS "yesterdayActive"
-      FROM active_users
-    ),
-    bucket_counts AS (
-      SELECT "todayBucket", "trendBucket", COUNT(*)::int AS "count"
-      FROM active_users
-      GROUP BY 1, 2
-    )
-    SELECT
-      sc."onlineTotal",
-      sc."onlineClub",
-      sc."todayActive",
-      sc."yesterdayActive",
-      COALESCE(
-        json_agg(
-          json_build_object(
-            'todayBucket', bc."todayBucket",
-            'trendBucket', bc."trendBucket",
-            'count', bc."count"
-          )
-        ),
-        '[]'::json
-      ) AS "buckets"
-    FROM scalar_counts sc
-    LEFT JOIN bucket_counts bc ON TRUE
-    GROUP BY sc."onlineTotal", sc."onlineClub", sc."todayActive", sc."yesterdayActive"`;
-
-  const row = rows[0];
-  if (!row) {
-    return { counts: EMPTY_ONLINE_COUNTS, buckets: [] };
-  }
-
-  return {
-    counts: {
-      onlineTotal: row.onlineTotal,
-      onlineClub: row.onlineClub,
-      todayActive: row.todayActive,
-      yesterdayActive: row.yesterdayActive,
-    },
-    buckets: Array.isArray(row.buckets) ? row.buckets : [],
-  };
-}
-
 /**
  * 首页营收趋势分桶。
  *
@@ -301,26 +147,6 @@ export async function queryHomeRevenueTrend(
   `;
 
   return prisma.$queryRaw<PulseHomeRevenueTrendRow[]>(query);
-}
-
-/** 推广充值汇总：全平台累计单数与累计充值金额（分） */
-export interface PulseHomePromoSummary {
-  totalOrders: number;
-  totalChargedCents: number;
-}
-
-/** 首页原始数据：一次并发查询拿齐所有卡片所需的底层数据 */
-export interface PulseHomeRawData {
-  totalPartners: number;
-  activePartnerCount: number;
-  pendingApplicationCount: number;
-  newThisMonthPartners: number;
-  revenueTrendRows: PulseHomeRevenueTrendRow[];
-  previousRevenueTotalCents: number;
-  partnerTopRows: DashboardPartnerTopRow[];
-  promoSummary: PulseHomePromoSummary;
-  revenueTypeCounts: DashboardRevenueTypeCountRow[];
-  online: PulseHomeOnlineStats;
 }
 
 /**
@@ -484,13 +310,6 @@ async function loadHomeRevenueAggregate(
   };
 }
 
-export interface LoadPulseHomeRawDataParams {
-  region: string | undefined;
-  regionCode: string | undefined;
-  revenueRange: HomeRevenueRangePlan;
-  now: Date;
-}
-
 export async function loadPulseHomeRawData(
   prisma: PrismaService,
   redisService: RedisService,
@@ -502,7 +321,7 @@ export async function loadPulseHomeRawData(
 
   // 原 10 路并发合并为 6 路：
   // - 4 个标量统计 → 1 条 loadHomeScalarStats（activePartnerCount 走 Redis 短缓存）
-  // - previousRevenue + renewalTypeCounts → 1 条 loadHomeRevenueAggregate
+  // - previousRevenue + revenueTypeCounts → 1 条 loadHomeRevenueAggregate
   // - queryOnlineStats 内部 2 条 → 1 条
   const [
     partnerTopRows,
