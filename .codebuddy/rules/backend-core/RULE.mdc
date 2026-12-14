@@ -18,9 +18,19 @@ enabled: true
 - `purely-profit` 与 `purely-pulse` 同属商家侧但分工不同：`profit` 管日常经营（门店 / 会员 / 员工 / 营销 / 财务 / 空间），`pulse` 看经营分析与运营结果（营收 / 推广 / 收益 / 分析）；命名与设计接口时不得混用两者语义。
 - 涉及充值、储值、续费、退款、赠送金额时，必须同时考虑账户归属、余额变更与账务一致性。
 
+## 适用范围（先判断任务落在哪个项目）
+
+- 本规范仅对 `purelyprofit-server` 生效：改动文件落在 `purelyprofit-server/` 时，按下方 First-Step Protocol 读取完整后端规范。
+- 改动文件落在 `purelyProfit` / `purelyClub` / `purelyPulse` 时，**不读后端规范全文**，以该前端项目的 `frontend-core` 规则为第一步。
+- 例外（契约需求）：该前端任务若涉及接口对接、字段 / DTO / 返回结构 / 错误码 / 金额与时间戳口径，只读后端规范的契约三节，不读实现细节章节：
+  - 第四节 Controller 规范（返回结构与鉴权入口）
+  - 第五节 DTO / Validation / Swagger 规范（字段契约）
+  - 第十二节 异常处理规范（错误码分类）
+- 双端验收（`page-check`）任务除外：两侧规范都要读，并以 `mode-page-check.md` 为准。
+
 ## 规范查阅协议（First-Step Protocol）
 
-每次任务开始，**第一步**必须读取全局后端规范：
+**后端任务**开始时，**第一步**必须读取全局后端规范：
 `/Users/f0rest/Documents/AgentMode/f0rest_backend_conventions.md`
 - 禁止依赖记忆或直觉编码，必须用文件读取工具实际读取。
 - 读取后在回答开头标注当前模式，例如：【模式：main】。
@@ -36,6 +46,17 @@ enabled: true
 
 - 未声明 mode 时按 `main` 执行，**不读任何附加文件**。
 - 一个任务组合多个模式时，读取对应多个文件。
+
+## 跨项目任务（前后端一起改）
+
+- 触发条件：一次任务同时改动 `purelyprofit-server` 与任一前端项目，或需要同时确认两侧契约。
+- 前端侧的规则文件在当前会话可能**未被自动注入**，必须用文件读取工具显式读取，禁止假设它们已在上下文里：
+  - `purelyProfit` / `purelyClub` / `purelyPulse` 各自项目根的 `CODEBUDDY.md`
+  - 对应项目的 `.codebuddy/rules/frontend-core/RULE.mdc`
+  - 再按该规则依次读取 `/Users/f0rest/Documents/AgentMode/frontend-core-shared.md` → `/Users/f0rest/Documents/AgentMode/f0rest_frontend_conventions.md`
+- 后端侧仍按本文件 First-Step Protocol 读取完整后端规范。
+- 读取顺序：先读**改动主项目**的规范，再补齐另一侧；两侧口径冲突时以后端契约为准。
+- 字段 / DTO / 返回结构变更前，先列出需同步的前端范围并获得确认，再动代码。
 
 ## 项目边界约束（S0 · 跨工作区）
 
