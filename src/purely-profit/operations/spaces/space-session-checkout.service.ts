@@ -33,10 +33,8 @@ import {
   normalizeCheckoutPreviewPayload,
 } from './space-session-checkout-payload.shared';
 import { SpaceSessionSettlementService } from './space-session-settlement.service';
-import {
-  SpacePrintDataService,
-  type SpacePrintOrder,
-} from './space-print-data.service';
+import { SpacePrintDataService } from './space-print-data.service';
+import type { SpacePrintOrder } from './space-print-receipt.shared';
 import {
   SpacePrintSettingsService,
   type SpacePrintSettings,

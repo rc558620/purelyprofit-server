@@ -15,6 +15,8 @@ import { UsbPrintService } from '../scan-ordering/usb-print.service';
 import { PrintAgentService } from '../scan-ordering/print-agent.service';
 import { EscPosTicketBuilder } from '../scan-ordering/escpos-ticket.builder';
 import { SpacePrintService } from './space-print.service';
+import { SpacePrintDispatchService } from './space-print-dispatch.service';
+import { SpacePrintSubmitLockService } from './space-print-submit-lock.service';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 
 /** 本文件固定门店与订单，锁键随之固定，便于断言按「任务」而非「订单」释放。 */
@@ -88,6 +90,8 @@ describe('SpacePrintService 提交占位（防重复下发）', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         SpacePrintService,
+        SpacePrintDispatchService,
+        SpacePrintSubmitLockService,
         { provide: PrismaService, useValue: prismaService },
         { provide: RedisService, useValue: redisService },
         { provide: CommerceAccessService, useValue: commerceAccessService },

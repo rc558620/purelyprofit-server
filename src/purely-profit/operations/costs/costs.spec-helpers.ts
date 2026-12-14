@@ -14,6 +14,7 @@ import { CostsReadReportService } from './costs-read-report.service';
 import { CostsReadDashboardService } from './costs-read-dashboard.service';
 import { CostsService } from './costs.service';
 import { CostsIdempotencyService } from './costs-idempotency.service';
+import { CostsSyncService } from './costs-sync.service';
 import { CostsWriteService } from './costs-write.service';
 
 export function createCostsSpecUser(): AuthenticatedUser {
@@ -163,6 +164,15 @@ export function createCostsWriteProviders(
   ];
 }
 
+export function createCostsSyncProviders(
+  prismaService: ReturnType<typeof createCostsPrismaMock>,
+): Provider[] {
+  return [
+    CostsSyncService,
+    { provide: PrismaService, useValue: prismaService },
+  ];
+}
+
 export function createCostsFacadeServiceMocks() {
   return {
     costsReadService: {
@@ -173,6 +183,9 @@ export function createCostsFacadeServiceMocks() {
     costsWriteService: {
       createRecord: jest.fn(),
       deleteRecord: jest.fn(),
+      invalidateCostCaches: jest.fn(),
+    },
+    costsSyncService: {
       syncPurchaseCost: jest.fn(),
       syncPayrollCosts: jest.fn(),
       deletePurchaseCostRecord: jest.fn(),
@@ -187,5 +200,6 @@ export function createCostsFacadeProviders(
     CostsService,
     { provide: CostsReadService, useValue: mocks.costsReadService },
     { provide: CostsWriteService, useValue: mocks.costsWriteService },
+    { provide: CostsSyncService, useValue: mocks.costsSyncService },
   ];
 }

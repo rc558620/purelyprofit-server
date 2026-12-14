@@ -46,6 +46,8 @@ import { SpaceQrPosterController } from './space-qr-poster.controller';
 import { SpaceQrPosterService } from './space-qr-poster.service';
 import { SpacePrintController } from './space-print.controller';
 import { SpacePrintService } from './space-print.service';
+import { SpacePrintDispatchService } from './space-print-dispatch.service';
+import { SpacePrintSubmitLockService } from './space-print-submit-lock.service';
 import { SpacePrintDataService } from './space-print-data.service';
 import { SpacePrintSettingsService } from './space-print-settings.service';
 import { ProductsModule } from '../../goods/products/products.module';
@@ -122,6 +124,8 @@ import { StoreBusinessCapabilityModule } from '../../stores/store-business-capab
     SpaceQrPosterService,
     SpacePrintSettingsService,
     SpacePrintDataService,
+    SpacePrintSubmitLockService,
+    SpacePrintDispatchService,
     SpacePrintService,
   ],
   exports: [SpaceSessionSettlementService, SpaceSessionAutoCheckoutService],

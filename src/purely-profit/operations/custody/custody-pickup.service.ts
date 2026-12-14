@@ -6,12 +6,10 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogService } from '../../../shared/audit-log.service';
 import { CustodyCodeService } from '../../../shared/custody/custody-code.service';
 import { CONFIRM_FAIL_LOCK_SECONDS } from '../../../shared/custody/custody-code.constants';
-import { writeCustodyPickupReleaseLog } from '../../../shared/custody/custody-frozen-log';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import {
@@ -28,6 +26,7 @@ import {
   type CustodyOrderMappingSource,
 } from './custody.mapper';
 import { CustodyPickupVerifyService } from './custody-pickup-verify.service';
+import { executeCustodyPickupInTransaction } from './custody-pickup-execute.shared';
 import { CustodyReadService } from './custody-read.service';
 import { CustodyRealtimePublisher } from './custody-realtime.publisher';
 import type {
@@ -201,78 +200,20 @@ export class CustodyPickupService {
       throw new BadRequestException(CUSTODY_VERIFY_TOKEN_INVALID_MESSAGE);
     }
 
-    /*
-     * 事务内必须回读扣减后的真实状态：
-     * 并发核销时两笔请求都可能带着同一份旧余量进来，条件扣减只保证「不超扣」，
-     * 状态、响应和台账若继续用旧余量计算，会出现「数据库已 0、接口仍报旧值、
-     * 存单一直停在在存」的错误终态。
-     */
-    let actualRemaining = order.remainingQty - dto.qty;
-    let actualStatus = order.status as CustodyStatusValue;
-
-    await this.prisma.$transaction(async (tx) => {
-      // 条件扣减：并发核销由数据库行数裁决，禁止裸读改写
-      const result = await tx.custodyOrder.updateMany({
-        where: {
-          id: order.id,
-          storeId,
-          deletedAt: null,
-          status: 'stored',
-          remainingQty: { gte: dto.qty },
-        },
-        data: { remainingQty: { decrement: dto.qty } },
-      });
-      if (result.count === 0) {
-        throw new ConflictException('存单已变更或剩余数量不足，请刷新后重试');
-      }
-
-      // 回读本事务提交后的真实余量（含并发的其它核销）
-      const current = await tx.custodyOrder.findUniqueOrThrow({
-        where: { id: order.id },
-        select: { remainingQty: true, status: true },
-      });
-      actualRemaining = current.remainingQty;
-      actualStatus = current.status as CustodyStatusValue;
-
-      if (current.remainingQty === 0) {
-        // 用条件更新收口「已取完」：两笔并发各自扣减也能只有一笔把状态落成 finished
-        const finished = await tx.custodyOrder.updateMany({
-          where: {
-            id: order.id,
-            storeId,
-            status: 'stored',
-            remainingQty: 0,
-          },
-          data: { status: 'finished' },
-        });
-        if (finished.count > 0) {
-          actualStatus = 'finished';
-        }
-      }
-
-      await tx.custodyPickup.create({
-        data: {
-          custodyOrderId: order.id,
+    // 事务体见 custody-pickup-execute.shared：扣减 + 回读收口 + 流水 + 解冻台账
+    const { remainingQty: actualRemaining, status: actualStatus } =
+      await this.prisma.$transaction((tx) =>
+        executeCustodyPickupInTransaction(tx, {
+          order,
           storeId,
           qty: dto.qty,
           operatorStaffId: staffId,
-          operatorNameSnapshot: user.name,
+          operatorName: user.name,
           relatedOrderId: dto.relatedOrderId ?? null,
-          pickedAt: now,
           idempotencyKey: dto.idempotencyKey ?? null,
-        },
-      });
-
-      if (order.stockMode === 'frozen' && order.productId !== null) {
-        await this.writeFrozenReleaseLog(tx, order.productId, storeId, {
-          operatorStaffId: staffId,
-          orderNo: order.orderNo,
-          productName: order.productName,
-          unit: order.unit,
-          qty: dto.qty,
-        });
-      }
-    });
+          now,
+        }),
+      );
 
     // 用事务内回读的真实余量生成响应 / 审计 / 推送，保证三者与数据库一致
     const latest: CustodyOrderMappingSource = {
@@ -372,35 +313,6 @@ export class CustodyPickupService {
       user.name ?? '',
       now,
     );
-  }
-
-  /**
-   * 冻结口径取出日志：物理库存不变，记录可用库存（stock − 在存量）的变化。
-   *
-   * 前后可用库存由台账内部按事务内聚合量回算，调用方不再传单张存单的
-   * 旧余量，否则同商品多张冻结单时台账曲线会对不上。
-   */
-  private async writeFrozenReleaseLog(
-    tx: Prisma.TransactionClient,
-    productId: number,
-    storeId: number,
-    params: {
-      operatorStaffId: number | null;
-      orderNo: string;
-      productName: string;
-      unit: string;
-      qty: number;
-    },
-  ): Promise<void> {
-    return writeCustodyPickupReleaseLog(tx, {
-      storeId,
-      productId,
-      productName: params.productName,
-      qty: params.qty,
-      operatorStaffId: params.operatorStaffId,
-      orderNo: params.orderNo,
-      note: `客存取出解冻 ${params.qty}${params.unit}（存单 ${params.orderNo}，物理库存未变动）`,
-    });
   }
 
   /**

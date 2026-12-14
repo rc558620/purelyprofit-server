@@ -13,7 +13,7 @@ import {
   type SpaceTimeFeeModeValue,
 } from './space-session.constants';
 import { SpaceSessionResponseDto } from './space-session-shared.response.dto';
-import type { SpacePrintOrder } from '../space-print-data.service';
+import type { SpacePrintOrder } from '../space-print-receipt.shared';
 
 export class CheckoutSpaceSessionPreviewSummaryDto {
   @ApiProperty({ example: 95, description: '本次计费总分钟数' })

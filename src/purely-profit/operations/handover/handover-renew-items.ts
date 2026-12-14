@@ -1,6 +1,6 @@
 import { Money } from '../../../shared/money.utils';
 import type { HandoverOrderItemDto } from './dto/handover-shared.dto';
-import type { OrderItemRow } from './handover.types';
+import type { OrderItemRow } from './handover-order-row.types';
 import {
   SPACE_RENEW_DEDUCTION_ITEM_NAME,
   SPACE_RENEW_DISPLAY_NAME,

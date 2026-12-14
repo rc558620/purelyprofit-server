@@ -1,9 +1,4 @@
-import {
-  ForbiddenException,
-  Injectable,
-  Logger,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import {
   EmployeeStatus,
   StoreSubAccountRole,
@@ -18,13 +13,16 @@ import {
   MEMBERSHIP_ACCESS_MESSAGES,
 } from './platform-membership-access.messages';
 import {
+  loadPulseSubAccountQuotaSafe,
+  loadStoreMembershipProfileSnapshot,
+} from './platform-membership-access.profile.loader';
+import {
   buildMembershipRuleSnapshot,
   buildSubAccountBenefitSnapshot,
   clampHistoryRangeByWindow,
   createSubAccountRoleSnapshot,
   getHistoryWindowStartFromDays,
   getSubAccountQuotaValidationIssue,
-  isMissingSubAccountQuotaSchemaError,
   type ClampedHistoryRange,
   type HistoryRange,
   type MembershipRuleSnapshot,
@@ -32,62 +30,26 @@ import {
   type SubAccountBenefitSnapshot,
   type SubAccountRoleSnapshot,
 } from './platform-membership-access.shared';
+import type {
+  EnsureCountQuotaAvailableParams,
+  EnsureFeatureEnabledParams,
+  HistoryRangeClamper,
+  MembershipAccessContext,
+} from './platform-membership-access.types';
 import type { PrismaExecutor } from './platform-membership.types';
 
 export type { MembershipRuntimeLevel } from './platform-membership-access.shared';
+export type {
+  HistoryRangeClamper,
+  MembershipAccessContext,
+} from './platform-membership-access.types';
 export type {
   SubAccountBenefitSnapshot,
   SubAccountRoleSnapshot,
 } from './platform-membership-access.shared';
 
-type MembershipRuleLimitResolver = (
-  snapshot: MembershipRuleSnapshot,
-) => number | null;
-
-type MembershipRuleFeatureResolver = (
-  snapshot: MembershipRuleSnapshot,
-) => boolean;
-
-type CountQuotaErrorMessageBuilder = (
-  limit: number,
-  currentCount: number,
-) => string;
-
-type EnsureCountQuotaAvailableParams = {
-  storeId: number;
-  /** 读取会员规则与计数的执行器；传入事务客户端时与业务写入保持同一事务 */
-  executor?: PrismaExecutor;
-  getLimit: MembershipRuleLimitResolver;
-  getCurrentCount: () => Promise<number>;
-  buildErrorMessage: CountQuotaErrorMessageBuilder;
-};
-
-type EnsureFeatureEnabledParams = {
-  storeId: number;
-  callerIsSubAccount: boolean;
-  isEnabled: MembershipRuleFeatureResolver;
-  errorMessage: string;
-};
-
-/** 一次读档后可在本次请求内复用的历史区间裁剪器 */
-export interface HistoryRangeClamper {
-  clamp(range: HistoryRange): ClampedHistoryRange;
-}
-
-/**
- * 会员访问上下文：一次读档产出的「规则快照 + 历史区间裁剪器」。
- *
- * 子账号不读档（`snapshot` 为 null），语义与 `ensureFeatureEnabled` /
- * `getHistoryWindowStart` 对子账号的提前返回保持一致。
- */
-export interface MembershipAccessContext extends HistoryRangeClamper {
-  snapshot: MembershipRuleSnapshot | null;
-}
-
 @Injectable()
 export class PlatformMembershipAccessService {
-  private readonly logger = new Logger(PlatformMembershipAccessService.name);
-
   constructor(private readonly prisma: PrismaService) {}
 
   async ensureProductQuotaAvailable(storeId: number): Promise<void> {
@@ -283,11 +245,8 @@ export class PlatformMembershipAccessService {
       );
     }
 
-    const profile = await this.loadStoreMembershipProfile(storeId, executor);
-    const pulseQuota = await this.safeLoadPulseSubAccountQuota(
-      storeId,
-      executor,
-    );
+    const profile = await loadStoreMembershipProfileSnapshot(executor, storeId);
+    const pulseQuota = await loadPulseSubAccountQuotaSafe(executor, storeId);
     return buildSubAccountBenefitSnapshot(
       profile ? { ...profile, pulseSubAccountQuota: pulseQuota } : null,
     );
@@ -393,65 +352,7 @@ export class PlatformMembershipAccessService {
     storeId: number,
     executor: PrismaExecutor = this.prisma,
   ): Promise<MembershipRuleSnapshot> {
-    const profile = await this.loadStoreMembershipProfile(storeId, executor);
+    const profile = await loadStoreMembershipProfileSnapshot(executor, storeId);
     return buildMembershipRuleSnapshot(profile);
-  }
-
-  private async loadStoreMembershipProfile(
-    storeId: number,
-    executor: PrismaExecutor = this.prisma,
-  ): Promise<StoreMembershipProfileSnapshot | null> {
-    const normalizedStoreId = Number(storeId);
-    if (!Number.isInteger(normalizedStoreId) || normalizedStoreId <= 0) {
-      throw new UnauthorizedException(
-        MEMBERSHIP_ACCESS_MESSAGES.membershipContextNotReady,
-      );
-    }
-
-    try {
-      return await executor.storeMembershipProfile.findUnique({
-        where: { storeId: normalizedStoreId },
-        select: {
-          currentPlanId: true,
-          previousPlanId: true,
-          startsAt: true,
-          expiresAt: true,
-          subAccountQuota: true,
-        },
-      });
-    } catch (error: unknown) {
-      if (!isMissingSubAccountQuotaSchemaError(error)) {
-        throw error;
-      }
-
-      this.logger.warn(
-        MEMBERSHIP_ACCESS_MESSAGES.membershipContextNotReadyWarning,
-      );
-      throw new UnauthorizedException(
-        MEMBERSHIP_ACCESS_MESSAGES.membershipContextNotReady,
-      );
-    }
-  }
-
-  /**
-   * 安全读取 pulse_sub_account_quota，迁移未执行时优雅降级为 0。
-   * 该方法仅用于子账号功能路径，不影响认证/能力检查等关键链路。
-   */
-  private async safeLoadPulseSubAccountQuota(
-    storeId: number,
-    executor: PrismaExecutor = this.prisma,
-  ): Promise<number | null> {
-    try {
-      const row = await executor.storeMembershipProfile.findUnique({
-        where: { storeId },
-        select: { pulseSubAccountQuota: true },
-      });
-      return row?.pulseSubAccountQuota ?? null;
-    } catch (error: unknown) {
-      if (!isMissingSubAccountQuotaSchemaError(error)) {
-        throw error;
-      }
-      return null;
-    }
   }
 }

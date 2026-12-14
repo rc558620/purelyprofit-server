@@ -1,4 +1,4 @@
-import type { OrderItemRow } from './handover.types';
+import type { OrderItemRow } from './handover-order-row.types';
 
 /** 最小查询接口：便于测试注入（PrismaService 天然满足） */
 interface InventoryAdjustmentLogQueryClient {

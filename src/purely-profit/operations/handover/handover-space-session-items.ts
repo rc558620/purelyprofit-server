@@ -1,7 +1,7 @@
 import { SalesPaymentMethod } from '@prisma/client';
 import { Money } from '../../../shared/money.utils';
 import type { HandoverOrderItemDto } from './dto/handover-shared.dto';
-import type { SettledSpaceSessionRow } from './handover.types';
+import type { SettledSpaceSessionRow } from './handover-order-row.types';
 import {
   PAYMENT_METHOD_CONFIG,
   SPACE_GUEST_PAYABLE_COLOR,

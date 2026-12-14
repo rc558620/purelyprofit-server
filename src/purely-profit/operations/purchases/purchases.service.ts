@@ -12,7 +12,6 @@ import { InventoryService } from '../../goods/inventory/inventory.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../../redis/invalidator';
 import { CostsService } from '../costs/costs.service';
-import { Money } from '../../../shared/money.utils';
 import type {
   CreatePurchaseDto,
   PaginatedPurchasesResponseDto,
@@ -21,18 +20,14 @@ import type {
   PurchaseResponseDto,
   PurchaseStatsResponseDto,
 } from './dto/purchase.dto';
+import type { PreparedPurchaseCreate } from './purchases-create.service';
+import { PurchasesCreateService } from './purchases-create.service';
 import {
-  assertPurchaseSupplierInput,
-  buildPurchaseCostTitle,
   buildPurchaseListWhere,
   createPurchaseProductMap,
   extractUniqueProductIds,
-  normalizePurchaseNote,
-  normalizePurchaseSupplierName,
-  preparePurchaseItems,
   previewPurchaseAmounts,
   resolvePurchaseStatsRanges,
-  sumPreparedPurchaseAmount,
 } from './purchases.domain';
 import {
   buildEmptyPaginatedPurchasesResponse,
@@ -47,18 +42,12 @@ import {
   aggregatePurchaseOrders,
   countPurchaseOrders,
   countPurchaseSuppliers,
-  createPurchaseOrderEntity,
   deletePurchaseOrderEntity,
   findPurchaseOrderAccessRecord,
-  findPurchaseSupplier,
   queryPurchaseOrders,
   queryPurchaseProducts,
 } from './purchases.query';
-import type {
-  PreparedPurchaseItem,
-  PurchaseListQuery,
-  PurchaseStatsQuery,
-} from './purchases.types';
+import type { PurchaseListQuery, PurchaseStatsQuery } from './purchases.types';
 import type { PurchaseOrderWithItems } from './purchases.types';
 import { PurchasesIdempotencyService } from './purchases-idempotency.service';
 
@@ -67,17 +56,10 @@ export interface CreatePurchaseOptions {
   idempotencyKey?: string;
 }
 
-/** 建单前的校验结果：一次性解析出门店、供应商、明细与金额，供事务与幂等指纹复用 */
-interface PreparedPurchaseCreate {
-  storeId: number;
-  operatorStaffId: number | null;
-  supplierId: number | null;
-  supplierName: string | null;
-  preparedItems: PreparedPurchaseItem[];
-  totalAmount: number;
-  purchaseDate: Date;
-  note: string | null;
-}
+/** 幂等闸门结果：命中已完成快照直接回放，或拿到占位记录 ID（未启用幂等时为 null） */
+type PurchaseIdempotencyGuard =
+  | { replay: PurchaseResponseDto }
+  | { placeholderId: number | null };
 
 @Injectable()
 export class PurchasesService {
@@ -90,6 +72,7 @@ export class PurchasesService {
     private readonly commerceAccessService: CommerceAccessService,
     private readonly costsService: CostsService,
     private readonly inventoryService: InventoryService,
+    private readonly purchasesCreateService: PurchasesCreateService,
     private readonly purchasesIdempotencyService: PurchasesIdempotencyService,
   ) {}
 
@@ -182,63 +165,21 @@ export class PurchasesService {
     dto: CreatePurchaseDto,
     options: CreatePurchaseOptions = {},
   ): Promise<PurchaseResponseDto> {
-    const prepared = await this.prepareCreatePurchase(user, dto);
-
-    // 幂等键可选：未传时保持旧行为（兼容尚未升级的客户端），传了则整条路径受保护
-    const idempotencyKey = this.purchasesIdempotencyService.normalizeKey(
+    const prepared = await this.purchasesCreateService.prepare(user, dto);
+    const guard = await this.openIdempotencyGuard(
+      user.id,
+      dto,
+      prepared.storeId,
       options.idempotencyKey,
     );
-    const requestHash =
-      idempotencyKey === null
-        ? null
-        : this.purchasesIdempotencyService.hashRequest({
-            storeId: prepared.storeId,
-            dto,
-          });
-
-    if (idempotencyKey !== null && requestHash !== null) {
-      const replayed = await this.findIdempotentReplay(
-        user.id,
-        idempotencyKey,
-        requestHash,
-      );
-      if (replayed) {
-        return replayed;
-      }
+    if ('replay' in guard) {
+      return guard.replay;
     }
 
-    const claimed =
-      idempotencyKey !== null && requestHash !== null
-        ? await this.claimIdempotentCreate(
-            user.id,
-            idempotencyKey,
-            requestHash,
-          )
-        : { placeholderId: null };
-    if ('replay' in claimed) {
-      return claimed.replay;
-    }
-
-    let created: PurchaseOrderWithItems;
-    try {
-      created = await this.createPurchaseInTransaction(prepared);
-    } catch (error) {
-      // 明确失败才释放占位：让客户端用同一个 key 安全重试
-      if (claimed.placeholderId !== null) {
-        await this.purchasesIdempotencyService.discard(
-          claimed.placeholderId,
-        );
-      }
-      throw error;
-    }
-
-    const response = mapPurchaseResponse(created);
-    if (claimed.placeholderId !== null) {
-      await this.purchasesIdempotencyService.finalize(
-        claimed.placeholderId,
-        response,
-      );
-    }
+    const response = await this.persistPreparedPurchase(
+      prepared,
+      guard.placeholderId,
+    );
 
     await this.invalidateCachesAfterWrite(prepared.storeId);
 
@@ -280,134 +221,60 @@ export class PurchasesService {
     await this.invalidateCachesAfterWrite(purchase.storeId);
   }
 
-  /** 建单前置校验：解析门店、供应商、商品、单位与金额，并校验业务日期。 */
-  private async prepareCreatePurchase(
-    user: AuthenticatedUser,
-    dto: CreatePurchaseDto,
-  ): Promise<PreparedPurchaseCreate> {
-    const storeId = await this.commerceAccessService.resolveSingleStoreId(
-      user,
-      dto.storeId,
-      'purchase:create',
-      '无权操作该门店进货单',
-    );
-    const operatorStaffId =
-      await this.commerceAccessService.findOperatorStaffIdForStore(
-        user,
-        storeId,
-      );
-
-    const normalizedSupplierName = normalizePurchaseSupplierName(
-      dto.supplierName,
-    );
-    const note = normalizePurchaseNote(dto.note);
-    assertPurchaseSupplierInput(dto.supplierId, normalizedSupplierName);
-
-    const supplier = dto.supplierId
-      ? await findPurchaseSupplier(this.prisma, {
-          storeId,
-          supplierId: dto.supplierId,
-        })
-      : null;
-
-    if (dto.supplierId && !supplier) {
-      throw new NotFoundException('供应商不存在');
-    }
-
-    const productIds = extractUniqueProductIds(dto.items);
-    const productMap = createPurchaseProductMap(
-      await queryPurchaseProducts(this.prisma, { storeId, productIds }),
-      productIds,
-    );
-    const preparedItems = preparePurchaseItems(dto.items, productMap);
-    const totalAmount = sumPreparedPurchaseAmount(preparedItems);
-
-    return {
-      storeId,
-      operatorStaffId,
-      supplierId: supplier?.id ?? null,
-      supplierName: supplier?.name ?? normalizedSupplierName,
-      preparedItems,
-      totalAmount,
-      purchaseDate: this.resolvePurchaseDate(dto.date),
-      note,
-    };
-  }
-
-  /** 业务日期校验：非法值或未来时间都会污染成本统计周期。 */
-  private resolvePurchaseDate(timestamp: number): Date {
-    const purchaseDate = new Date(timestamp);
-
-    if (!Number.isFinite(purchaseDate.getTime())) {
-      throw new BadRequestException('进货日期不合法');
-    }
-
-    // 与手动成本记录保持一致：进货日期不允许晚于当前时间，
-    // 否则会生成“未来成本记录”，导致成本统计/报表在当前周期缺失、未来周期突增。
-    if (purchaseDate.getTime() > Date.now()) {
-      throw new BadRequestException('进货日期不能晚于当前时间');
-    }
-
-    return purchaseDate;
-  }
-
-  /** 单事务写入：进货单 + 入库 + 成本，任一失败整笔回滚。 */
-  private createPurchaseInTransaction(
+  /** 落库 + 回填幂等快照；明确失败时释放占位，让客户端可安全重试同一个 key。 */
+  private async persistPreparedPurchase(
     prepared: PreparedPurchaseCreate,
-  ): Promise<PurchaseOrderWithItems> {
-    const {
+    placeholderId: number | null,
+  ): Promise<PurchaseResponseDto> {
+    let created: PurchaseOrderWithItems;
+    try {
+      created = await this.purchasesCreateService.createInTransaction(prepared);
+    } catch (error) {
+      // 明确失败才释放占位：让客户端用同一个 key 安全重试
+      if (placeholderId !== null) {
+        await this.purchasesIdempotencyService.discard(placeholderId);
+      }
+      throw error;
+    }
+
+    const response = mapPurchaseResponse(created);
+    if (placeholderId !== null) {
+      await this.purchasesIdempotencyService.finalize(placeholderId, response);
+    }
+
+    return response;
+  }
+
+  /**
+   * 幂等闸门：未传幂等键保持旧行为（兼容尚未升级的客户端）；
+   * 传了则先查已完成快照，再抢占位，整条建单路径受保护。
+   */
+  private async openIdempotencyGuard(
+    actorId: number,
+    dto: CreatePurchaseDto,
+    storeId: number,
+    rawKey: string | undefined,
+  ): Promise<PurchaseIdempotencyGuard> {
+    const idempotencyKey =
+      this.purchasesIdempotencyService.normalizeKey(rawKey);
+
+    if (idempotencyKey === null) {
+      return { placeholderId: null };
+    }
+
+    const requestHash = this.purchasesIdempotencyService.hashRequest({
       storeId,
-      operatorStaffId,
-      supplierId,
-      supplierName,
-      preparedItems,
-      totalAmount,
-      purchaseDate,
-      note,
-    } = prepared;
-
-    return this.prisma.$transaction(async (transaction) => {
-      const order = await createPurchaseOrderEntity(transaction, {
-        storeId,
-        supplierId,
-        supplierName,
-        operatorStaffId,
-        totalAmount,
-        date: purchaseDate,
-        note,
-        items: preparedItems,
-      });
-
-      // 进货即入库：与订单在同一事务内同步库存，避免前端补偿导致的丢失/重复入库
-      await this.inventoryService.recordPurchaseRestock(transaction, {
-        storeId,
-        operatorStaffId,
-        purchaseOrderId: order.id,
-        // 无码商品（productId 为空）无库存可入，跳过
-        items: preparedItems
-          .filter(
-            (item): item is typeof item & { productId: number } =>
-              item.productId !== null,
-          )
-          .map((item) => ({
-            productId: item.productId,
-            quantity: item.quantity,
-          })),
-      });
-
-      await this.costsService.syncPurchaseCost(transaction, {
-        storeId,
-        operatorStaffId,
-        purchaseOrderId: order.id,
-        // totalAmount 是分，syncPurchaseCost 期望元（内部会调用 toCostDbCents 转分）
-        amount: Money.fromDbCents(totalAmount).toOutputYuan(),
-        title: buildPurchaseCostTitle(supplierName),
-        note,
-        date: purchaseDate,
-      });
-
-      return order;
+      dto,
     });
+    const replayed = await this.findIdempotentReplay(
+      actorId,
+      idempotencyKey,
+      requestHash,
+    );
+
+    return replayed === null
+      ? this.claimIdempotentCreate(actorId, idempotencyKey, requestHash)
+      : { replay: replayed };
   }
 
   /** 幂等命中：返回首次建单的响应快照，或提示首次请求仍在处理中。 */
@@ -437,7 +304,9 @@ export class PurchasesService {
     actorId: number,
     idempotencyKey: string,
     requestHash: string,
-  ): Promise<{ placeholderId: number | null } | { replay: PurchaseResponseDto }> {
+  ): Promise<
+    { placeholderId: number | null } | { replay: PurchaseResponseDto }
+  > {
     try {
       const placeholderId = await this.purchasesIdempotencyService.claim(
         actorId,

@@ -12,7 +12,7 @@ import {
   buildGrouponLabel,
   isPrepaidDeductionItem,
 } from './handover.constants';
-import type { PaymentOrderItemSource } from './handover.types';
+import type { PaymentOrderItemSource } from './handover-order-row.types';
 
 /** 支付方式汇总视角下的空间会话（最小字段集） */
 type PaymentSpaceSession = NonNullable<

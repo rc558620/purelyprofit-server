@@ -8,6 +8,7 @@ import { InventoryService } from '../../goods/inventory/inventory.service';
 import { CostsService } from '../costs/costs.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../../redis/invalidator';
+import { PurchasesCreateService } from './purchases-create.service';
 import { PurchasesIdempotencyService } from './purchases-idempotency.service';
 import { PurchasesService } from './purchases.service';
 
@@ -150,6 +151,7 @@ describe('PurchasesService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PurchasesService,
+        PurchasesCreateService,
         { provide: PrismaService, useValue: prismaService },
         {
           provide: CacheInvalidatorService,
@@ -464,9 +466,7 @@ describe('PurchasesService', () => {
       service.create(user, {
         storeId: 18,
         supplierId: 6,
-        items: [
-          { productId: 201, unit: '瓶', quantity: 6, unitPrice: 12 },
-        ],
+        items: [{ productId: 201, unit: '瓶', quantity: 6, unitPrice: 12 }],
         date: new Date('2026-05-14T10:00:00.000Z').getTime(),
       }),
     ).resolves.toEqual(expect.objectContaining({ id: '11' }));
@@ -485,7 +485,9 @@ describe('PurchasesService', () => {
     prismaService.product.findMany.mockResolvedValue([
       { id: 201, name: '可口可乐 330ml', unit: '瓶' },
     ]);
-    purchasesIdempotencyService.normalizeKey.mockReturnValueOnce('idem-key-0001');
+    purchasesIdempotencyService.normalizeKey.mockReturnValueOnce(
+      'idem-key-0001',
+    );
     purchasesIdempotencyService.find.mockResolvedValueOnce({
       status: 'succeeded',
       requestHash: 'hash',
@@ -501,9 +503,7 @@ describe('PurchasesService', () => {
         {
           storeId: 18,
           supplierId: 6,
-          items: [
-            { productId: 201, unit: '瓶', quantity: 6, unitPrice: 12 },
-          ],
+          items: [{ productId: 201, unit: '瓶', quantity: 6, unitPrice: 12 }],
           date: new Date('2026-05-14T10:00:00.000Z').getTime(),
         },
         { idempotencyKey: 'idem-key-0001' },
@@ -526,7 +526,9 @@ describe('PurchasesService', () => {
     prismaService.product.findMany.mockResolvedValue([
       { id: 201, name: '可口可乐 330ml', unit: '瓶' },
     ]);
-    purchasesIdempotencyService.normalizeKey.mockReturnValueOnce('idem-key-0002');
+    purchasesIdempotencyService.normalizeKey.mockReturnValueOnce(
+      'idem-key-0002',
+    );
     purchasesIdempotencyService.find.mockResolvedValueOnce(null);
     purchasesIdempotencyService.claim.mockRejectedValueOnce(new Error('P2002'));
     purchasesIdempotencyService.isDuplicateKeyError.mockReturnValueOnce(true);
@@ -537,9 +539,7 @@ describe('PurchasesService', () => {
         {
           storeId: 18,
           supplierId: 6,
-          items: [
-            { productId: 201, unit: '瓶', quantity: 6, unitPrice: 12 },
-          ],
+          items: [{ productId: 201, unit: '瓶', quantity: 6, unitPrice: 12 }],
           date: new Date('2026-05-14T10:00:00.000Z').getTime(),
         },
         { idempotencyKey: 'idem-key-0002' },

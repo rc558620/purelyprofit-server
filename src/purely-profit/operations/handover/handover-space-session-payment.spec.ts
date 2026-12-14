@@ -1,6 +1,6 @@
 import { SalesPaymentMethod } from '@prisma/client';
 import { buildSpaceConsumptionPaymentIndex } from './handover-space-session-payment';
-import type { OrderItemRow } from './handover.types';
+import type { OrderItemRow } from './handover-order-row.types';
 
 type SessionOverrides = {
   prepaidAmount?: number | null;

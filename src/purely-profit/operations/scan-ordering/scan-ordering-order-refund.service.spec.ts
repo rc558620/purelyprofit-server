@@ -13,6 +13,9 @@ import { ScanOrderingRefundStockRestoreService } from './scan-ordering-refund-st
 import { ScanOrderingOrderRefundHandlingService } from './scan-ordering-order-refund.service';
 import { ScanOrderingOrderRejectService } from './scan-ordering-order-reject.service';
 import { ScanOrderingOrderRefundWechatService } from './scan-ordering-order-refund-wechat.service';
+import { ScanOrderingOrderRefundWechatChannelService } from './scan-ordering-order-refund-wechat-channel.service';
+import { ScanOrderingOrderRefundWechatSettlementService } from './scan-ordering-order-refund-wechat-settlement.service';
+import { ScanOrderingOrderRefundWechatRetryService } from './scan-ordering-order-refund-wechat-retry.service';
 import { ScanOrderingRefundTransitionService } from './scan-ordering-refund-transition.service';
 import { ScanOrderingRefundRealtimeService } from './scan-ordering-refund-realtime.service';
 import { ClubWechatRefundService } from '../../../purely-club/payments/club-wechat-refund.service';
@@ -156,6 +159,9 @@ describe('ScanOrderingOrderRefundHandlingService.completeRefund', () => {
         ScanOrderingOrderRefundHandlingService,
         ScanOrderingOrderRejectService,
         ScanOrderingOrderRefundWechatService,
+        ScanOrderingOrderRefundWechatChannelService,
+        ScanOrderingOrderRefundWechatSettlementService,
+        ScanOrderingOrderRefundWechatRetryService,
         ScanOrderingRefundTransitionService,
         ScanOrderingRefundRealtimeService,
         { provide: PrismaService, useValue: prismaService },

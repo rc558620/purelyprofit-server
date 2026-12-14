@@ -2,7 +2,7 @@ import {
   buildSaleStockSnapshotIndex,
   loadSaleStockSnapshotIndex,
 } from './handover-stock-snapshot';
-import type { OrderItemRow } from './handover.types';
+import type { OrderItemRow } from './handover-order-row.types';
 
 const buildItem = (
   id: number,

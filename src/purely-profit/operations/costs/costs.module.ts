@@ -9,6 +9,7 @@ import { CostsReadStatsService } from './costs-read-stats.service';
 import { CostsReadReportService } from './costs-read-report.service';
 import { CostsReadDashboardService } from './costs-read-dashboard.service';
 import { CostsService } from './costs.service';
+import { CostsSyncService } from './costs-sync.service';
 import { CostsWriteService } from './costs-write.service';
 
 @Module({
@@ -22,6 +23,7 @@ import { CostsWriteService } from './costs-write.service';
     CostsReadReportService,
     CostsReadDashboardService,
     CostsWriteService,
+    CostsSyncService,
     CostsService,
   ],
   exports: [CostsService, CostsReadService],

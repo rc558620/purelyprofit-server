@@ -16,6 +16,7 @@ import type {
   CostStatsResponseDto,
 } from './dto/costs-response.dto';
 import { CostsReadService } from './costs-read.service';
+import { CostsSyncService } from './costs-sync.service';
 import {
   CostsWriteService,
   type CreateCostRecordOptions,
@@ -30,6 +31,7 @@ export class CostsService {
   constructor(
     private readonly costsReadService: CostsReadService,
     private readonly costsWriteService: CostsWriteService,
+    private readonly costsSyncService: CostsSyncService,
   ) {}
 
   listRecords(
@@ -85,7 +87,7 @@ export class CostsService {
     storeId: number,
     purchaseOrderId: number,
   ): Promise<void> {
-    return this.costsWriteService.deletePurchaseCostRecord(
+    return this.costsSyncService.deletePurchaseCostRecord(
       transaction,
       storeId,
       purchaseOrderId,
@@ -96,14 +98,14 @@ export class CostsService {
     transaction: Prisma.TransactionClient,
     input: SyncPurchaseCostInput,
   ): Promise<CostRecord> {
-    return this.costsWriteService.syncPurchaseCost(transaction, input);
+    return this.costsSyncService.syncPurchaseCost(transaction, input);
   }
 
   syncPayrollCosts(
     transaction: Prisma.TransactionClient,
     input: SyncPayrollCostInput,
   ): Promise<void> {
-    return this.costsWriteService.syncPayrollCosts(transaction, input);
+    return this.costsSyncService.syncPayrollCosts(transaction, input);
   }
 
   invalidateCostCaches(storeId: number): Promise<void> {

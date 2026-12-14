@@ -3,7 +3,7 @@ import {
   buildGuestPayableItems,
   buildRefundItemsFromSessions,
 } from './handover-space-session-items';
-import type { SettledSpaceSessionRow } from './handover.types';
+import type { SettledSpaceSessionRow } from './handover-order-row.types';
 
 const buildSession = (
   overrides: Partial<SettledSpaceSessionRow> = {},

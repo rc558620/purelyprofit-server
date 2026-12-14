@@ -27,6 +27,9 @@ import { ScanOrderingOrderService } from './scan-ordering-order.service';
 import { ScanOrderingOrderRefundHandlingService } from './scan-ordering-order-refund.service';
 import { ScanOrderingOrderRejectService } from './scan-ordering-order-reject.service';
 import { ScanOrderingOrderRefundWechatService } from './scan-ordering-order-refund-wechat.service';
+import { ScanOrderingOrderRefundWechatChannelService } from './scan-ordering-order-refund-wechat-channel.service';
+import { ScanOrderingOrderRefundWechatSettlementService } from './scan-ordering-order-refund-wechat-settlement.service';
+import { ScanOrderingOrderRefundWechatRetryService } from './scan-ordering-order-refund-wechat-retry.service';
 import { ScanOrderingRefundTransitionService } from './scan-ordering-refund-transition.service';
 import { ScanOrderingRefundRealtimeService } from './scan-ordering-refund-realtime.service';
 import { ScanOrderingRefundNotifyHandler } from './scan-ordering-refund-notify.handler';
@@ -95,6 +98,9 @@ import { ScanOrderingPrintDispatchService } from './scan-ordering-print-dispatch
     ScanOrderingOrderRefundHandlingService,
     ScanOrderingOrderRejectService,
     ScanOrderingOrderRefundWechatService,
+    ScanOrderingOrderRefundWechatChannelService,
+    ScanOrderingOrderRefundWechatSettlementService,
+    ScanOrderingOrderRefundWechatRetryService,
     ScanOrderingRefundTransitionService,
     ScanOrderingRefundRealtimeService,
     // 退款结果回调处理器：按退款单号前缀 SR 登记到全局注册表，由支付回调入口路由

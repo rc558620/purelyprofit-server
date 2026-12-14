@@ -6,8 +6,10 @@
 // - 门店只查一次，权限判断复用已加载的 owner 邮箱。
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
+import type { RedisService } from '../../redis/redis.service';
 import { PulseMembershipAccessService } from './membership-access.service';
 import { PulseMembershipAdminClubStatsService } from './membership-admin-club-stats.service';
+import { createRedisServiceMock } from './membership.service.test-mocks';
 
 /** 把 $queryRaw 模板调用的 SQL 文本还原出来，便于按表名分流 mock。 */
 const readSqlText = (call: unknown[]): string =>
@@ -54,6 +56,7 @@ const buildService = () => {
   const service = new PulseMembershipAdminClubStatsService(
     prismaMock as unknown as PrismaService,
     accessService,
+    createRedisServiceMock() as unknown as RedisService,
   );
 
   return { service, prismaMock };
@@ -116,6 +119,7 @@ describe('PulseMembershipAdminClubStatsService', () => {
     const service = new PulseMembershipAdminClubStatsService(
       prismaMock as unknown as PrismaService,
       accessService,
+      createRedisServiceMock() as unknown as RedisService,
     );
 
     await expect(

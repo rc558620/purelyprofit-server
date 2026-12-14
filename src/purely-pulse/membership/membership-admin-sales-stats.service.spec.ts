@@ -1,10 +1,11 @@
 // 营业详情统计（5 个周期）口径回归：改造后发「月桶 + 日桶 + 今日小时桶」三条 SQL，
 // 周期汇总、环比与图表数据点全部在 Node 内滚动累加，必须与改造前逐项一致。
 //
-// 缓存改造：同一 storeId 的结果在 15s 进程内 TTL 缓存中复用，
-// 每个测试用例都通过 buildService() 创建新实例以避免缓存串扰。
+// 缓存改造：结果进 Redis（15s TTL），同一 storeId 在窗口内复用，
+// 每个测试用例都通过 buildService() 创建新实例与独立 Redis mock 以避免缓存串扰。
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
+import type { RedisService } from '../../redis/redis.service';
 import { PulseMembershipAccessService } from './membership-access.service';
 import { PulseMembershipAdminSalesStatsService } from './membership-admin-sales-stats.service';
 
@@ -60,6 +61,32 @@ const HOURLY_BUCKETS = [
   bucket('2026-05-14T17:00:00.000Z', 222, 22), // 01:00 上海
 ];
 
+/**
+ * 带 TTL 语义的 RedisService mock：`getJson` / `setJson` 共用一份内存表，
+ * 是否过期按 `Date.now()` 判定，配合 jest 假定时器即可模拟 15s 缓存窗口。
+ */
+const createRedisMock = () => {
+  const store = new Map<string, { value: unknown; expiresAt: number }>();
+
+  return {
+    getJson: jest.fn((key: string) => {
+      const entry = store.get(key);
+      if (!entry || entry.expiresAt <= Date.now()) {
+        store.delete(key);
+        return Promise.resolve(null);
+      }
+      return Promise.resolve(entry.value);
+    }),
+    setJson: jest.fn((key: string, value: unknown, ttlSeconds?: number) => {
+      store.set(key, {
+        value,
+        expiresAt: Date.now() + (ttlSeconds ?? 0) * 1000,
+      });
+      return Promise.resolve();
+    }),
+  };
+};
+
 const buildService = () => {
   const prismaMock = {
     store: {
@@ -87,6 +114,7 @@ const buildService = () => {
     service: new PulseMembershipAdminSalesStatsService(
       prismaMock as unknown as PrismaService,
       accessService,
+      createRedisMock() as unknown as RedisService,
     ),
   };
 };
@@ -212,7 +240,7 @@ describe('PulseMembershipAdminSalesStatsService', () => {
     expect(result.lastYear.salesGrowthPct).toBeNull();
   });
 
-  it('15s 进程内缓存命中后不再查 DB', async () => {
+  it('15s Redis 缓存命中后不再查 DB', async () => {
     const { service, prismaMock } = buildService();
 
     // 第一次调用：查 store + 3 路分桶

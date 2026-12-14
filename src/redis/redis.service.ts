@@ -9,11 +9,8 @@ import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 import type { ChainableCommander, RedisOptions } from 'ioredis';
 import { buildRedisConnectionOptions } from '../shared/redis-connection.utils';
-import {
-  createRedisOpsContext,
-  RedisCommandObserver,
-} from './redis-command-observer';
 import type { RedisOpsContext } from './redis-command-observer';
+import { RedisConnection } from './redis-connection';
 import {
   readHashJson,
   readHashJsonAll,
@@ -28,17 +25,12 @@ import {
   scanKeys,
 } from './redis-key.util';
 import { deleteByPattern, deleteByPatterns } from './redis-pattern-delete.util';
-import type { PatternDeleteOptions } from './redis-pattern-delete.util';
 import {
   executeReadPipeline as runReadPipeline,
   executeWritePipeline,
 } from './redis-pipeline.util';
 import type { ReadPipelineResult } from './redis-pipeline.util';
-import {
-  duplicatePubSubClients,
-  publishMessage,
-  subscribeChannel,
-} from './redis-pubsub.util';
+import { publishMessage, subscribeChannel } from './redis-pubsub.util';
 import {
   addSetMember,
   addSetMembers,
@@ -75,7 +67,7 @@ export function createRedisClient(options: RedisOptions): Redis {
 /**
  * Redis 统一访问入口。
  *
- * 本类只保留连接生命周期、门面编排与命令分组装配；
+ * 连接生命周期交给 `RedisConnection`；本类只保留命令门面编排，
  * 具体命令实现按数据结构拆分在 `redis-*-util.ts`，埋点由
  * `RedisCommandObserver` 统一承担，避免单文件继续膨胀。
  */
@@ -84,70 +76,37 @@ export class RedisService
   implements OnModuleInit, OnApplicationBootstrap, OnModuleDestroy
 {
   private readonly logger = new Logger(RedisService.name);
-  private readonly observer: RedisCommandObserver;
-  private client!: Redis;
-  private ops!: RedisOpsContext;
-  private readonly slowRedisLogEnabled: boolean;
-  private readonly slowRedisThresholdMs: number;
-  private readonly patternDeleteOptions: PatternDeleteOptions;
+  private readonly connection: RedisConnection;
 
   constructor(private readonly configService: ConfigService) {
-    this.slowRedisLogEnabled =
-      this.configService.get<boolean>('app.slowRedisLogEnabled') ?? true;
-    this.slowRedisThresholdMs =
-      this.configService.get<number>('app.slowRedisThresholdMs') ?? 20;
-    this.observer = new RedisCommandObserver(this.logger, {
-      slowLogEnabled: this.slowRedisLogEnabled,
-      slowThresholdMs: this.slowRedisThresholdMs,
-    });
-    this.patternDeleteOptions = {
-      logger: this.logger,
-      slowLogEnabled: this.slowRedisLogEnabled,
-      slowThresholdMs: this.slowRedisThresholdMs,
-    };
+    this.connection = new RedisConnection(this.configService, this.logger, () =>
+      this.createClient(),
+    );
   }
 
   onModuleInit(): void {
-    this.client = this.createClient();
-    this.ops = createRedisOpsContext(() => this.ensureClient(), this.observer);
-    this.registerConnectionListeners();
+    this.connection.init();
   }
 
-  /**
-   * 拿到可用连接；若当前连接已进入 `end`（关闭流程中 quit 过、或连接被外部终止），
-   * 重建一个并重新挂事件监听。
-   *
-   * 不重建的后果是灾难性的静默故障：ioredis 对 `end` 状态的客户端一律抛
-   * `Connection is closed.`，retryStrategy 也不再触发，于是**整个进程**的
-   * 缓存、节流、实时事件发布全部永久失败，而队列任务照常在跑
-   * （BullMQ 用自己的连接）——表现为「补偿任务每轮都在跑，却一笔都没补」。
-   */
-  private ensureClient(): Redis {
-    if (this.client && this.client.status !== 'end') return this.client;
-    this.logger.warn(
-      '[redis] 客户端已关闭（status=end），重建连接；此前该实例上的命令均不可用',
-    );
-    this.client = this.createClient();
-    this.registerConnectionListeners();
-    return this.client;
+  onApplicationBootstrap(): Promise<void> {
+    return this.connection.ping();
   }
 
-  async onApplicationBootstrap(): Promise<void> {
-    await this.ensureClient().ping();
-  }
-
-  async onModuleDestroy(): Promise<void> {
-    // 已 end 的连接再 quit 会抛错，直接跳过
-    if (this.client?.status === 'end') return;
-    await this.client.quit();
+  onModuleDestroy(): Promise<void> {
+    return this.connection.quit();
   }
 
   isReady(): boolean {
-    return this.client?.status === 'ready';
+    return this.connection.isReady();
   }
 
   isConnectionClosedError(error: unknown): boolean {
-    return error instanceof Error && error.message === 'Connection is closed.';
+    return this.connection.isConnectionClosedError(error);
+  }
+
+  /** 各命令分组共用同一执行上下文，连接自愈对调用方透明 */
+  private get ops(): RedisOpsContext {
+    return this.connection.ops;
   }
 
   // ── 字符串 / JSON ────────────────────────────────────────
@@ -243,7 +202,7 @@ export class RedisService
     build: (pipeline: ChainableCommander) => void,
   ): Promise<void> {
     await this.ops.observe('PIPELINE', () =>
-      executeWritePipeline(this.ensureClient(), build),
+      executeWritePipeline(this.connection.ensureClient(), build),
     );
   }
 
@@ -260,7 +219,7 @@ export class RedisService
     build: (pipeline: ChainableCommander) => void,
   ): Promise<ReadPipelineResult> {
     return this.ops.observe('PIPELINE', () =>
-      runReadPipeline(this.ensureClient(), build),
+      runReadPipeline(this.connection.ensureClient(), build),
     );
   }
 
@@ -293,9 +252,9 @@ export class RedisService
   /** 用 SCAN + pipeline UNLINK 删除单个模式命中的 key */
   async delByPattern(pattern: string): Promise<number> {
     return deleteByPattern(
-      this.ensureClient(),
+      this.connection.ensureClient(),
       pattern,
-      this.patternDeleteOptions,
+      this.connection.patternDeleteOptions,
     );
   }
 
@@ -307,9 +266,9 @@ export class RedisService
    */
   async delByPatterns(patterns: string[]): Promise<number> {
     return deleteByPatterns(
-      this.ensureClient(),
+      this.connection.ensureClient(),
       patterns,
-      this.patternDeleteOptions,
+      this.connection.patternDeleteOptions,
     );
   }
 
@@ -377,7 +336,7 @@ export class RedisService
   }
 
   createPubSubClients(): { publisher: Redis; subscriber: Redis } {
-    return duplicatePubSubClients(this.ensureClient());
+    return this.connection.createPubSubClients();
   }
 
   async subscribe(
@@ -385,7 +344,7 @@ export class RedisService
     listener: (message: string) => void,
   ): Promise<() => Promise<void>> {
     return subscribeChannel(
-      this.ensureClient(),
+      this.connection.ensureClient(),
       this.logger,
       channel,
       listener,
@@ -393,42 +352,14 @@ export class RedisService
   }
 
   async checkReadiness(): Promise<void> {
-    const pong = await this.ops.observe('PING', () =>
-      this.ensureClient().ping(),
-    );
-    if (pong !== 'PONG') {
-      throw new Error(`unexpected redis ping response: ${String(pong)}`);
-    }
+    await this.connection.checkReadiness();
   }
 
   getClient(): Redis {
-    return this.ensureClient();
+    return this.connection.ensureClient();
   }
 
-  /** 连接事件统一在此注册，便于生命周期方法保持精简 */
-  private registerConnectionListeners(): void {
-    this.client.on('error', (error: Error) => {
-      this.logger.error(
-        `[redis] connection error: ${error.message}`,
-        error.stack,
-      );
-    });
-
-    this.client.on('close', () => {
-      this.logger.warn(
-        '[redis] connection closed, will attempt reconnect via retryStrategy',
-      );
-    });
-
-    this.client.on('reconnecting', () => {
-      this.logger.log('[redis] reconnecting...');
-    });
-
-    this.client.on('ready', () => {
-      this.logger.log('[redis] connection ready');
-    });
-  }
-
+  /** 客户端构造仅在此入口完成，业务侧不得自行 new Redis() */
   private createClient(): Redis {
     const redisOptions = buildRedisConnectionOptions(this.configService);
     const commandTimeout =

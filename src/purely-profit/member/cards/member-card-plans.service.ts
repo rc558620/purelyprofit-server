@@ -1,11 +1,6 @@
 // 商家端会员卡模板业务：列表 / 新增 / 编辑 / 上下架
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
-import { Prisma, type MemberCardPlan } from '@prisma/client';
+import { BadRequestException, Injectable } from '@nestjs/common';
+import type { MemberCardPlan } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { Money } from '../../../shared/money.utils';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
@@ -28,14 +23,22 @@ import {
   assertOriginalPriceNotLessThanPrice,
   throwOnPlanWriteError,
 } from './member-card-plan.errors';
+import { mapMemberCardPlan } from './member-card-plan.mapper';
 import {
-  mapMemberCardPlan,
-  type MemberCardPlanAggregates,
-} from './member-card-plan.mapper';
+  buildMemberCardPlanListWhere,
+  ensureMemberCardPlanNameAvailable,
+  findMemberCardPlanOrThrow,
+  loadMemberCardPlanAggregates,
+} from './member-card-plan.query';
 import {
-  MEMBER_CARD_TIMES_KIND,
-  type MemberCardKindValue,
-} from './member-card-plan.constants';
+  buildMemberCardPlanUpdateData,
+  isMemberCardPlanEntitlementChanged,
+} from './member-card-plan.update-input';
+import {
+  assertPerUseTimesWithinTotal,
+  resolveCreatedTotalTimes,
+  resolveOriginalPriceFen,
+} from './member-card-plan.validators';
 
 /**
  * 卡模板编排层。
@@ -72,7 +75,7 @@ export class MemberCardPlansService {
       return { items: [], ...buildMarketingPaginationMeta(0, page, take) };
     }
 
-    const where = this.buildListWhere(storeId, query);
+    const where = buildMemberCardPlanListWhere(storeId, query);
     const [rows, total] = await Promise.all([
       this.prisma.memberCardPlan.findMany({
         where,
@@ -83,7 +86,8 @@ export class MemberCardPlansService {
       this.prisma.memberCardPlan.count({ where }),
     ]);
 
-    const aggregates = await this.resolveAggregates(
+    const aggregates = await loadMemberCardPlanAggregates(
+      this.prisma,
       storeId,
       rows.map((row) => row.id),
     );
@@ -109,13 +113,13 @@ export class MemberCardPlansService {
 
     const name = dto.name.trim();
     const priceFen = Money.fromInputYuan(dto.price).toDbCents();
-    const originalPriceFen = this.resolveOriginalPriceFen(dto.originalPrice);
+    const originalPriceFen = resolveOriginalPriceFen(dto.originalPrice);
     assertOriginalPriceNotLessThanPrice(priceFen, originalPriceFen);
-    await this.ensureNameAvailable(storeId, name);
+    await ensureMemberCardPlanNameAvailable(this.prisma, storeId, name);
 
-    const totalTimes = this.resolveCreatedTotalTimes(dto);
+    const totalTimes = resolveCreatedTotalTimes(dto);
     const perUseTimes = dto.perUseTimes ?? 1;
-    this.assertPerUseTimesWithinTotal(perUseTimes, totalTimes);
+    assertPerUseTimesWithinTotal(perUseTimes, totalTimes);
 
     const created = await this.runPlanWrite(() =>
       this.prisma.memberCardPlan.create({
@@ -145,7 +149,7 @@ export class MemberCardPlansService {
     planId: number,
     dto: UpdateMemberCardPlanDto,
   ): Promise<MemberCardPlanDto> {
-    const plan = await this.findPlanOrThrow(planId);
+    const plan = await findMemberCardPlanOrThrow(this.prisma, planId);
     await this.marketingSharedService.ensureMarketingStoreAccess(
       user,
       plan.storeId,
@@ -154,7 +158,12 @@ export class MemberCardPlansService {
 
     const name = dto.name?.trim();
     if (name !== undefined && name !== plan.name) {
-      await this.ensureNameAvailable(plan.storeId, name, plan.id);
+      await ensureMemberCardPlanNameAvailable(
+        this.prisma,
+        plan.storeId,
+        name,
+        plan.id,
+      );
     }
 
     await this.assertEntitlementsUnchangedWhenSold(plan, dto);
@@ -162,7 +171,7 @@ export class MemberCardPlansService {
     const updated = await this.runPlanWrite(() =>
       this.prisma.memberCardPlan.update({
         where: { id: plan.id },
-        data: this.buildUpdateData(plan, dto),
+        data: buildMemberCardPlanUpdateData(plan, dto),
       }),
     );
 
@@ -174,7 +183,7 @@ export class MemberCardPlansService {
     planId: number,
     dto: ToggleMemberCardPlanDto,
   ): Promise<MemberCardPlanDto> {
-    const plan = await this.findPlanOrThrow(planId);
+    const plan = await findMemberCardPlanOrThrow(this.prisma, planId);
     await this.marketingSharedService.ensureMarketingStoreAccess(
       user,
       plan.storeId,
@@ -191,167 +200,13 @@ export class MemberCardPlansService {
     return this.toPlanDto(updated);
   }
 
-  private buildListWhere(
-    storeId: number,
-    query: ListMemberCardPlansQueryDto,
-  ): Prisma.MemberCardPlanWhereInput {
-    const keyword = query.keyword?.trim();
-
-    return {
-      storeId,
-      deletedAt: null,
-      ...(query.kind ? { kind: query.kind } : {}),
-      ...(query.isActive !== undefined ? { isActive: query.isActive } : {}),
-      ...(keyword ? { name: { contains: keyword, mode: 'insensitive' } } : {}),
-    };
-  }
-
-  /**
-   * 局部更新数据：未下发字段保持原值，显式下发 null 表示清空。
-   * 卡类型切换时同步校正 totalTimes，避免出现「时长卡带总次数」的脏数据。
-   */
-  private buildUpdateData(
-    plan: MemberCardPlan,
-    dto: UpdateMemberCardPlanDto,
-  ): Prisma.MemberCardPlanUpdateInput {
-    const kind = dto.kind ?? plan.kind;
-    const priceFen =
-      dto.price === undefined
-        ? plan.price
-        : Money.fromInputYuan(dto.price).toDbCents();
-    const originalPriceFen =
-      dto.originalPrice === undefined
-        ? plan.originalPrice
-        : this.resolveOriginalPriceFen(dto.originalPrice);
-    assertOriginalPriceNotLessThanPrice(priceFen, originalPriceFen);
-
-    const name = dto.name?.trim();
-    const totalTimes = this.resolveUpdatedTotalTimes(
-      kind,
-      dto.totalTimes,
-      plan.totalTimes,
-    );
-    const perUseTimes = dto.perUseTimes ?? plan.perUseTimes;
-    this.assertPerUseTimesWithinTotal(perUseTimes, totalTimes);
-
-    return {
-      ...(name !== undefined ? { name } : {}),
-      ...(dto.kind !== undefined ? { kind: dto.kind } : {}),
-      price: priceFen,
-      originalPrice: originalPriceFen,
-      ...(dto.validDays !== undefined ? { validDays: dto.validDays } : {}),
-      totalTimes,
-      perUseTimes,
-      ...(dto.usableSpaceTypes !== undefined
-        ? { usableSpaceTypes: dto.usableSpaceTypes }
-        : {}),
-      ...(dto.usableWeekdays !== undefined
-        ? { usableWeekdays: dto.usableWeekdays }
-        : {}),
-      ...(dto.maxGuestPerUse !== undefined
-        ? { maxGuestPerUse: dto.maxGuestPerUse }
-        : {}),
-      ...(dto.purchaseLimit !== undefined
-        ? { purchaseLimit: dto.purchaseLimit }
-        : {}),
-      ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
-    };
-  }
-
-  /** 派生聚合回填：soldCount 取已支付售卡订单的数量合计 */
-  private async resolveAggregates(
-    storeId: number,
-    planIds: number[],
-  ): Promise<Map<number, MemberCardPlanAggregates>> {
-    const aggregates = new Map<number, MemberCardPlanAggregates>();
-    if (planIds.length === 0) {
-      return aggregates;
-    }
-
-    const orderGroups = await this.prisma.memberCardOrder.groupBy({
-      by: ['planId'],
-      where: { storeId, planId: { in: planIds }, status: 'paid' },
-      _sum: { quantity: true },
-    });
-
-    orderGroups.forEach((group) => {
-      aggregates.set(group.planId, { soldCount: group._sum.quantity ?? 0 });
-    });
-
-    return aggregates;
-  }
-
   private async toPlanDto(plan: MemberCardPlan): Promise<MemberCardPlanDto> {
-    const aggregates = await this.resolveAggregates(plan.storeId, [plan.id]);
+    const aggregates = await loadMemberCardPlanAggregates(
+      this.prisma,
+      plan.storeId,
+      [plan.id],
+    );
     return mapMemberCardPlan(plan, aggregates.get(plan.id) ?? {});
-  }
-
-  private async findPlanOrThrow(planId: number): Promise<MemberCardPlan> {
-    const plan = await this.prisma.memberCardPlan.findFirst({
-      where: { id: planId, deletedAt: null },
-    });
-    if (!plan) {
-      throw new NotFoundException('会员卡模板不存在');
-    }
-
-    return plan;
-  }
-
-  /** 同门店未删除模板名唯一：先查一次给出友好冲突，并发场景由 P2002 兜底 */
-  private async ensureNameAvailable(
-    storeId: number,
-    name: string,
-    excludePlanId?: number,
-  ): Promise<void> {
-    const duplicate = await this.prisma.memberCardPlan.findFirst({
-      where: {
-        storeId,
-        name,
-        deletedAt: null,
-        ...(excludePlanId !== undefined ? { id: { not: excludePlanId } } : {}),
-      },
-      select: { id: true },
-    });
-    if (duplicate) {
-      throw new ConflictException('同一门店下已存在同名会员卡模板');
-    }
-  }
-
-  private resolveCreatedTotalTimes(
-    dto: CreateMemberCardPlanDto,
-  ): number | null {
-    if (dto.kind === MEMBER_CARD_TIMES_KIND) {
-      if (dto.totalTimes === undefined || dto.totalTimes === null) {
-        throw new BadRequestException('次数卡必须填写总次数');
-      }
-      return dto.totalTimes;
-    }
-
-    if (dto.totalTimes !== undefined && dto.totalTimes !== null) {
-      throw new BadRequestException('时长卡不支持填写总次数，请改用次数卡类型');
-    }
-
-    return null;
-  }
-
-  private resolveUpdatedTotalTimes(
-    kind: MemberCardKindValue,
-    next: number | null | undefined,
-    current: number | null,
-  ): number | null {
-    if (kind === MEMBER_CARD_TIMES_KIND) {
-      const totalTimes = next === undefined ? current : next;
-      if (totalTimes === null) {
-        throw new BadRequestException('次数卡必须填写总次数');
-      }
-      return totalTimes;
-    }
-
-    if (next !== undefined && next !== null) {
-      throw new BadRequestException('时长卡不支持填写总次数，请改用次数卡类型');
-    }
-
-    return null;
   }
 
   /**
@@ -365,7 +220,7 @@ export class MemberCardPlansService {
     plan: MemberCardPlan,
     dto: UpdateMemberCardPlanDto,
   ): Promise<void> {
-    if (!this.isEntitlementChanged(plan, dto)) {
+    if (!isMemberCardPlanEntitlementChanged(plan, dto)) {
       return;
     }
 
@@ -380,65 +235,6 @@ export class MemberCardPlansService {
         '该模板已有售出卡或待支付订单，权益配置不可修改；请新建模板后再下架旧模板',
       );
     }
-  }
-
-  /** 本次更新是否触碰「已售卡仍在读取」的权益字段（数组按集合比较） */
-  private isEntitlementChanged(
-    plan: MemberCardPlan,
-    dto: UpdateMemberCardPlanDto,
-  ): boolean {
-    const sameSet = (
-      next: Array<string | number>,
-      prev: Array<string | number>,
-    ) => {
-      if (next.length !== prev.length) {
-        return false;
-      }
-      const left = [...next].sort();
-      const right = [...prev].sort();
-      return left.every((value, index) => value === right[index]);
-    };
-
-    return (
-      (dto.kind !== undefined && dto.kind !== plan.kind) ||
-      (dto.validDays !== undefined && dto.validDays !== plan.validDays) ||
-      (dto.totalTimes !== undefined &&
-        (dto.totalTimes ?? null) !== plan.totalTimes) ||
-      (dto.perUseTimes !== undefined && dto.perUseTimes !== plan.perUseTimes) ||
-      (dto.maxGuestPerUse !== undefined &&
-        (dto.maxGuestPerUse ?? null) !== plan.maxGuestPerUse) ||
-      (dto.usableSpaceTypes !== undefined &&
-        !sameSet(dto.usableSpaceTypes, plan.usableSpaceTypes)) ||
-      (dto.usableWeekdays !== undefined &&
-        !sameSet(dto.usableWeekdays, plan.usableWeekdays))
-    );
-  }
-
-  /**
-   * 次数卡：单次扣减不能超过总次数。
-   * 否则发出的卡第一次开台就会因 remainTimes < perUseTimes 被拒绝，
-   * 等于卖出一张自始不可用的卡。时长卡 totalTimes 为 null，不做关系校验。
-   */
-  private assertPerUseTimesWithinTotal(
-    perUseTimes: number,
-    totalTimes: number | null,
-  ): void {
-    if (totalTimes === null || perUseTimes <= totalTimes) {
-      return;
-    }
-    throw new BadRequestException(
-      `单次扣减次数（${perUseTimes}）不能超过总次数（${totalTimes}）`,
-    );
-  }
-
-  private resolveOriginalPriceFen(
-    originalPrice?: number | null,
-  ): number | null {
-    if (originalPrice === undefined || originalPrice === null) {
-      return null;
-    }
-
-    return Money.fromInputYuan(originalPrice).toDbCents();
   }
 
   /** 写操作统一错误出口：把 Prisma 约束错误归一化为业务异常 */

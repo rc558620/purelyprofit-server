@@ -7,6 +7,7 @@ import {
   createCostsSpecUser,
 } from './costs.spec-helpers';
 import { CostsService } from './costs.service';
+import { CostsSyncService } from './costs-sync.service';
 import { CostsWriteService } from './costs-write.service';
 
 describe('CostsService', () => {
@@ -111,11 +112,11 @@ describe('CostsService', () => {
 
     facadeMocks.costsWriteService.createRecord.mockResolvedValue(createResult);
     facadeMocks.costsWriteService.deleteRecord.mockResolvedValue(undefined);
-    facadeMocks.costsWriteService.syncPurchaseCost.mockResolvedValue(
+    facadeMocks.costsSyncService.syncPurchaseCost.mockResolvedValue(
       syncPurchaseResult,
     );
-    facadeMocks.costsWriteService.syncPayrollCosts.mockResolvedValue(undefined);
-    facadeMocks.costsWriteService.deletePurchaseCostRecord.mockResolvedValue(
+    facadeMocks.costsSyncService.syncPayrollCosts.mockResolvedValue(undefined);
+    facadeMocks.costsSyncService.deletePurchaseCostRecord.mockResolvedValue(
       undefined,
     );
 
@@ -142,21 +143,22 @@ describe('CostsService', () => {
       user,
       9,
     );
-    expect(facadeMocks.costsWriteService.syncPurchaseCost).toHaveBeenCalledWith(
+    expect(facadeMocks.costsSyncService.syncPurchaseCost).toHaveBeenCalledWith(
       {} as never,
       syncPurchaseInput,
     );
-    expect(facadeMocks.costsWriteService.syncPayrollCosts).toHaveBeenCalledWith(
+    expect(facadeMocks.costsSyncService.syncPayrollCosts).toHaveBeenCalledWith(
       {} as never,
       syncPayrollInput,
     );
     expect(
-      facadeMocks.costsWriteService.deletePurchaseCostRecord,
+      facadeMocks.costsSyncService.deletePurchaseCostRecord,
     ).toHaveBeenCalledWith({} as never, 18, 11);
   });
 
-  it('模块依赖正确注入 read/write service token', () => {
+  it('模块依赖正确注入 read/write/sync service token', () => {
     expect(CostsReadService).toBeDefined();
     expect(CostsWriteService).toBeDefined();
+    expect(CostsSyncService).toBeDefined();
   });
 });

@@ -21,7 +21,7 @@ import type {
   OrderItemRow,
   PaymentOrderItemSource,
   RefundOrderRow,
-} from './handover.types';
+} from './handover-order-row.types';
 import type { SpaceConsumptionPaymentIndex } from './handover-space-session-payment';
 import {
   buildSaleStockKey,

@@ -1,6 +1,6 @@
 import { Money } from '../../../shared/money.utils';
 import type { HandoverOrderItemDto } from './dto/handover-shared.dto';
-import type { OrderItemRow } from './handover.types';
+import type { OrderItemRow } from './handover-order-row.types';
 import { mapOrderItem } from './handover-order-item.mapper';
 import {
   buildSpaceConsumptionPaymentIndex,

@@ -1,22 +1,13 @@
 import { Injectable } from '@nestjs/common';
-import { EmployeeShiftType, HandoverStatus } from '@prisma/client';
+import { HandoverStatus } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import {
-  SHIFT_TIME_FALLBACKS,
-  buildShiftDateRange,
-  extendShiftRangeToReference,
-  toDisplayName,
   type HandoverRecordShiftRow,
   type RecordShiftContext,
   type RecordShiftSnapshot,
   type RecordViewContext,
-  type ShiftDateRange,
 } from './handover.shared';
-import {
-  buildFallbackDayRange,
-  findLatestStartedShift,
-  findMatchingShift,
-} from './handover-record-shift-matcher';
+import { buildFallbackDayRange } from './handover-record-shift-matcher';
 import {
   HandoverRecordBatchPreloaderService,
   type BatchPreloadedData,
@@ -25,6 +16,16 @@ import {
   HandoverRecordOperatorProfileService,
   type RecordOperatorProfile,
 } from './handover-record-operator-profile.service';
+import {
+  buildRecordShiftRange,
+  buildShiftSnapshotFromRecord,
+  filterShiftsInDayRange,
+  isSnapshotShiftUsable,
+  narrowShiftRangeStart,
+  pickBestRecordShift,
+  pickEmployeeShiftFallback,
+  readRecordShiftTimes,
+} from './handover-record-shift-view.helper';
 
 @Injectable()
 export class HandoverRecordsViewContextService {
@@ -60,7 +61,7 @@ export class HandoverRecordsViewContextService {
     );
 
     return contexts.map((context) =>
-      this.narrowShiftRangeStart(context, handoverInstants),
+      narrowShiftRangeStart(context, handoverInstants),
     );
   }
 
@@ -76,7 +77,7 @@ export class HandoverRecordsViewContextService {
       preloaded,
     );
     const shiftBaseDate = shiftRecord?.date ?? referenceDate;
-    const shiftRange = this.buildRecordShiftRange(
+    const shiftRange = buildRecordShiftRange(
       shiftBaseDate,
       shiftRecord,
       referenceDate,
@@ -117,24 +118,20 @@ export class HandoverRecordsViewContextService {
     const dayRange = buildFallbackDayRange(referenceDate);
 
     if (record.fromEmployeeId) {
-      const employeeShifts = (
-        preloaded.shiftsByEmployeeId.get(record.fromEmployeeId) ?? []
-      ).filter(
-        (s) => s.date && s.date >= dayRange.gte && s.date <= dayRange.lte,
+      const employeeShifts = filterShiftsInDayRange(
+        preloaded.shiftsByEmployeeId.get(record.fromEmployeeId) ?? [],
+        dayRange,
       );
 
-      return this.pickEmployeeShiftFallback(
-        employeeShifts,
-        referenceDate,
-        record,
-      );
+      return pickEmployeeShiftFallback(employeeShifts, referenceDate, record);
     }
 
-    const allShifts = preloaded.allStoreShifts.filter(
-      (s) => s.date && s.date >= dayRange.gte && s.date <= dayRange.lte,
+    const allShifts = filterShiftsInDayRange(
+      preloaded.allStoreShifts,
+      dayRange,
     );
 
-    return this.pickBestRecordShift(allShifts, referenceDate, record);
+    return pickBestRecordShift(allShifts, referenceDate, record);
   }
 
   private buildRecordShiftSnapshotFromPreloaded(
@@ -142,7 +139,7 @@ export class HandoverRecordsViewContextService {
     record: HandoverRecordShiftRow,
     preloaded: BatchPreloadedData,
   ): RecordShiftSnapshot | null {
-    const times = this.readRecordShiftTimes(record);
+    const times = readRecordShiftTimes(record);
     if (!times) {
       return null;
     }
@@ -150,16 +147,11 @@ export class HandoverRecordsViewContextService {
     const linkedShift = record.employeeShiftIdSnapshot
       ? preloaded.shiftsById.get(record.employeeShiftIdSnapshot)
       : undefined;
-    if (!this.isSnapshotShiftUsable(linkedShift, storeId, record)) {
+    if (!isSnapshotShiftUsable(linkedShift, storeId, record)) {
       return null;
     }
 
-    return this.buildShiftSnapshotFromRecord(
-      record,
-      times.startTime,
-      times.endTime,
-      linkedShift?.date,
-    );
+    return buildShiftSnapshotFromRecord(record, times, linkedShift?.date);
   }
 
   /**
@@ -173,7 +165,7 @@ export class HandoverRecordsViewContextService {
     const referenceDate = record.handoverAt ?? record.createdAt;
     const shiftRecord = await this.resolveRecordShiftRecord(storeId, record);
     const shiftBaseDate = shiftRecord?.date ?? referenceDate;
-    const shiftRange = this.buildRecordShiftRange(
+    const shiftRange = buildRecordShiftRange(
       shiftBaseDate,
       shiftRecord,
       referenceDate,
@@ -201,25 +193,6 @@ export class HandoverRecordsViewContextService {
     shiftRecord: RecordShiftSnapshot | null,
   ): Promise<RecordOperatorProfile> {
     return this.operatorProfile.resolveSingle(record, shiftRecord);
-  }
-
-  private buildRecordShiftRange(
-    baseDate: Date,
-    shiftRecord: RecordShiftSnapshot | null,
-    extendToReference?: Date,
-  ): ShiftDateRange {
-    const fallbackShiftType =
-      shiftRecord?.shiftType ?? EmployeeShiftType.morning;
-    const fallbackTime = SHIFT_TIME_FALLBACKS[fallbackShiftType];
-
-    return extendShiftRangeToReference(
-      buildShiftDateRange(
-        shiftRecord?.startTime ?? fallbackTime.startTime,
-        shiftRecord?.endTime ?? fallbackTime.endTime,
-        baseDate,
-      ),
-      extendToReference ?? baseDate,
-    );
   }
 
   /**
@@ -291,30 +264,6 @@ export class HandoverRecordsViewContextService {
       : null;
   }
 
-  private narrowShiftRangeStart(
-    context: RecordViewContext,
-    handoverInstants: readonly Date[],
-  ): RecordViewContext {
-    const startAt = context.shiftRange.startAt.getTime();
-    const referenceAt = context.referenceDate.getTime();
-    if (startAt >= referenceAt) {
-      return context;
-    }
-
-    const previous = handoverInstants.find((instant) => {
-      const time = instant.getTime();
-      return time > startAt && time < referenceAt;
-    });
-    if (!previous) {
-      return context;
-    }
-
-    return {
-      ...context,
-      shiftRange: { ...context.shiftRange, startAt: previous },
-    };
-  }
-
   private async resolveRecordShiftRecord(
     storeId: number,
     record: HandoverRecordShiftRow,
@@ -349,11 +298,7 @@ export class HandoverRecordsViewContextService {
         orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
       });
 
-      return this.pickEmployeeShiftFallback(
-        employeeShifts,
-        referenceDate,
-        record,
-      );
+      return pickEmployeeShiftFallback(employeeShifts, referenceDate, record);
     }
 
     const allShifts = await this.prisma.employeeShift.findMany({
@@ -373,47 +318,14 @@ export class HandoverRecordsViewContextService {
       orderBy: [{ date: 'asc' }, { startTime: 'asc' }, { id: 'asc' }],
     });
 
-    return this.pickBestRecordShift(allShifts, referenceDate, record);
-  }
-
-  private pickBestRecordShift(
-    shifts: RecordShiftSnapshot[],
-    referenceDate: Date,
-    record: HandoverRecordShiftRow,
-  ): RecordShiftSnapshot | null {
-    if (shifts.length === 0) {
-      return null;
-    }
-
-    const snapshotEmployeeName =
-      toDisplayName(record.fromEmployeeNameSnapshot) ??
-      toDisplayName(record.fromEmployee?.name);
-    const nameScopedShifts = snapshotEmployeeName
-      ? shifts.filter(
-          (shift) => toDisplayName(shift.employeeName) === snapshotEmployeeName,
-        )
-      : shifts;
-    const candidateShifts =
-      nameScopedShifts.length > 0 ? nameScopedShifts : shifts;
-
-    const dated = candidateShifts.map((s) => ({
-      ...s,
-      date: s.date ?? referenceDate,
-    }));
-
-    return (
-      findMatchingShift(dated, referenceDate, record.shiftTypeSnapshot) ??
-      findLatestStartedShift(dated, referenceDate, record.shiftTypeSnapshot) ??
-      dated[0] ??
-      null
-    );
+    return pickBestRecordShift(allShifts, referenceDate, record);
   }
 
   private async buildRecordShiftSnapshot(
     storeId: number,
     record: HandoverRecordShiftRow,
   ): Promise<RecordShiftSnapshot | null> {
-    const times = this.readRecordShiftTimes(record);
+    const times = readRecordShiftTimes(record);
     if (!times) {
       return null;
     }
@@ -428,80 +340,10 @@ export class HandoverRecordsViewContextService {
           },
         })
       : null;
-    if (!this.isSnapshotShiftUsable(linkedShift, storeId, record)) {
+    if (!isSnapshotShiftUsable(linkedShift, storeId, record)) {
       return null;
     }
 
-    return this.buildShiftSnapshotFromRecord(
-      record,
-      times.startTime,
-      times.endTime,
-      linkedShift?.date,
-    );
-  }
-
-  /** 读取记录上的班次时间快照；缺失时无法组装班次视图，回退到时间窗口匹配。 */
-  private readRecordShiftTimes(
-    record: HandoverRecordShiftRow,
-  ): { startTime: string; endTime: string } | null {
-    const startTime = toDisplayName(record.shiftStartTimeSnapshot);
-    const endTime = toDisplayName(record.shiftEndTimeSnapshot);
-    if (!startTime || !endTime) {
-      return null;
-    }
-
-    return { startTime, endTime };
-  }
-
-  /**
-   * 快照关联班次是否可用：跨店或创建时间晚于交班记录的快照视为失效。
-   * 批量路径与单条路径共用同一判定，避免两条链路的兜底口径分叉。
-   */
-  private isSnapshotShiftUsable(
-    linkedShift: { storeId: number; createdAt: Date } | null | undefined,
-    storeId: number,
-    record: HandoverRecordShiftRow,
-  ): boolean {
-    if (!linkedShift) {
-      return true;
-    }
-
-    return (
-      linkedShift.storeId === storeId &&
-      linkedShift.createdAt.getTime() <= record.createdAt.getTime()
-    );
-  }
-
-  /** 由记录快照字段组装班次视图，批量与单条路径共用同一字段口径。 */
-  private buildShiftSnapshotFromRecord(
-    record: HandoverRecordShiftRow,
-    startTime: string,
-    endTime: string,
-    shiftDate?: Date,
-  ): RecordShiftSnapshot {
-    return {
-      employeeId: record.fromEmployeeId,
-      employeeName:
-        toDisplayName(record.fromEmployeeNameSnapshot) ??
-        toDisplayName(record.fromEmployee?.name) ??
-        null,
-      shiftType: record.shiftTypeSnapshot ?? null,
-      shiftName: toDisplayName(record.shiftNameSnapshot),
-      date: shiftDate,
-      startTime,
-      endTime,
-    };
-  }
-
-  /** 兜底匹配：优先时间区间覆盖，其次取已开始的最近班次。 */
-  private pickEmployeeShiftFallback(
-    shifts: RecordShiftSnapshot[],
-    referenceDate: Date,
-    record: HandoverRecordShiftRow,
-  ): RecordShiftSnapshot | null {
-    return (
-      findMatchingShift(shifts, referenceDate, record.shiftTypeSnapshot) ??
-      findLatestStartedShift(shifts, referenceDate, record.shiftTypeSnapshot)
-    );
+    return buildShiftSnapshotFromRecord(record, times, linkedShift?.date);
   }
 }

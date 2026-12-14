@@ -9,7 +9,7 @@ import {
   SPACE_REFUND_DISPLAY_SUFFIX,
   resolveManualEntrySourceLabel,
 } from './handover.constants';
-import type { SaleOrderRefundRow } from './handover.types';
+import type { SaleOrderRefundRow } from './handover-order-row.types';
 import type { HandoverOrderItemDto } from './dto/handover-shared.dto';
 import {
   dbCentsToOutputYuan,

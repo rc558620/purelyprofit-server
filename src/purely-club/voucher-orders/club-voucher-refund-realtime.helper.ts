@@ -26,6 +26,33 @@ export function publishVoucherRefunded(
   });
 }
 
+/** 占位写入 / 释放时广播所需的最小订单快照（取自订单行，不依赖具体调用方） */
+export interface RefundStateBroadcastOrder {
+  storeId: number;
+  orderNo: string;
+  voucherCode: string | null;
+}
+
+/**
+ * 广播 `voucher_order.status_changed`：退款占位的写入（refunding）与释放（pending / used）。
+ *
+ * 占位写入与释放都不会改变 status 字段：只写 refund_no 不广播，
+ * 商家端会一直停在「未确认」且按钮可点，C 端详情会一直显示「退款处理中」，
+ * 直到用户手动重新取数。因此占位链路的状态广播必须与落库同源。
+ */
+export function publishVoucherRefundStateChanged(
+  realtimeService: ScanOrderingRealtimeService,
+  order: RefundStateBroadcastOrder,
+  status: 'refunding' | 'pending' | 'used',
+): void {
+  realtimeService.publishVoucherOrderStatusChanged({
+    storeId: order.storeId,
+    orderNo: order.orderNo,
+    voucherCode: order.voucherCode ?? '',
+    status,
+  });
+}
+
 /** 占位释放所需的最小订单快照（取自释放前的订单行） */
 export interface RefundSlotReleasedBroadcastSnapshot {
   orderNo: string;
@@ -45,10 +72,13 @@ export function publishVoucherRefundSlotReleased(
   storeId: number,
   snapshot: RefundSlotReleasedBroadcastSnapshot,
 ): void {
-  realtimeService.publishVoucherOrderStatusChanged({
-    storeId,
-    orderNo: snapshot.orderNo,
-    voucherCode: snapshot.voucherCode ?? '',
-    status: snapshot.status,
-  });
+  publishVoucherRefundStateChanged(
+    realtimeService,
+    {
+      storeId,
+      orderNo: snapshot.orderNo,
+      voucherCode: snapshot.voucherCode,
+    },
+    snapshot.status,
+  );
 }

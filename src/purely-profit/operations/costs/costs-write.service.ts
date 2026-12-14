@@ -4,22 +4,16 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, type CostRecord } from '@prisma/client';
+import type { CostRecord } from '@prisma/client';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { toOptionalText } from '../../commerce/commerce.utils';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../../redis/invalidator';
 import { getShanghaiDayStartMs } from '../../../shared/shanghai-time.utils';
-import { getPayrollCostDate, toCostDbCents } from './costs.domain';
+import { toCostDbCents } from './costs.domain';
 import { CostsIdempotencyService } from './costs-idempotency.service';
 import { buildCostRecordResponse } from './costs.mapper';
-import type {
-  PayrollComponentCostUpsertInput,
-  PayrollCostUpsertInput,
-  SyncPayrollCostInput,
-  SyncPurchaseCostInput,
-} from './costs.types';
 import type { CreateCostRecordDto } from './dto/costs-query.dto';
 import type { CostRecordResponseDto } from './dto/costs-response.dto';
 
@@ -28,6 +22,11 @@ export interface CreateCostRecordOptions {
   idempotencyKey?: string;
 }
 
+/**
+ * 手工成本记账：新增 / 删除 + 幂等键处理 + 成本派生缓存失效。
+ *
+ * 采购、工资等业务自动沉淀的成本由 `CostsSyncService` 负责，本服务不参与。
+ */
 @Injectable()
 export class CostsWriteService {
   private readonly logger = new Logger(CostsWriteService.name);
@@ -280,245 +279,5 @@ export class CostsWriteService {
    */
   async invalidateCostCaches(storeId: number): Promise<void> {
     await this.invalidateDashboardCaches(storeId, '跨模块同步成本后');
-  }
-
-  async deletePurchaseCostRecord(
-    transaction: Prisma.TransactionClient,
-    storeId: number,
-    purchaseOrderId: number,
-  ): Promise<void> {
-    await transaction.costRecord.deleteMany({
-      where: {
-        storeId,
-        sourceType: 'purchase',
-        purchaseOrderId,
-      },
-    });
-  }
-
-  async syncPurchaseCost(
-    transaction: Prisma.TransactionClient,
-    input: SyncPurchaseCostInput,
-  ): Promise<CostRecord> {
-    // @@unique 已改为 Partial Unique Index（原生 SQL），Prisma 不识别，
-    // 需要先 findFirst 再 update/create 实现 upsert 语义
-    const existing = await transaction.costRecord.findFirst({
-      where: {
-        storeId: input.storeId,
-        sourceType: 'purchase',
-        purchaseOrderId: input.purchaseOrderId,
-      },
-    });
-
-    if (existing) {
-      return transaction.costRecord.update({
-        where: { id: existing.id },
-        data: {
-          operatorStaffId: input.operatorStaffId,
-          title: input.title,
-          amount: toCostDbCents(input.amount),
-          note: toOptionalText(input.note) ?? null,
-          date: input.date,
-        },
-      });
-    }
-
-    try {
-      return await transaction.costRecord.create({
-        data: {
-          storeId: input.storeId,
-          operatorStaffId: input.operatorStaffId,
-          purchaseOrderId: input.purchaseOrderId,
-          sourceType: 'purchase',
-          title: input.title,
-          type: 'variable',
-          category: 'purchase',
-          amount: toCostDbCents(input.amount),
-          note: toOptionalText(input.note) ?? null,
-          date: input.date,
-        },
-      });
-    } catch (error: unknown) {
-      // B7-fix: 并发 create 触发 partial unique index 冲突时，降级为 update
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
-        const retryExisting = await transaction.costRecord.findFirst({
-          where: {
-            storeId: input.storeId,
-            sourceType: 'purchase',
-            purchaseOrderId: input.purchaseOrderId,
-          },
-        });
-        if (retryExisting) {
-          return transaction.costRecord.update({
-            where: { id: retryExisting.id },
-            data: {
-              operatorStaffId: input.operatorStaffId,
-              title: input.title,
-              amount: toCostDbCents(input.amount),
-              note: toOptionalText(input.note) ?? null,
-              date: input.date,
-            },
-          });
-        }
-      }
-      throw error;
-    }
-  }
-
-  async syncPayrollCosts(
-    transaction: Prisma.TransactionClient,
-    input: SyncPayrollCostInput,
-  ): Promise<void> {
-    if (!input.actualSalary || input.actualSalary <= 0) {
-      await transaction.costRecord.deleteMany({
-        where: {
-          storeId: input.storeId,
-          payrollId: input.payrollId,
-          sourceType: 'payroll_salary',
-        },
-      });
-    } else {
-      await this.upsertPayrollCostRecord(transaction, {
-        storeId: input.storeId,
-        payrollId: input.payrollId,
-        operatorStaffId: input.operatorStaffId,
-        sourceType: 'payroll_salary',
-        title: `${input.employeeName}${input.month}工资`,
-        type: 'fixed',
-        category: 'salary',
-        amount: input.actualSalary,
-        note: input.note,
-        month: input.month,
-      });
-    }
-
-    await this.upsertPayrollComponentCostRecord(transaction, {
-      storeId: input.storeId,
-      payrollId: input.payrollId,
-      operatorStaffId: input.operatorStaffId,
-      sourceType: 'payroll_insurance',
-      title: `${input.employeeName}${input.month}社保`,
-      category: 'insurance',
-      amount: input.socialInsurance,
-      month: input.month,
-    });
-
-    await this.upsertPayrollComponentCostRecord(transaction, {
-      storeId: input.storeId,
-      payrollId: input.payrollId,
-      operatorStaffId: input.operatorStaffId,
-      sourceType: 'payroll_provident_fund',
-      title: `${input.employeeName}${input.month}公积金`,
-      category: 'provident_fund',
-      amount: input.housingFund,
-      month: input.month,
-    });
-  }
-
-  private async upsertPayrollComponentCostRecord(
-    transaction: Prisma.TransactionClient,
-    input: PayrollComponentCostUpsertInput,
-  ): Promise<void> {
-    if (input.amount === undefined || input.amount <= 0) {
-      await transaction.costRecord.deleteMany({
-        where: {
-          storeId: input.storeId,
-          payrollId: input.payrollId,
-          sourceType: input.sourceType,
-        },
-      });
-      return;
-    }
-
-    await this.upsertPayrollCostRecord(transaction, {
-      storeId: input.storeId,
-      payrollId: input.payrollId,
-      operatorStaffId: input.operatorStaffId,
-      sourceType: input.sourceType,
-      title: input.title,
-      type: 'fixed',
-      category: input.category,
-      amount: input.amount,
-      month: input.month,
-    });
-  }
-
-  private async upsertPayrollCostRecord(
-    transaction: Prisma.TransactionClient,
-    input: PayrollCostUpsertInput,
-  ): Promise<CostRecord> {
-    // @@unique 已改为 Partial Unique Index（原生 SQL），Prisma 不识别，
-    // 需要先 findFirst 再 update/create 实现 upsert 语义
-    const existing = await transaction.costRecord.findFirst({
-      where: {
-        storeId: input.storeId,
-        sourceType: input.sourceType,
-        payrollId: input.payrollId,
-      },
-    });
-
-    if (existing) {
-      return transaction.costRecord.update({
-        where: { id: existing.id },
-        data: {
-          operatorStaffId: input.operatorStaffId,
-          title: input.title,
-          type: input.type,
-          category: input.category,
-          amount: toCostDbCents(input.amount),
-          note: toOptionalText(input.note) ?? null,
-          date: getPayrollCostDate(input.month),
-        },
-      });
-    }
-
-    try {
-      return await transaction.costRecord.create({
-        data: {
-          storeId: input.storeId,
-          operatorStaffId: input.operatorStaffId,
-          payrollId: input.payrollId,
-          sourceType: input.sourceType,
-          title: input.title,
-          type: input.type,
-          category: input.category,
-          amount: toCostDbCents(input.amount),
-          note: toOptionalText(input.note) ?? null,
-          date: getPayrollCostDate(input.month),
-        },
-      });
-    } catch (error: unknown) {
-      // B7-fix: 并发 create 触发 partial unique index 冲突时，降级为 update
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
-        const retryExisting = await transaction.costRecord.findFirst({
-          where: {
-            storeId: input.storeId,
-            sourceType: input.sourceType,
-            payrollId: input.payrollId,
-          },
-        });
-        if (retryExisting) {
-          return transaction.costRecord.update({
-            where: { id: retryExisting.id },
-            data: {
-              operatorStaffId: input.operatorStaffId,
-              title: input.title,
-              type: input.type,
-              category: input.category,
-              amount: toCostDbCents(input.amount),
-              note: toOptionalText(input.note) ?? null,
-              date: getPayrollCostDate(input.month),
-            },
-          });
-        }
-      }
-      throw error;
-    }
   }
 }
