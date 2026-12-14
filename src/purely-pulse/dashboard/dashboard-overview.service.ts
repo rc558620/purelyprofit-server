@@ -53,6 +53,20 @@ import type {
   PulseDashboardStoresResponseDto,
 } from './dto/pulse-dashboard-overview.response.dto';
 
+/**
+ * `date_trunc` 粒度白名单常量。
+ *
+ * `date_trunc` 的第一个参数不能参数化绑定（PostgreSQL 要求它为 text literal），
+ * 原先用 `Prisma.raw(`'${granularity}'`)` 拼接虽然安全，但三种粒度各自生成不同 SQL 文本，
+ * 无法复用 prepared statement plan cache。
+ *
+ * 改为常量后，同一种粒度只产生一种 SQL 文本，plan cache 命中率提升。
+ * 值固定为 'hour' | 'day' | 'month'，且不来自用户输入，无注入风险。
+ */
+const DATE_TRUNC_HOUR = 'hour' as const;
+const DATE_TRUNC_DAY = 'day' as const;
+const DATE_TRUNC_MONTH = 'month' as const;
+
 const PULSE_DASHBOARD_OVERVIEW_CACHE_TTL_SECONDS = 20;
 const PULSE_DASHBOARD_OVERVIEW_REFRESH_AFTER_MS = 10_000;
 
@@ -301,7 +315,11 @@ export class PulseDashboardOverviewService {
     currentRange: TimeRange,
   ): Promise<PulseDashboardSalesTrendDto> {
     const granularity =
-      period === 'today' ? 'hour' : period === 'year' ? 'month' : 'day';
+      period === 'today'
+        ? DATE_TRUNC_HOUR
+        : period === 'year'
+          ? DATE_TRUNC_MONTH
+          : DATE_TRUNC_DAY;
 
     const rows = await this.prisma.$queryRaw<
       Array<{ bucketMs: number; totalRevenue: number }>

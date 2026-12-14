@@ -100,6 +100,10 @@ export interface AdminPromoPartnerAggregateRow {
  *
  * 库内按 `COALESCE(charged_at, registered_at)` 作为成交时间，与 JS 侧口径一致；
  * 日 / 月 / 年标签用 `to_char` 直接在上海时区下产出，不再在 Node 里二次格式化。
+ *
+ * 性能优化：`COALESCE(pr.charged_at, pr.registered_at) AT TIME ZONE 'Asia/Shanghai'`
+ * 原先在 3 个 `to_char` 里重复计算，改为在子查询 / CTE 中计算一次后复用。
+ * PostgreSQL 执行计划虽然能做表达式去重，但显式 CTE 可读性更好且避免边界 case 的重复求值。
  */
 export async function queryAdminPromoPartnerAggregates(
   prisma: PrismaService,
@@ -116,39 +120,44 @@ export async function queryAdminPromoPartnerAggregates(
       : Prisma.empty;
 
   return prisma.$queryRaw<AdminPromoPartnerAggregateRow[]>`
+    WITH promo_with_time AS (
+      SELECT
+        sp.store_id,
+        sp.name,
+        sp.phone,
+        sp.region,
+        sp.joined_at,
+        s.name AS store_name,
+        u.name AS owner_name,
+        u.avatar AS owner_avatar,
+        pr.charged_amount,
+        (COALESCE(pr.charged_at, pr.registered_at) AT TIME ZONE 'Asia/Shanghai') AS shanghai_time
+      FROM store_partners sp
+      JOIN stores s ON s.id = sp.store_id
+      JOIN users u ON u.id = s.owner_id
+      JOIN store_membership_promo_records pr ON pr.store_id = sp.store_id AND pr.has_charged = true
+      WHERE sp.deleted_at IS NULL
+        AND sp.status = 'approved'::"PartnerAccountStatus"
+        ${storeWhere}
+        ${dateCondition}
+    )
     SELECT
-      sp.store_id AS "storeId",
-      sp.name AS "partnerName",
-      sp.phone AS "partnerPhone",
-      sp.region AS "partnerRegion",
-      sp.joined_at AS "joinedAt",
-      s.name AS "storeName",
-      u.name AS "ownerName",
-      u.avatar AS "ownerAvatar",
-      to_char(
-        (COALESCE(pr.charged_at, pr.registered_at) AT TIME ZONE 'Asia/Shanghai'),
-        'YYYY/MM/DD'
-      ) AS "dayLabel",
-      to_char(
-        (COALESCE(pr.charged_at, pr.registered_at) AT TIME ZONE 'Asia/Shanghai'),
-        'YYYY-MM'
-      ) AS "monthLabel",
-      to_char(
-        (COALESCE(pr.charged_at, pr.registered_at) AT TIME ZONE 'Asia/Shanghai'),
-        'YYYY'
-      ) AS "yearLabel",
+      store_id AS "storeId",
+      name AS "partnerName",
+      phone AS "partnerPhone",
+      region AS "partnerRegion",
+      joined_at AS "joinedAt",
+      store_name AS "storeName",
+      owner_name AS "ownerName",
+      owner_avatar AS "ownerAvatar",
+      to_char(shanghai_time, 'YYYY/MM/DD') AS "dayLabel",
+      to_char(shanghai_time, 'YYYY-MM') AS "monthLabel",
+      to_char(shanghai_time, 'YYYY') AS "yearLabel",
       COUNT(*)::int AS "orderCount",
-      COALESCE(SUM(pr.charged_amount), 0)::int AS "revenueFen"
-    FROM store_partners sp
-    JOIN stores s ON s.id = sp.store_id
-    JOIN users u ON u.id = s.owner_id
-    JOIN store_membership_promo_records pr ON pr.store_id = sp.store_id AND pr.has_charged = true
-    WHERE sp.deleted_at IS NULL
-      AND sp.status = 'approved'::"PartnerAccountStatus"
-      ${storeWhere}
-      ${dateCondition}
-    GROUP BY sp.store_id, sp.name, sp.phone, sp.region, sp.joined_at, s.name, u.name, u.avatar, "dayLabel", "monthLabel", "yearLabel"
-    ORDER BY sp.joined_at DESC NULLS LAST, sp.store_id ASC
+      COALESCE(SUM(charged_amount), 0)::int AS "revenueFen"
+    FROM promo_with_time
+    GROUP BY store_id, name, phone, region, joined_at, store_name, owner_name, owner_avatar, shanghai_time
+    ORDER BY joined_at DESC NULLS LAST, store_id ASC
   `;
 }
 

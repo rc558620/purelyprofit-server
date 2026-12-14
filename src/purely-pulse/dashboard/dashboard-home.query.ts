@@ -163,14 +163,13 @@ const CLUB_LOGIN_EMAIL_PREFIXES = [
 /**
  * 在线统计：实时在线 / 今日 / 昨日 / 今日峰值 / 趋势。
  *
- * 把五项口径全部下推 SQL，拆成两条并发查询：
- * - 标量 count：`COUNT(*) FILTER (...)` 一次扫描出 4 个标量；
- * - 分桶聚合：按「今日小时桶 × 趋势小时桶」GROUP BY，最多 ~48 行，
- *   不再把每个活跃用户序列化成 JSON 传回 Node 再合并。
+ * 把五项口径全部下推 SQL，用一条 CTE 查询同时产出标量 count 与分桶聚合：
+ * - CTE active_users：用 WHERE 筛出活跃用户范围（minStartMs ~ now），只扫一遍；
+ * - scalar_counts：从 CTE 做 `COUNT(*) FILTER (...)` 产出 4 个标量；
+ * - buckets：从 CTE 做 `GROUP BY todayBucket, trendBucket` 产出最多 ~48 行。
  *
- * 原方案用 `json_agg(json_build_object(...))` 把每个用户一行 JSON 传回 Node
- * 再在 JS 侧 Map 合并计数，DAU 上万时序列化 / 传输 / 反序列化都很可观。
- * 改为 SQL 侧直接 GROUP BY 后只返回聚合结果。
+ * 原方案拆成两条并发 SQL 各自扫一遍 users 表，改为 CTE 后只扫一遍，
+ * 减少一次全表扫描开销。PostgreSQL 12+ 可将 CTE inline 优化。
  */
 export async function queryOnlineStats(
   prisma: PrismaService,
@@ -195,10 +194,26 @@ export async function queryOnlineStats(
     ' OR ',
   );
 
-  // 标量 count 与分桶聚合互不依赖，并发执行。
-  // 两条 SQL 都命中同一批活跃用户行，但执行计划各自独立、互不阻塞。
-  const [countRows, bucketRows] = await Promise.all([
-    prisma.$queryRaw<PulseHomeOnlineCounts[]>`SELECT
+  const rows = await prisma.$queryRaw<
+    Array<{
+      onlineTotal: number;
+      onlineClub: number;
+      todayActive: number;
+      yesterdayActive: number;
+      buckets: PulseHomeOnlineBucketRow[];
+    }>
+  >`WITH active_users AS (
+      SELECT
+        last_active_at,
+        email,
+        floor((extract(epoch from last_active_at) * 1000 - ${BigInt(todayStartMs)}) / 3600000)::int AS "todayBucket",
+        floor((extract(epoch from last_active_at) * 1000 - ${BigInt(trendStartMs)}) / 3600000)::int AS "trendBucket"
+      FROM users
+      WHERE last_active_at >= ${new Date(minStartMs)}
+        AND last_active_at <= ${now}
+    ),
+    scalar_counts AS (
+      SELECT
         COUNT(*) FILTER (
           WHERE last_active_at >= ${new Date(onlineWindowStartMs)}
         )::int AS "onlineTotal",
@@ -214,20 +229,33 @@ export async function queryOnlineStats(
           WHERE last_active_at >= ${new Date(yesterdayStartMs)}
             AND last_active_at < ${new Date(yesterdayCompareEndMs)}
         )::int AS "yesterdayActive"
-      FROM users
-      WHERE last_active_at >= ${new Date(minStartMs)}
-        AND last_active_at <= ${now}`,
-    prisma.$queryRaw<PulseHomeOnlineBucketRow[]>`SELECT
-        floor((extract(epoch from last_active_at) * 1000 - ${BigInt(todayStartMs)}) / 3600000)::int AS "todayBucket",
-        floor((extract(epoch from last_active_at) * 1000 - ${BigInt(trendStartMs)}) / 3600000)::int AS "trendBucket",
-        COUNT(*)::int AS "count"
-      FROM users
-      WHERE last_active_at >= ${new Date(minStartMs)}
-        AND last_active_at <= ${now}
-      GROUP BY 1, 2`,
-  ]);
+      FROM active_users
+    ),
+    bucket_counts AS (
+      SELECT "todayBucket", "trendBucket", COUNT(*)::int AS "count"
+      FROM active_users
+      GROUP BY 1, 2
+    )
+    SELECT
+      sc."onlineTotal",
+      sc."onlineClub",
+      sc."todayActive",
+      sc."yesterdayActive",
+      COALESCE(
+        json_agg(
+          json_build_object(
+            'todayBucket', bc."todayBucket",
+            'trendBucket', bc."trendBucket",
+            'count', bc."count"
+          )
+        ),
+        '[]'::json
+      ) AS "buckets"
+    FROM scalar_counts sc
+    LEFT JOIN bucket_counts bc ON TRUE
+    GROUP BY sc."onlineTotal", sc."onlineClub", sc."todayActive", sc."yesterdayActive"`;
 
-  const row = countRows[0];
+  const row = rows[0];
   if (!row) {
     return { counts: EMPTY_ONLINE_COUNTS, buckets: [] };
   }
@@ -239,7 +267,7 @@ export async function queryOnlineStats(
       todayActive: row.todayActive,
       yesterdayActive: row.yesterdayActive,
     },
-    buckets: bucketRows,
+    buckets: Array.isArray(row.buckets) ? row.buckets : [],
   };
 }
 
@@ -510,19 +538,5 @@ export async function loadPulseHomeRawData(
     },
     revenueTypeCounts: revenueAggregate.revenueTypeCounts,
     online,
-  };
-}
-
-/** 首页营收口径：已支付、非后台赠送、落在区间内。 */
-function buildHomeOrderWhere(
-  range: TimeRange,
-): Prisma.StoreMembershipOrderWhereInput {
-  return {
-    status: 'paid',
-    paymentChannel: { not: 'gift' },
-    createdAt: {
-      gte: new Date(range.start),
-      lte: new Date(range.end),
-    },
   };
 }

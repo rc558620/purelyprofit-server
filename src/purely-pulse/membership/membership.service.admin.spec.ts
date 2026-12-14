@@ -741,11 +741,17 @@ describe('PulseMembershipService admin', () => {
     rechargeCount: 1,
     rechargedAmountFen: 9900,
     lastRechargedAt: new Date('2026-05-21T10:48:50.390Z'),
-    totalCount: BigInt(1),
     ...overrides,
   });
 
-  /** 让 $queryRaw 按语句类型分流：分页 / 统计 / 越界计数。 */
+  /**
+   * 让 $queryRaw 按语句类型分流：分页 / 统计 / 总数。
+   *
+   * 页面查询不再包含 `COUNT(*) OVER ()` 窗口函数，总条数由独立的 COUNT 查询并发取回。
+   * - 统计：SQL 含 `"activeCount"`
+   * - 总数：SQL 含 `COUNT(*) AS total` 但不含 `"activeCount"`
+   * - 分页行：其余 SQL
+   */
   const mockMemberPageQueries = (
     pageRows: Array<Record<string, unknown>>,
     stats: Record<string, unknown> = {
@@ -755,18 +761,23 @@ describe('PulseMembershipService admin', () => {
       bannedCount: BigInt(0),
       partnerCount: BigInt(0),
     },
-    overflowTotal = BigInt(0),
+    countTotal: bigint | number = BigInt(1),
   ): void => {
     context.prismaService.$queryRaw.mockImplementation(
       (strings: TemplateStringsArray) => {
         const sql = strings.join('?');
-        if (sql.includes('"totalCount"') && sql.includes('COUNT(*) OVER')) {
-          return Promise.resolve(pageRows);
-        }
         if (sql.includes('"activeCount"')) {
           return Promise.resolve([stats]);
         }
-        return Promise.resolve([{ total: overflowTotal }]);
+        if (
+          sql.includes('COUNT(*)') &&
+          sql.includes('AS total') &&
+          !sql.includes('"activeCount"')
+        ) {
+          return Promise.resolve([{ total: countTotal }]);
+        }
+        // 分页行
+        return Promise.resolve(pageRows);
       },
     );
   };
@@ -797,7 +808,7 @@ describe('PulseMembershipService admin', () => {
     context.prismaService.storeMembershipProfile.findMany.mockResolvedValue([
       { storeId: 18 },
     ]);
-    mockMemberPageQueries([buildMemberPageRow({ totalCount: BigInt(45) })]);
+    mockMemberPageQueries([buildMemberPageRow()], undefined, BigInt(45));
 
     const result = await context.service.listAdminMembers(context.user, {
       page: 2,
@@ -805,7 +816,10 @@ describe('PulseMembershipService admin', () => {
     });
 
     const pageCall = context.prismaService.$queryRaw.mock.calls.find(
-      (call: unknown[]) => readSql(call).includes('COUNT(*) OVER'),
+      (call: unknown[]) =>
+        readSql(call).includes('LIMIT') &&
+        !readSql(call).includes('"activeCount"') &&
+        !readSql(call).includes('AS total'),
     ) as unknown[];
     const pageSql = readSql(pageCall);
     expect(pageSql).toContain('LIMIT');
@@ -820,13 +834,17 @@ describe('PulseMembershipService admin', () => {
     context.prismaService.storeMembershipProfile.findMany.mockResolvedValue([
       { storeId: 18 },
     ]);
-    mockMemberPageQueries([buildMemberPageRow({ totalCount: BigInt(12) })], {
-      totalCount: BigInt(2),
-      activeCount: BigInt(1),
-      inactiveCount: BigInt(0),
-      bannedCount: BigInt(1),
-      partnerCount: BigInt(1),
-    });
+    mockMemberPageQueries(
+      [buildMemberPageRow()],
+      {
+        totalCount: BigInt(2),
+        activeCount: BigInt(1),
+        inactiveCount: BigInt(0),
+        bannedCount: BigInt(1),
+        partnerCount: BigInt(1),
+      },
+      BigInt(12),
+    );
 
     const result = await context.service.listAdminMembers(context.user, {
       page: 2,
@@ -862,7 +880,10 @@ describe('PulseMembershipService admin', () => {
     });
 
     const pageCall = context.prismaService.$queryRaw.mock.calls.find(
-      (call: unknown[]) => readSql(call).includes('COUNT(*) OVER'),
+      (call: unknown[]) =>
+        readSql(call).includes('LIMIT') &&
+        !readSql(call).includes('"activeCount"') &&
+        !readSql(call).includes('AS total'),
     ) as unknown[];
     const pageSql = readSql(pageCall);
 
@@ -883,7 +904,10 @@ describe('PulseMembershipService admin', () => {
     await context.service.listAdminMembers(context.user, {});
 
     const pageCall = context.prismaService.$queryRaw.mock.calls.find(
-      (call: unknown[]) => readSql(call).includes('COUNT(*) OVER'),
+      (call: unknown[]) =>
+        readSql(call).includes('LIMIT') &&
+        !readSql(call).includes('"activeCount"') &&
+        !readSql(call).includes('AS total'),
     ) as unknown[];
     const pageSql = readSql(pageCall);
     expect(pageSql).toContain('u.email NOT IN');
@@ -916,7 +940,10 @@ describe('PulseMembershipService admin', () => {
     await context.service.listAdminMembers(memberUser as never, {});
 
     const pageCall = context.prismaService.$queryRaw.mock.calls.find(
-      (call: unknown[]) => readSql(call).includes('COUNT(*) OVER'),
+      (call: unknown[]) =>
+        readSql(call).includes('LIMIT') &&
+        !readSql(call).includes('"activeCount"') &&
+        !readSql(call).includes('AS total'),
     ) as unknown[];
     const pageSql = readSql(pageCall);
     expect(pageSql).toContain('s.id IN');

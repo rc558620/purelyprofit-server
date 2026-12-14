@@ -3,7 +3,6 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import Decimal from 'decimal.js';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../redis/redis.service';
@@ -54,6 +53,18 @@ function resolveDailyBucketStart(ranges: MembershipStatsDateRanges): Date {
 interface SaleAmounts {
   salesFen: number;
   profitFen: number;
+}
+
+/**
+ * 将分（整数）格式化为元展示字符串，去除尾随零。
+ *
+ * 轻量实现：分→元只需 ÷100 并截断到两位小数，不需要 Decimal 精度。
+ * 原实现用 `new Decimal(amountFen).div(100)` 在循环中逐行构造对象，
+ * 数据点多时开销较高；`toFixed(2)` + 尾零清理结果完全一致。
+ */
+function fenToDisplay(amountFen: number): string {
+  const yuanStr = (amountFen / 100).toFixed(2);
+  return yuanStr.replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
 }
 
 /** 数据点标签粒度：小时只用于「今日」，月用于「本年 / 去年」。 */
@@ -255,16 +266,6 @@ export class PulseMembershipAdminSalesStatsService {
     };
   }
 
-  /** 将分（整数）格式化为元展示字符串，去除尾随零。 */
-  private static fenToDisplay(amountFen: number): string {
-    return new Decimal(amountFen)
-      .div(100)
-      .toDecimalPlaces(2)
-      .toString()
-      .replace(/\.00$/, '')
-      .replace(/(\.\d)0$/, '$1');
-  }
-
   /** 由已取回的时间桶组装单个周期的汇总、环比与数据点。 */
   private buildPeriod(options: {
     period: string;
@@ -285,12 +286,8 @@ export class PulseMembershipAdminSalesStatsService {
         label: this.formatBucketLabel(row.bucket.getTime(), granularity),
         salesFen: row.salesFen,
         profitFen: row.profitFen,
-        salesDisplay: PulseMembershipAdminSalesStatsService.fenToDisplay(
-          row.salesFen,
-        ),
-        profitDisplay: PulseMembershipAdminSalesStatsService.fenToDisplay(
-          row.profitFen,
-        ),
+        salesDisplay: fenToDisplay(row.salesFen),
+        profitDisplay: fenToDisplay(row.profitFen),
       });
     }
 
@@ -301,10 +298,8 @@ export class PulseMembershipAdminSalesStatsService {
       period,
       totalSalesFen,
       totalProfitFen,
-      totalSalesDisplay:
-        PulseMembershipAdminSalesStatsService.fenToDisplay(totalSalesFen),
-      totalProfitDisplay:
-        PulseMembershipAdminSalesStatsService.fenToDisplay(totalProfitFen),
+      totalSalesDisplay: fenToDisplay(totalSalesFen),
+      totalProfitDisplay: fenToDisplay(totalProfitFen),
       salesGrowthPct:
         prevSales > 0
           ? Number((((totalSalesFen - prevSales) / prevSales) * 100).toFixed(2))

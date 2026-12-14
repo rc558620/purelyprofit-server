@@ -1,5 +1,6 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { RedisService } from '../../redis/redis.service';
 import { loadPlanCatalog } from '../../purely-profit/member/platform-membership/platform-membership.query';
 import { StoreMembershipLockedPriceService } from '../../purely-profit/member/platform-membership/store-membership-locked-price.service';
 import type { StoreMembershipProfileSnapshot } from '../../purely-profit/member/platform-membership/platform-membership-access.shared';
@@ -29,13 +30,14 @@ import type {
 import type { PulseAdminPaidOrderTotals } from './membership-admin-member-read.types';
 
 /**
- * 会员详情快照进程内缓存 TTL（毫秒）。
+ * 会员详情快照 Redis 缓存 TTL（秒）。
  *
  * 详情页一次请求内部并发 10+ 个查询，多端同时刷新会员详情时会冲击 DB。
- * 加 15s TTL 进程内缓存后，同一门店的详情在窗口内只走一次 DB。
+ * 加 15s TTL Redis 缓存后，同一门店的详情在窗口内只走一次 DB，
+ * 且所有副本共享同一份缓存（原先进程内 Map 无法跨实例共享）。
  * 写路径（充值 / 调级 / 封禁）后最多延迟 15s 生效，可接受。
  */
-const MEMBER_DETAIL_CACHE_TTL_MS = 15_000;
+const MEMBER_DETAIL_CACHE_TTL_SECONDS = 15;
 
 /**
  * 会员读服务：只做编排（并发取数 → 装配 → 映射成 DTO）。
@@ -53,33 +55,30 @@ export class PulseMembershipAdminMemberReadService {
     PulseMembershipAdminMemberReadService.name,
   );
 
-  /** storeId → { snapshot, expiresAt } 的进程内 TTL 缓存 */
-  private readonly snapshotCache = new Map<
-    number,
-    { snapshot: PulseMemberDetailDto; expiresAt: number }
-  >();
-
   constructor(
     private readonly prisma: PrismaService,
+    private readonly redisService: RedisService,
     private readonly accessService: PulseMembershipAccessService,
     private readonly subAccountReadService: PulseMembershipAdminSubAccountReadService,
     private readonly lockedPriceService: StoreMembershipLockedPriceService,
   ) {}
 
   async buildAdminMemberDetail(storeId: number): Promise<PulseMemberDetailDto> {
-    const now = Date.now();
-    const cached = this.snapshotCache.get(storeId);
-    if (cached && cached.expiresAt > now) {
-      return cached.snapshot;
+    const redisKey = `pulse:membership:member-detail:store:${storeId}`;
+    const cached =
+      await this.redisService.getJson<PulseMemberDetailDto>(redisKey);
+    if (cached) {
+      return cached;
     }
 
     const snapshot = await this.loadAdminMemberDetailSnapshot(storeId);
     const dto = buildPulseAdminMemberDetail(snapshot);
 
-    this.snapshotCache.set(storeId, {
-      snapshot: dto,
-      expiresAt: now + MEMBER_DETAIL_CACHE_TTL_MS,
-    });
+    await this.redisService.setJson(
+      redisKey,
+      dto,
+      MEMBER_DETAIL_CACHE_TTL_SECONDS,
+    );
     return dto;
   }
 
@@ -124,8 +123,10 @@ export class PulseMembershipAdminMemberReadService {
     const profile: PulseAdminMembershipProfileRecord | null =
       row.profileExpiresAt !== null || row.profileCurrentPlanId !== null
         ? {
-            currentPlanId: row.profileCurrentPlanId as PulseAdminMembershipProfileRecord['currentPlanId'],
-            previousPlanId: (row.profilePreviousPlanId ?? null) as PulseAdminMembershipProfileRecord['previousPlanId'],
+            currentPlanId:
+              row.profileCurrentPlanId as PulseAdminMembershipProfileRecord['currentPlanId'],
+            previousPlanId: (row.profilePreviousPlanId ??
+              null) as PulseAdminMembershipProfileRecord['previousPlanId'],
             startsAt: row.profileStartsAt,
             expiresAt: row.profileExpiresAt,
             totalPoints: row.profileTotalPoints,

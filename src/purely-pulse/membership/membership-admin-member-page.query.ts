@@ -56,7 +56,7 @@ const METRICS_SELECT = Prisma.sql`
       m.recharged_amount_fen AS "rechargedAmountFen",
       m.last_recharged_at AS "lastRechargedAt"`;
 
-/** 取一页会员列表；`COUNT(*) OVER ()` 顺带带回筛选后的总条数。 */
+/** 取一页会员列表，并用单独 COUNT 取回筛选后的总条数。 */
 export async function loadAdminMemberPage(
   prisma: PrismaService,
   filters: PulseAdminMemberPageFilters,
@@ -107,8 +107,7 @@ export async function loadAdminMemberPage(
           SELECT 1 FROM store_membership_locked_prices lp
           WHERE lp.store_id = s.id AND lp.renewal_price_override IS NOT NULL
         )
-      ) AS "renewalPriceAdjusted",
-      COUNT(*) OVER () AS "totalCount"
+      ) AS "renewalPriceAdjusted"
   `;
 
   const queryTail = Prisma.sql`
@@ -156,8 +155,7 @@ export async function loadAdminMemberPage(
           SELECT 1 FROM store_membership_locked_prices lp
           WHERE lp.store_id = s.id AND lp.renewal_price_override IS NOT NULL
         )
-      ) AS "renewalPriceAdjusted",
-      COUNT(*) OVER () AS "totalCount"
+      ) AS "renewalPriceAdjusted"
   `;
 
   const legacyQueryTail = Prisma.sql`
@@ -168,32 +166,35 @@ export async function loadAdminMemberPage(
     OFFSET ${(pagination.page - 1) * pagination.pageSize}
   `;
 
-  let rows: PulseAdminMemberPageRow[];
-  try {
-    rows = await prisma.$queryRaw<PulseAdminMemberPageRow[]>`
-      ${baseSelect}
-      ${MEMBER_PAGE_FROM}
-      ${queryTail}
-    `;
-  } catch (error: unknown) {
-    if (!isMissingMetricsTableError(error)) {
-      throw error;
-    }
-    // 回退：不含 pulse_member_states / store_member_metrics
-    rows = await prisma.$queryRaw<PulseAdminMemberPageRow[]>`
-      ${legacySelect}
-      ${MEMBER_PAGE_FROM_LEGACY}
-      ${legacyQueryTail}
-    `;
-  }
+  // 列表与总条数并发执行：
+  // 原用 `COUNT(*) OVER ()` 窗口函数会在同一遍扫描中物化全部匹配行再聚合，
+  // 当匹配集较大时（开发者视角全平台门店），窗口聚合的排序/哈希开销不可忽略。
+  // 拆为独立的 COUNT 查询后，PostgreSQL 可以用 index-only scan 快速计数，
+  // 列表查询也不再附带窗口聚合节点，执行计划更精简。
+  const [rows, total] = await Promise.all([
+    (async () => {
+      try {
+        return await prisma.$queryRaw<PulseAdminMemberPageRow[]>`
+          ${baseSelect}
+          ${MEMBER_PAGE_FROM}
+          ${queryTail}
+        `;
+      } catch (error: unknown) {
+        if (!isMissingMetricsTableError(error)) {
+          throw error;
+        }
+        // 回退：不含 pulse_member_states / store_member_metrics
+        return prisma.$queryRaw<PulseAdminMemberPageRow[]>`
+          ${legacySelect}
+          ${MEMBER_PAGE_FROM_LEGACY}
+          ${legacyQueryTail}
+        `;
+      }
+    })(),
+    loadAdminMemberCount(prisma, filters, now),
+  ]);
 
-  if (rows.length > 0) {
-    return { rows, total: Number(rows[0].totalCount) };
-  }
-
-  // 页码越界时窗口函数没有行可承载总数，补一次窄 COUNT 保证 total 仍准确
-  const counted = await loadAdminMemberCount(prisma, filters, now);
-  return { rows, total: counted };
+  return { rows, total };
 }
 
 /** 与分页同条件的总数（仅在页码越界时调用）。 */

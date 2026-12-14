@@ -36,7 +36,6 @@ export interface PulseAdminMemberPageRow {
   lastRechargedAt: Date | null;
   /** 续费价是否被调整过（EXISTS 子查询直接在库内判定，消除额外往返） */
   renewalPriceAdjusted: boolean;
-  totalCount: bigint | number;
 }
 
 /** 统计概览（与分页无关，按同一筛选条件对完整结果集计算） */

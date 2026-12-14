@@ -175,6 +175,10 @@ export class PulseMembershipAdminLogsQueryService {
    *
    * 「今日」按服务端自然日 00:00 起算，必须在数据库里过滤 —— 前端分页后只有一页，
    * 本地数今日条数只会数到「已加载页里属于今天的那些」。
+   *
+   * 两路并发查询已并行执行，墙钟时间等于较慢者。
+   * `groupBy` 结果已包含全部 source 分组，totalRecords 与 adminAdjustCount 直接从
+   * 分组结果累加 / 提取，无需额外查询。todayChangeCount 需要独立的日期窗口 count。
    */
   private async countPointsLogsStats(
     where: Prisma.StoreMembershipPointsLogWhereInput,
