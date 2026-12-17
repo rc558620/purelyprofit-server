@@ -1,6 +1,5 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { JwtStrategy } from './jwt.strategy';
-import { aValidDate } from '../../../spec-matchers';
 import type { ResolvedAuthUserRecord } from '../auth-user-cache.service';
 
 /**
@@ -21,11 +20,8 @@ describe('JwtStrategy', () => {
     ...overrides,
   });
 
-  const prisma = {
-    user: {
-      findUnique: jest.fn(),
-      update: jest.fn().mockResolvedValue({}),
-    },
+  const authLastActiveService = {
+    touch: jest.fn(),
   };
   const authMembershipResolverService = {
     resolveAuthenticatedMembership: jest.fn(),
@@ -50,14 +46,13 @@ describe('JwtStrategy', () => {
   const createStrategy = (): JwtStrategy =>
     new JwtStrategy(
       configService as never,
-      prisma as never,
+      authLastActiveService as never,
       authMembershipResolverService as never,
       authValidateContextService as never,
     );
 
   beforeEach(() => {
     jest.clearAllMocks();
-    prisma.user.update = jest.fn().mockResolvedValue({});
     authMembershipResolverService.resolveAuthenticatedMembership.mockResolvedValue(
       null,
     );
@@ -199,6 +194,7 @@ describe('JwtStrategy', () => {
         sessionVersion: 2,
       },
       'user@example.com',
+      undefined,
     );
   });
 
@@ -225,7 +221,7 @@ describe('JwtStrategy', () => {
     ).rejects.toThrow('登录态能力上下文未就绪，请联系管理员完成系统升级后重试');
   });
 
-  it('lastActiveAt 为 null 时异步更新', async () => {
+  it('lastActiveAt 为 null 时入队批量更新', async () => {
     const strategy = createStrategy();
 
     const result = await strategy.validate({
@@ -235,13 +231,14 @@ describe('JwtStrategy', () => {
     });
 
     expect(result.lastActiveAt).toBeInstanceOf(Date);
-    expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: 1 },
-      data: { lastActiveAt: aValidDate },
-    });
+    expect(authLastActiveService.touch).toHaveBeenCalledTimes(1);
+    expect(authLastActiveService.touch).toHaveBeenCalledWith(
+      1,
+      result.lastActiveAt,
+    );
   });
 
-  it('lastActiveAt 在 5 分钟内时不更新（节流）', async () => {
+  it('lastActiveAt 在 5 分钟内时不入队（节流）', async () => {
     const strategy = createStrategy();
     const recentTime = new Date();
 
@@ -257,7 +254,7 @@ describe('JwtStrategy', () => {
       sessionVersion: 0,
     });
 
-    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(authLastActiveService.touch).not.toHaveBeenCalled();
     expect(result.lastActiveAt).toBe(recentTime);
   });
 

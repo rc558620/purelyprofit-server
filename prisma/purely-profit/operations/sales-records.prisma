@@ -28,6 +28,10 @@ model SaleOrder {
   grouponPlatformSettledAmount Int?                      @map("platform_settled_amount")
   grouponPlatformFee           Int?                      @map("platform_fee")
   scanOrderId                  Int?                      @unique @map("scan_order_id")
+  /// 纯利宝固定套餐核销关联的购券订单 ID（仅券核销履约单有值）
+  voucherOrderId               Int?                      @map("voucher_order_id")
+  /// 纯利宝固定套餐核销关联的购券订单号快照（仅券核销履约单有值）
+  voucherOrderNo               String?                   @map("voucher_order_no") @db.VarChar(64)
   /// 手工补录订单标记（true 表示由商家端「录入订单」功能补录的线下交易）
   manualEntry                  Boolean                   @default(false) @map("manual_entry")
   /// 手工补录：就餐方式（堂食/自取/第三方外卖）
@@ -51,6 +55,7 @@ model SaleOrder {
   store                        Store                     @relation(fields: [storeId], references: [id])
   spaceSession                 SpaceSession?
   scanOrder                    ScanOrders?               @relation("ScanOrderSaleOrder", fields: [scanOrderId], references: [id])
+  voucherOrder                 ClubVoucherOrder?         @relation("ClubVoucherOrderSaleOrder", fields: [voucherOrderId], references: [id], onDelete: Restrict)
   refund                       SaleOrderRefund?
   diningTable                  ScanOrderingTable?        @relation("SaleOrderDiningTable", fields: [diningTableId], references: [id])
 
@@ -58,6 +63,7 @@ model SaleOrder {
   @@index([storeId, date(sort: Desc), id(sort: Desc)])
   @@index([storeId, createdAt])
   @@index([operatorStaffId, createdAt])
+  @@index([voucherOrderId], map: "idx_sale_orders_voucher_order")
   /// 建单时 queryMaxSerial 在 pg_advisory_xact_lock 持锁期内按
   /// store + manual_entry + 业务日期(date) 取当日最大序号。第三列用 created_at
   /// 时该索引对 date 范围无用，planner 通常改走 [storeId, date, id] 扫描当日
@@ -131,7 +137,7 @@ enum ManualEntryDiningMode {
   platform
 }
 
-/// 手工补录订单来源渠道：美团外卖/饿了么/美团团购/抖音团购/大众点评/其他平台
+/// 手工补录订单来源渠道：美团外卖/饿了么/美团团购/抖音团购/大众点评/其他平台/纯利宝团购
 enum ManualEntrySourceChannel {
   meituan
   eleme
@@ -139,4 +145,5 @@ enum ManualEntrySourceChannel {
   douyin
   dianping
   other
+  chunlibao
 }

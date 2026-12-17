@@ -9,6 +9,7 @@ import {
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
+import { VoucherOrderAccessService } from './voucher-order-access.service';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { ScanOrderingRealtimeService } from '../../../purely-club/scan-ordering/scan-ordering-realtime.service';
 import { ClubVoucherOrderRefundService } from '../../../purely-club/voucher-orders/club-voucher-order-refund.service';
@@ -16,6 +17,8 @@ import type {
   QueryVoucherOrdersDto,
   VoucherOrderListResponseDto,
 } from './dto/voucher-order-management.dto';
+import { resolveVoucherOrderOperatorSnapshot } from './voucher-order-operator.helper';
+import { buildOverdueVoucherOrderWhere } from '../../../purely-club/voucher-orders/club-voucher-order-expiry.helper';
 import {
   buildVoucherOrderCursorWhere,
   buildVoucherOrderListWhere,
@@ -51,6 +54,7 @@ export class VoucherOrdersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly commerceAccessService: CommerceAccessService,
+    private readonly voucherOrderAccessService: VoucherOrderAccessService,
     private readonly realtimeService: ScanOrderingRealtimeService,
     private readonly refundService: ClubVoucherOrderRefundService,
   ) {}
@@ -60,16 +64,15 @@ export class VoucherOrdersService {
     user: AuthenticatedUser,
     query: QueryVoucherOrdersDto,
   ): Promise<VoucherOrderListResponseDto> {
-    const storeId = await this.commerceAccessService.resolveSingleStoreId(
+    const { storeId, usage } = await this.voucherOrderAccessService.resolve(
       user,
-      undefined,
-      'space:view',
-      '无权查看该门店团购券订单',
+      'list',
     );
     // 先把入参校验完再动库：cursor / date 非法时不必白跑一次过期翻转写操作
     const paging = resolveVoucherOrderListPaging(query);
-    // 列表与 count 共用同一份筛选（不含游标），保证 total 始终是全量口径
-    const baseWhere = buildVoucherOrderListWhere(storeId, query);
+    // 列表与 count 共用同一份筛选（不含游标），保证 total 始终是全量口径；
+    // usage 与门店业态绑定，餐饮只看餐饮券、非餐饮只看空间券
+    const baseWhere = buildVoucherOrderListWhere(storeId, query, usage);
 
     // 惰性过期放在查询之前且覆盖整个门店：只翻当前页会让「已过期」Tab 系统性漏单，
     // 并且 count 与结果集状态口径不一致。游标路径不依赖行位置，翻转不会造成跳读。
@@ -123,14 +126,12 @@ export class VoucherOrdersService {
     user: AuthenticatedUser,
     orderNo: string,
   ): Promise<VoucherOrderConfirmResult> {
-    const storeId = await this.commerceAccessService.resolveSingleStoreId(
+    const { storeId, usage } = await this.voucherOrderAccessService.resolve(
       user,
-      undefined,
-      'operation-entry:create',
-      '无权确认该门店团购券订单',
+      'confirm',
     );
     const order = await this.prisma.clubVoucherOrder.findFirst({
-      where: { orderNo, storeId },
+      where: { orderNo, storeId, usage },
       select: VOUCHER_ORDER_CONFIRM_SELECT,
     });
     if (!order) {
@@ -143,7 +144,12 @@ export class VoucherOrdersService {
       return toConfirmResult(order, order.confirmedAt);
     }
 
-    const operatorSnapshot = await this.resolveOperatorSnapshot(user, storeId);
+    const operatorSnapshot = await resolveVoucherOrderOperatorSnapshot(
+      this.prisma,
+      this.commerceAccessService,
+      user,
+      storeId,
+    );
     const confirmedAt = new Date();
 
     // 带前置状态条件的原子更新：并发双击只有一笔能落库，避免裸 read-modify-write；
@@ -151,6 +157,8 @@ export class VoucherOrdersService {
     const updated = await this.prisma.clubVoucherOrder.updateMany({
       where: {
         id: order.id,
+        storeId,
+        usage,
         status: 'pending',
         confirmedAt: null,
         refundNo: null,
@@ -164,7 +172,7 @@ export class VoucherOrdersService {
     if (updated.count !== 1) {
       // 被并发抢占：按幂等语义回读最新确认信息，重复提交仍返回成功而非 4xx
       const latest = await this.prisma.clubVoucherOrder.findFirst({
-        where: { orderNo, storeId },
+        where: { orderNo, storeId, usage },
         select: VOUCHER_ORDER_CONFIRM_SELECT,
       });
       if (!latest?.confirmedAt) {
@@ -198,19 +206,22 @@ export class VoucherOrdersService {
     user: AuthenticatedUser,
     orderNo: string,
   ): Promise<VoucherOrderRejectResult> {
-    const storeId = await this.commerceAccessService.resolveSingleStoreId(
+    const { storeId, usage } = await this.voucherOrderAccessService.resolve(
       user,
-      undefined,
-      'operation-entry:create',
-      '无权拒绝该门店团购券订单',
+      'reject',
     );
-    const operatorSnapshot = await this.resolveOperatorSnapshot(user, storeId);
+    const operatorSnapshot = await resolveVoucherOrderOperatorSnapshot(
+      this.prisma,
+      this.commerceAccessService,
+      user,
+      storeId,
+    );
     const rejectedByStaffName = operatorSnapshot.name;
 
     // 退款占位守卫：顾客已发起退款但渠道还没回终态时，商家「拒绝」会重复走退款链路，
     // 既可能重复出款核对，也会把「用户已退款」误记成商家拒单。
     const rejecting = await this.prisma.clubVoucherOrder.findFirst({
-      where: { orderNo, storeId },
+      where: { orderNo, storeId, usage },
       select: { refundNo: true, status: true },
     });
     if (!rejecting) {
@@ -259,73 +270,6 @@ export class VoucherOrdersService {
     };
   }
 
-  /**
-   * 解析当前操作员姓名与角色快照（职位判定：门店 owner=主账号 → 子账号店长 → 默认收银员）。
-   * 与交班管理 resolveOperatorRole 语义对齐，并额外识别「门店 owner 即主账号」：
-   * 部分历史门店 staff.role 可能未同步为 owner，但 store.ownerId 始终是权威主账号依据。
-   */
-  private async resolveOperatorSnapshot(
-    user: AuthenticatedUser,
-    storeId: number,
-  ): Promise<{
-    name: string | null;
-    role: 'owner' | 'manager' | 'staff' | null;
-  }> {
-    const staffId =
-      await this.commerceAccessService.findOperatorStaffIdForStore(
-        user,
-        storeId,
-      );
-    if (staffId == null) return { name: null, role: null };
-
-    // 员工行与门店 owner 两处读取互不依赖，并行发出省一次串行往返
-    const [staff, store] = await Promise.all([
-      this.prisma.staff.findUnique({
-        where: { id: staffId },
-        select: {
-          name: true,
-          role: true,
-          employeeProfile: {
-            select: {
-              subAccounts: {
-                select: { role: true },
-              },
-            },
-          },
-        },
-      }),
-      this.prisma.store.findUnique({
-        where: { id: storeId },
-        select: { ownerId: true },
-      }),
-    ]);
-    return {
-      name: staff?.name ?? null,
-      role: this.resolveOperatorRole(user, store?.ownerId ?? null, staff),
-    };
-  }
-
-  /** 操作员职位 → 颜色角色：纯判定，不再在判定内部查库 */
-  private resolveOperatorRole(
-    user: AuthenticatedUser,
-    storeOwnerId: number | null,
-    staff: {
-      role: string;
-      employeeProfile: { subAccounts: { role: string } | null } | null;
-    } | null,
-  ): 'owner' | 'manager' | 'staff' | null {
-    // 当前登录用户即门店 owner → 主账号（store.ownerId 是权威主账号依据）
-    if (storeOwnerId === user.id) return 'owner';
-    // staff 行自身为 owner（老板员工行）→ 主账号
-    if (staff?.role === 'owner') return 'owner';
-    // 关联激活子账号角色为 manager → 店长
-    if (staff?.employeeProfile?.subAccounts?.role === 'manager') {
-      return 'manager';
-    }
-    // 其余（manager/staff/无子账号关联）→ 收银员默认色
-    return 'staff';
-  }
-
   private assertPendingStatus(
     order: Pick<VoucherOrderConfirmRow, 'status' | 'expiresAt' | 'refundNo'>,
     action: '确认' | '拒绝',
@@ -349,23 +293,22 @@ export class VoucherOrdersService {
   }
 
   /**
-   * 惰性过期（门店维度、分批）：把本门店所有 pending 且已过有效期的订单翻转，
-   * 必须在列表查询之前执行，让 where / count / findMany 共用同一份稳定状态。
+   * 惰性过期（门店维度、分批）：把本门店所有待履约且已过有效期的订单翻转
+   * （pending 到期，或 used 且仅顾客确认未履约到期），必须在列表查询之前执行，
+   * 让 where / count / findMany 共用同一份稳定状态。
    *
    * 与旧实现的差异：旧实现每次请求无条件发一条 updateMany，0 命中也产生写事务、
    * WAL 与行锁竞争；这里先按 (store_id,status,expires_at) partial index 探测 id，
    * 无命中直接返回（纯索引范围读），命中才按批翻转并限制单请求批次数，避免门店
    * 长期未访问后首次请求一次性大批量 UPDATE 拉长持锁时间。
-   * 条件更新带 status:'pending'，并发重复执行天然幂等。
+   * 条件更新带前置状态与未履约条件，并发重复执行天然幂等。
    */
   private async expireOverdueStoreOrders(storeId: number): Promise<void> {
+    const now = new Date();
+    const overdueWhere = buildOverdueVoucherOrderWhere(now);
     const where: Prisma.ClubVoucherOrderWhereInput = {
       storeId,
-      status: 'pending',
-      // 退款占位中的券不得翻转：退款落账只接受 pending/used，
-      // 一旦提前变成 expired，微信已出款也落不了账（库存/积分无法回补）
-      refundNo: null,
-      expiresAt: { lt: new Date() },
+      ...overdueWhere,
     };
     for (let batch = 0; batch < EXPIRE_SCAN_MAX_BATCHES; batch += 1) {
       const overdue = await this.prisma.clubVoucherOrder.findMany({
@@ -377,8 +320,7 @@ export class VoucherOrdersService {
       await this.prisma.clubVoucherOrder.updateMany({
         where: {
           id: { in: overdue.map((row) => row.id) },
-          status: 'pending',
-          refundNo: null,
+          ...overdueWhere,
         },
         data: { status: 'expired' },
       });

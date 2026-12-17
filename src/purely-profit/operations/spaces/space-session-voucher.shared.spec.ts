@@ -1,6 +1,8 @@
 // 团购券读取/开台校验回归：过期与退款占位必须在读取阶段就拦住，不能只依赖状态翻转
-import { assertVoucherReadable } from './space-session-voucher.shared';
 import {
+  assertVoucherReadable,
+  bindVoucherOnOpen,
+  VOUCHER_CATERING_SCAN_ONLY_MESSAGE,
   VOUCHER_EXPIRED_MESSAGE,
   VOUCHER_REFUNDING_MESSAGE,
 } from './space-session-voucher.shared';
@@ -70,5 +72,49 @@ describe('assertVoucherReadable', () => {
     await expect(
       assertVoucherReadable(store as never, 'VC-1', 1),
     ).resolves.toMatchObject({ id: 1, status: 'pending' });
+  });
+
+  it('餐饮固定套餐券禁止空间读券与开台绑定，必须走扫码点餐录入核销', async () => {
+    const store = buildStore(
+      buildOrder({ usage: 'scan_ordering', usedScanOrderId: null }),
+    );
+
+    await expect(
+      assertVoucherReadable(store as never, 'VC-1', 1),
+    ).rejects.toThrow(VOUCHER_CATERING_SCAN_ONLY_MESSAGE);
+    await expect(
+      bindVoucherOnOpen(store as never, {
+        voucherCode: 'VC-1',
+        voucherPlatform: 'chunlibao',
+        storeId: 1,
+        sessionId: 9,
+      }),
+    ).rejects.toThrow(VOUCHER_CATERING_SCAN_ONLY_MESSAGE);
+    expect(store.clubVoucherOrder.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('空间开台绑定条件同时带 usage=space 与 usedScanOrderId=null，防止误绑餐饮绑定券', async () => {
+    const store = buildStore(buildOrder());
+    store.clubVoucherOrder.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await bindVoucherOnOpen(store as never, {
+      voucherCode: 'VC-1',
+      voucherPlatform: 'chunlibao',
+      storeId: 1,
+      sessionId: 9,
+    });
+
+    expect(result).toMatchObject({ bound: true, orderNo: undefined });
+    expect(store.clubVoucherOrder.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 1,
+          usage: 'space',
+          usedSessionId: null,
+          usedScanOrderId: null,
+          refundNo: null,
+        }),
+      }),
+    );
   });
 });

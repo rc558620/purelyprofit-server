@@ -1,6 +1,5 @@
 import { ConflictException, Injectable } from '@nestjs/common';
-import { InventoryAdjustType } from '@prisma/client';
-import type { Prisma } from '@prisma/client';
+import { InventoryAdjustType, Prisma } from '@prisma/client';
 
 /**
  * 扫码点餐接单库存扣减服务。
@@ -44,6 +43,9 @@ export class ScanOrderingOrderStockService {
           .filter((id): id is number => id !== null),
       ),
     );
+    // 锁顺序必须与建单预留一致：先按商品 ID 升序锁 products 行，再更新菜单商品，
+    // 否则「建单锁商品行→更新菜单行」与「接单先更新菜单行→扣商品行」并发时可能死锁。
+    await this.lockLinkedProductRows(tx, storeId, linkedProductIds);
     type LinkedProduct = { id: number; name: string; stock: number };
     const [products, saleOrder] = await Promise.all([
       linkedProductIds.length === 0
@@ -123,6 +125,31 @@ export class ScanOrderingOrderStockService {
     );
 
     await this.deductSpecReservedStock(tx, items);
+  }
+
+  /** 按商品 ID 升序锁定关联商品库行（与建单预留、普通销售扣减保持同一锁序） */
+  private async lockLinkedProductRows(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    productIds: number[],
+  ): Promise<void> {
+    if (productIds.length === 0) {
+      return;
+    }
+    // 兼容未实现 $queryRaw 的轻量事务替身
+    if (typeof tx.$queryRaw !== 'function') {
+      return;
+    }
+    const sortedIds = [...productIds].sort((left, right) => left - right);
+    await tx.$queryRaw`
+      SELECT "id"
+      FROM "products"
+      WHERE "store_id" = ${storeId}
+        AND "deleted_at" IS NULL
+        AND "id" IN (${Prisma.join(sortedIds)})
+      ORDER BY "id"
+      FOR UPDATE
+    `;
   }
 
   /** 规格预留转扣减（仅当存在预留时）：按规格选项聚合数量后一次性扣减。 */

@@ -1,4 +1,9 @@
-import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import type { Socket } from 'socket.io';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { PermissionCode } from '../../purely-profit/access-control/access-control.constants';
@@ -134,12 +139,23 @@ export class ScanOrderingSubscriptionService {
     client: Socket,
     payload: JoinStorePayload,
   ): Promise<JoinStoreRoomResult> {
-    // 团购券订单实时订阅：能查看/处理团购券订单（space:view 或 operation-entry:create）即可订阅，
-    // 兼容餐饮店长（无 space:view 但有 operation-entry:create 可确认/拒绝团购券订单）
+    // 团购券订单实时订阅按门店真实业态选择权限：
+    // - 非餐饮沿用 space:view / operation-entry:create；
+    // - 餐饮基于 scan-ordering:view（不再要求 space:view，也不因仅有操作权限放行）。
+    const store = await this.prisma.store.findUnique({
+      where: { id: payload.storeId },
+      select: { businessMode: true },
+    });
+    if (!store?.businessMode) {
+      throw new ForbiddenException('无权订阅该门店团购券订单');
+    }
+    const isCateringStore = store.businessMode === 'catering';
     await this.assertStoreSubscribable(client, {
       event: 'subscribe.voucher-store',
       storeId: payload.storeId,
-      permissions: ['space:view', 'operation-entry:create'],
+      permissions: isCateringStore
+        ? ['scan-ordering:view']
+        : ['space:view', 'operation-entry:create'],
       forbiddenMessage: '无权订阅该门店团购券订单',
     });
     const room = this.realtimeService.voucherOrderStoreRoom(payload.storeId);

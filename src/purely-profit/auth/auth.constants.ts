@@ -45,6 +45,12 @@ export const AUTH_PASSWORD_SALT_ROUNDS = 10;
 export const AUTH_USER_CACHE_KEY_PREFIX = 'auth:user-cache:';
 /** JWT validate 中 user 信息缓存的 TTL（秒），与 lastActiveAt 节流窗口对齐 */
 export const AUTH_USER_CACHE_TTL_SECONDS = 300;
+/** lastActiveAt 同一用户的节流窗口（毫秒），与 user 缓存 TTL 对齐 */
+export const AUTH_LAST_ACTIVE_THROTTLE_MS = 5 * 60 * 1000;
+/** lastActiveAt 批量落库的刷新间隔（毫秒） */
+export const AUTH_LAST_ACTIVE_FLUSH_INTERVAL_MS = 5000;
+/** lastActiveAt 单次 updateMany 的最大用户数 */
+export const AUTH_LAST_ACTIVE_BATCH_SIZE = 500;
 /** JWT validate 链路中 membership rows 缓存的 key 前缀 */
 export const AUTH_MEMBERSHIP_ROWS_CACHE_KEY_PREFIX = 'auth:membership-rows:';
 /** JWT validate 链路中 membership rows 缓存的 TTL（秒），权限变更时主动失效 + TTL 兆底 */

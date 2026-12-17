@@ -73,6 +73,8 @@ export interface ClubProductListCacheParams {
   categoryId?: number;
   cursor?: number;
   take?: number;
+  usage?: string;
+  type?: string;
 }
 
 const toCachedRecord = (
@@ -118,9 +120,10 @@ export class ClubProductCacheService {
   async buildDetailCacheKey(
     storeId: number,
     productId: number,
+    scope?: string,
   ): Promise<string> {
     const version = await this.resolveVersion(storeId);
-    return buildClubProductDetailCacheKey(storeId, version, productId);
+    return buildClubProductDetailCacheKey(storeId, version, productId, scope);
   }
 
   async readList(cacheKey: string): Promise<ClubProductRecord[] | null> {

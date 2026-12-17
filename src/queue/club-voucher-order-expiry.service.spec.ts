@@ -34,7 +34,7 @@ describe('ClubVoucherOrderExpiryService', () => {
     expect(prismaService.clubVoucherOrder.updateMany).not.toHaveBeenCalled();
   });
 
-  it('按「pending 且已过期」条件批量翻转，并以影响行数计数', async () => {
+  it('按「pending 或未履约顾客确认 used 且已过期」条件批量翻转，并以影响行数计数', async () => {
     prismaService.clubVoucherOrder.findMany.mockResolvedValue([
       { id: 1 },
       { id: 2 },
@@ -46,23 +46,41 @@ describe('ClubVoucherOrderExpiryService', () => {
     const findManyArg =
       prismaService.clubVoucherOrder.findMany.mock.calls[0][0];
     expect(findManyArg.where).toEqual({
-      status: 'pending',
       expiresAt: { lt: expect.any(Date) as Date },
       // 退款占位中的券不得翻转：退款落账只接受 pending/used
       refundNo: null,
+      OR: [
+        { status: 'pending' },
+        {
+          status: 'used',
+          verifyAt: { not: null },
+          usedAt: null,
+          usedSessionId: null,
+          usedScanOrderId: null,
+        },
+      ],
     });
     expect(findManyArg.orderBy).toEqual({ id: 'asc' });
 
     const updateArg =
       prismaService.clubVoucherOrder.updateMany.mock.calls[0][0];
     expect(updateArg.data).toEqual({ status: 'expired' });
-    // 前置状态 + 有效期条件：被并发实例抢先翻转的行不会被重复计数；
+    // 前置状态 + 有效期 + 未履约条件：被并发实例抢先翻转的行不会被重复计数；
     // refund_no 条件与查询一致，避免查询后刚写入退款占位的行被误翻
     expect(updateArg.where).toMatchObject({
       id: { in: [1, 2] },
-      status: 'pending',
       expiresAt: { lt: expect.any(Date) as Date },
       refundNo: null,
+      OR: [
+        { status: 'pending' },
+        {
+          status: 'used',
+          verifyAt: { not: null },
+          usedAt: null,
+          usedSessionId: null,
+          usedScanOrderId: null,
+        },
+      ],
     });
   });
 

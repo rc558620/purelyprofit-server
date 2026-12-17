@@ -155,6 +155,58 @@ export async function resolveFrozenQtyMap(
 export interface InventoryWriteContext {
   products: Map<number, InventoryMutableProductRecord>;
   frozenQty: Map<number, number>;
+  /** 关联扫码菜单商品的未接单预留量：普通销售扣减必须让出这部分库存 */
+  reservedQty: Map<number, number>;
+}
+
+/**
+ * 读取商品库商品被扫码点餐订单占用的预留量（按商品库 ID 聚合）。
+ *
+ * 扫码点餐 / 团购券核销建单时预留记录在菜单商品的 reservedQuantity 上，
+ * 物理库存 products.stock 要到接单才实扣；普通销售若只看 products.stock，
+ * 会把已预留的最后一件卖掉，导致点餐单接单时报库存不足。
+ */
+export async function resolveMenuReservedQtyMap(
+  transaction: InventoryTransactionClient,
+  storeId: number,
+  productIds: readonly number[],
+): Promise<Map<number, number>> {
+  const uniqueIds = Array.from(
+    new Set(productIds.filter((id) => Number.isSafeInteger(id) && id > 0)),
+  );
+  if (uniqueIds.length === 0) {
+    return new Map();
+  }
+
+  const menuProductModel = transaction.scanOrderingMenuProduct as
+    | { findMany?: (args: unknown) => Promise<unknown[]> }
+    | undefined;
+  if (typeof menuProductModel?.findMany !== 'function') {
+    return new Map();
+  }
+
+  const rawRows = await menuProductModel.findMany({
+    where: {
+      storeId,
+      productId: { in: uniqueIds },
+      reservedQuantity: { gt: 0 },
+    },
+    select: { productId: true, reservedQuantity: true },
+  });
+  const rows = rawRows as Array<{
+    productId: number | null;
+    reservedQuantity: number;
+  }>;
+
+  const reservedMap = new Map<number, number>();
+  for (const row of rows) {
+    if (row.productId === null) continue;
+    reservedMap.set(
+      row.productId,
+      (reservedMap.get(row.productId) ?? 0) + row.reservedQuantity,
+    );
+  }
+  return reservedMap;
 }
 
 export async function loadInventoryWriteContext(
@@ -172,16 +224,23 @@ export async function loadInventoryWriteContext(
   } = {},
 ): Promise<InventoryWriteContext> {
   const uniqueIds = Array.from(new Set(productIds));
-  const [products, frozenQty] = await Promise.all([
-    options.lockRows
-      ? lockInventoryProductRows(transaction, storeId, uniqueIds)
-      : findInventoryProductsForStore(transaction, storeId, uniqueIds),
+
+  // 必须先在 products 行上加锁，再读取冻结量与扫码预留量：
+  // 扫码订单预留路径也会先锁 products 行再更新 reservedQuantity，
+  // 这样普通销售与扫码预留按商品行串行，不会互相读到过期余量后同时卖出同一件。
+  const products = options.lockRows
+    ? await lockInventoryProductRows(transaction, storeId, uniqueIds)
+    : await findInventoryProductsForStore(transaction, storeId, uniqueIds);
+
+  const [frozenQty, reservedQty] = await Promise.all([
     resolveFrozenQtyMap(transaction, storeId, uniqueIds),
+    resolveMenuReservedQtyMap(transaction, storeId, uniqueIds),
   ]);
 
   return {
     products: new Map(products.map((product) => [product.id, product])),
     frozenQty,
+    reservedQty,
   };
 }
 

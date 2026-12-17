@@ -14,44 +14,50 @@ model MarketingProductCategory {
 }
 
 model MarketingProduct {
-  id                Int                      @id @default(autoincrement())
-  storeId           Int                      @map("store_id")
-  categoryId        Int                      @map("category_id")
+  id                Int                              @id @default(autoincrement())
+  storeId           Int                              @map("store_id")
+  categoryId        Int                              @map("category_id")
   name              String
   price             Int
-  originalPrice     Int?                     @map("original_price")
+  originalPrice     Int?                             @map("original_price")
   /// 成本价（分，用于商品利润统计 = 售价 - 成本价；空则利润按售价计）
-  costPrice         Int?                     @map("cost_price")
+  costPrice         Int?                             @map("cost_price")
   image             String?
-  descriptionTitle  String?                  @map("description_title")
+  descriptionTitle  String?                          @map("description_title")
   description       String?
-  stock             Int                      @default(0)
-  durationMinutes   Int?                     @map("duration_minutes")
-  personCount       Int?                     @map("person_count")
-  unit              String?                  @map("unit")
+  stock             Int                              @default(0)
+  durationMinutes   Int?                             @map("duration_minutes")
+  personCount       Int?                             @map("person_count")
+  unit              String?                          @map("unit")
   /// 商品类型：service=服务商品（原链路），voucher=团购券商品（支付成功后生成团购券）
-  type              MarketingProductType     @default(service)
+  type              MarketingProductType             @default(service)
   /// 团购券有效天数（type=voucher 时生效；空则按默认 7 天）
-  validDays         Int?                     @map("valid_days")
+  validDays         Int?                             @map("valid_days")
   /// 开台计费方式（type=voucher 时生效）：items=纯消费 timed=纯计时 mixed=混合 countdown=倒计时
-  billingMode       String                   @default("items") @map("billing_mode")
+  billingMode       String                           @default("items") @map("billing_mode")
   /// 计时单价（分，billingMode=timed/mixed 时生效）
-  hourlyRate        Int?                     @map("hourly_rate")
+  hourlyRate        Int?                             @map("hourly_rate")
   /// 预设时长（分钟，billingMode=countdown 时生效）
-  countdownMinutes  Int?                     @map("countdown_minutes")
+  countdownMinutes  Int?                             @map("countdown_minutes")
   /// 台位费（分，billingMode=countdown 时生效）
-  countdownPrice    Int?                     @map("countdown_price")
+  countdownPrice    Int?                             @map("countdown_price")
   /// 到时自动结账（billingMode=countdown 时生效）
-  autoCheckout      Boolean                  @default(false) @map("auto_checkout")
+  autoCheckout      Boolean                          @default(false) @map("auto_checkout")
   /// 是否在 C 端商品卡片展示「限时团购」标签（type=voucher 时生效；默认展示，商家可关闭）
-  showGroupBuyTag   Boolean                  @default(true) @map("show_group_buy_tag")
-  isActive          Boolean                  @default(true) @map("is_active")
-  createdAt         DateTime                 @default(now()) @map("created_at")
-  updatedAt         DateTime                 @updatedAt @map("updated_at")
-  category          MarketingProductCategory @relation(fields: [categoryId], references: [id])
-  store             Store                    @relation(fields: [storeId], references: [id])
+  showGroupBuyTag   Boolean                          @default(true) @map("show_group_buy_tag")
+  /// 券用途：space=空间/非餐饮团购券，scan_ordering=餐饮扫码点餐固定套餐券（type=voucher 时生效）
+  usage             VoucherUsage                     @default(space)
+  /// 当前套餐模板版本（0=未配置固定套餐；每次保存套餐/定价生成新版本）
+  packageVersion    Int                              @default(0) @map("package_version")
+  isActive          Boolean                          @default(true) @map("is_active")
+  createdAt         DateTime                         @default(now()) @map("created_at")
+  updatedAt         DateTime                         @updatedAt @map("updated_at")
+  category          MarketingProductCategory         @relation(fields: [categoryId], references: [id])
+  store             Store                            @relation(fields: [storeId], references: [id])
   /// 团购券订单（列表页取商品当前图片）
   clubVoucherOrders ClubVoucherOrder[]
+  /// 套餐模板版本（不可变快照；已售券只引用历史版本，不用现售模板重建）
+  packageVersions   MarketingProductPackageVersion[]
 
   @@unique([storeId, name])
   @@index([storeId, createdAt])
@@ -64,6 +70,9 @@ model MarketingProduct {
   // HOT；与 products 表 20261111100000 移除 *_updated_at_idx 的口径一致。
   @@index([storeId, isActive, id])
   @@index([storeId, isActive, categoryId, id])
+  /// 按用途 + 类型过滤的 C 端商品列表游标分页（餐饮 scan_ordering / 非餐饮 space）
+  @@index([storeId, usage, type, isActive, id], map: "marketing_products_store_usage_type_active_id_idx")
+  @@index([storeId, usage, type, isActive, categoryId, id], map: "marketing_products_store_usage_type_active_category_id_idx")
   @@index([storeId, price])
   @@map("marketing_products")
 }
@@ -71,4 +80,93 @@ model MarketingProduct {
 enum MarketingProductType {
   service
   voucher
+}
+
+/// 团购券用途：space=空间/非餐饮团购券（历史语义），scan_ordering=餐饮扫码点餐固定套餐券
+enum VoucherUsage {
+  space
+  scan_ordering
+}
+
+/// 固定套餐模板版本：每次保存套餐内容/定价生成不可变版本，支持追溯与历史券审计
+model MarketingProductPackageVersion {
+  id                Int                           @id @default(autoincrement())
+  productId         Int                           @map("product_id")
+  /// 当前商品内的递增模板版本号（从 1 开始）
+  version           Int
+  /// 保存时冻结的用途
+  usage             VoucherUsage                  @default(space)
+  /// 套餐名称快照
+  packageName       String                        @map("package_name") @db.VarChar(100)
+  /// 套餐权益说明快照
+  rightsDescription String?                       @map("rights_description") @db.Text
+  /// 套餐人数快照
+  personCount       Int?                          @map("person_count")
+  /// 有效期规则快照（有效天数；下单时冻结，付款成功按此生成 expiresAt）
+  validDays         Int?                          @map("valid_days")
+  /// 每份套餐菜品原价合计（分 = Σ 对应明细 line_amount_fen）
+  originalAmountFen Int                           @default(0) @map("original_amount_fen")
+  /// 定价依据快照（售价/划线价/成本价/计费配置等，JSON 仅作审计展示）
+  pricingBasis      Json?                         @map("pricing_basis")
+  /// 创建该版本的经办员工 ID（可空）
+  createdByStaffId  Int?                          @map("created_by_staff_id")
+  createdAt         DateTime                      @default(now()) @map("created_at")
+  product           MarketingProduct              @relation(fields: [productId], references: [id], onDelete: Cascade)
+  items             MarketingProductPackageItem[]
+  clubVoucherOrders ClubVoucherOrder[]
+
+  @@unique([productId, version], map: "uq_marketing_package_versions_product_version")
+  @@map("marketing_product_package_versions")
+}
+
+/// 固定套餐模板明细：按菜品 + 规范化规格组合分行，同版本内同菜同规格唯一
+model MarketingProductPackageItem {
+  id                      Int                               @id @default(autoincrement())
+  versionId               Int                               @map("version_id")
+  /// 扫码点餐菜单商品 ID（FK Restrict 保护模板与未履约引用，禁止硬删）
+  menuProductId           Int                               @map("menu_product_id")
+  /// 菜品名称快照
+  menuProductNameSnapshot String                            @map("menu_product_name_snapshot") @db.VarChar(100)
+  /// 分类名称快照
+  categoryNameSnapshot    String?                           @map("category_name_snapshot") @db.VarChar(100)
+  /// 规范化规格签名（spec option id 升序拼接，无规格为空串），同版本去重防重复行
+  specSignature           String                            @default("") @map("spec_signature") @db.VarChar(128)
+  /// 每份套餐中该菜品数量
+  quantity                Int
+  /// 单份菜品基础价快照（分）
+  basePriceFen            Int                               @map("base_price_fen")
+  /// 单份规格加价合计快照（分）
+  specExtraAmountFen      Int                               @default(0) @map("spec_extra_amount_fen")
+  /// 单份菜品原价快照（分 = basePriceFen + specExtraAmountFen）
+  unitPriceFen            Int                               @map("unit_price_fen")
+  /// 按每份数量计算的行原价快照（分 = unitPriceFen × quantity）
+  lineAmountFen           Int                               @map("line_amount_fen")
+  sortOrder               Int                               @default(0) @map("sort_order")
+  createdAt               DateTime                          @default(now()) @map("created_at")
+  version                 MarketingProductPackageVersion    @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  menuProduct             ScanOrderingMenuProduct           @relation(fields: [menuProductId], references: [id], onDelete: Restrict)
+  specs                   MarketingProductPackageItemSpec[]
+
+  @@unique([versionId, menuProductId, specSignature], map: "uq_marketing_package_items_version_menu_spec")
+  @@index([versionId, sortOrder], map: "idx_marketing_package_items_version_sort")
+  @@index([menuProductId], map: "idx_marketing_package_items_menu_product")
+  @@map("marketing_product_package_items")
+}
+
+/// 固定套餐模板明细规格快照：按规范顺序保存，specOption FK Restrict 保护规格重建/硬删
+model MarketingProductPackageItemSpec {
+  id                     Int                         @id @default(autoincrement())
+  packageItemId          Int                         @map("package_item_id")
+  specOptionId           Int                         @map("spec_option_id")
+  specGroupNameSnapshot  String?                     @map("spec_group_name_snapshot") @db.VarChar(100)
+  specOptionNameSnapshot String                      @map("spec_option_name_snapshot") @db.VarChar(100)
+  extraPriceFen          Int                         @default(0) @map("extra_price_fen")
+  sortOrder              Int                         @default(0) @map("sort_order")
+  createdAt              DateTime                    @default(now()) @map("created_at")
+  packageItem            MarketingProductPackageItem @relation(fields: [packageItemId], references: [id], onDelete: Cascade)
+  specOption             ScanOrderingSpecOption      @relation(fields: [specOptionId], references: [id], onDelete: Restrict)
+
+  @@unique([packageItemId, specOptionId], map: "uq_marketing_package_item_specs_item_option")
+  @@index([specOptionId], map: "idx_marketing_package_item_specs_spec_option")
+  @@map("marketing_product_package_item_specs")
 }

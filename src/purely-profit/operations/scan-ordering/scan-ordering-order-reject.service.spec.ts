@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConflictException } from '@nestjs/common';
+import { ScanOrderStatus } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { CacheInvalidatorService } from '../../../redis/invalidator';
 import { ScanOrderingUnpaidOrderClosureService } from '../../../purely-club/scan-ordering/scan-ordering-unpaid-order-closure.service';
 import { ScanOrderingOrderRefundBalanceService } from './scan-ordering-order-refund-balance.service';
 import { ScanOrderingOrderRejectService } from './scan-ordering-order-reject.service';
@@ -9,6 +9,7 @@ import { ScanOrderingOrderRefundWechatService } from './scan-ordering-order-refu
 import { ScanOrderingRefundStockRestoreService } from './scan-ordering-refund-stock-restore.service';
 import { ScanOrderingRefundTransitionService } from './scan-ordering-refund-transition.service';
 import { ScanOrderingRefundRealtimeService } from './scan-ordering-refund-realtime.service';
+import { ScanOrderingVoucherRevocationService } from './scan-ordering-voucher-revocation.service';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 
 /**
@@ -62,12 +63,16 @@ describe('ScanOrderingOrderRejectService.dispatchRejectFlow', () => {
     publishRefundCompleted: jest.fn(),
   };
 
-  const cacheInvalidatorService = {
-    invalidateSalesDerived: jest.fn(),
-  };
-
   const unpaidOrderClosureService = {
     close: jest.fn(),
+  };
+
+  const voucherRevocationService = {
+    findBoundVoucher: jest.fn().mockResolvedValue(null),
+    isExpired: jest.fn().mockReturnValue(false),
+    resolveOperator: jest.fn().mockResolvedValue(null),
+    revokeInTransaction: jest.fn(),
+    applyPostCommit: jest.fn().mockResolvedValue(undefined),
   };
 
   /** 构造可拒单订单查询结果 */
@@ -99,7 +104,11 @@ describe('ScanOrderingOrderRejectService.dispatchRejectFlow', () => {
       undefined,
     );
     realtimeService.publishOrderStatusAfterChange.mockResolvedValue(undefined);
-    cacheInvalidatorService.invalidateSalesDerived.mockResolvedValue(undefined);
+    voucherRevocationService.findBoundVoucher.mockResolvedValue(null);
+    voucherRevocationService.isExpired.mockReturnValue(false);
+    voucherRevocationService.resolveOperator.mockResolvedValue(null);
+    voucherRevocationService.revokeInTransaction.mockReset();
+    voucherRevocationService.applyPostCommit.mockResolvedValue(undefined);
     unpaidOrderClosureService.close.mockResolvedValue({
       orderId: 1020,
       storeId: 37,
@@ -133,10 +142,13 @@ describe('ScanOrderingOrderRejectService.dispatchRejectFlow', () => {
           provide: ScanOrderingRefundRealtimeService,
           useValue: realtimeService,
         },
-        { provide: CacheInvalidatorService, useValue: cacheInvalidatorService },
         {
           provide: ScanOrderingUnpaidOrderClosureService,
           useValue: unpaidOrderClosureService,
+        },
+        {
+          provide: ScanOrderingVoucherRevocationService,
+          useValue: voucherRevocationService,
         },
       ],
     }).compile();
@@ -180,6 +192,9 @@ describe('ScanOrderingOrderRejectService.dispatchRejectFlow', () => {
       }),
     );
     expect(balanceRefundService.refund).not.toHaveBeenCalled();
+    // 普通扫码单的直接拒单只负责分流，库存恢复与销售冲销在退款链路内完成
+    expect(stockRestoreService.restoreReservedStock).not.toHaveBeenCalled();
+    expect(stockRestoreService.refundSaleOrder).not.toHaveBeenCalled();
   });
 
   it('储值余额订单原路退回，不创建退款任务', async () => {
@@ -266,7 +281,7 @@ describe('ScanOrderingOrderRejectService.dispatchRejectFlow', () => {
     );
   });
 
-  it('手工补录单拒单直接关闭并冲销销售单，不进入退款任务流', async () => {
+  it('手工补录单拒单直接关闭：置拒绝、释放库存并记录历史，不创建销售单与退款记录', async () => {
     prismaService.scanOrders.findFirst.mockResolvedValue(
       buildOrder({ manualEntry: true }),
     );
@@ -277,11 +292,206 @@ describe('ScanOrderingOrderRejectService.dispatchRejectFlow', () => {
       wechatRefundService.initiateMerchantRejectRefund,
     ).not.toHaveBeenCalled();
     expect(balanceRefundService.refund).not.toHaveBeenCalled();
-    expect(stockRestoreService.refundSaleOrder).toHaveBeenCalledWith(
+    expect(stockRestoreService.restoreReservedStock).toHaveBeenCalledWith(
       expect.anything(),
       1019,
-      user,
     );
+    // 不再创建 SaleOrder / 写 SaleOrderRefund，sales-record 不再出现「已退款」记录
+    expect(stockRestoreService.refundSaleOrder).not.toHaveBeenCalled();
+    expect(prismaService.scanOrders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'rejected',
+          fulfillmentStatus: 'closed',
+        }),
+      }),
+    );
+    expect(
+      transitionService.createOrderStatusHistoryInTransaction,
+    ).toHaveBeenCalled();
+    expect(realtimeService.publishOrderStatusAfterChange).toHaveBeenCalledWith(
+      1019,
+    );
+  });
+
+  it('纯利宝核销单拒单：有效券原子退券并广播，不使用线下退款原因', async () => {
+    const voucher = {
+      id: 501,
+      orderNo: 'VO202612150001',
+      voucherCode: '123456789012',
+      paymentChannel: 'wechat',
+      expiresAt: new Date(Date.now() + 60_000),
+      packageVersion: 2,
+      packageName: '双人套餐',
+    };
+    const outcome = {
+      action: 'restored' as const,
+      storeId: 37,
+      voucherOrderId: 501,
+      voucherOrderNo: 'VO202612150001',
+      voucherCode: '123456789012',
+    };
+    prismaService.scanOrders.findFirst.mockResolvedValue(
+      buildOrder({ manualEntry: true }),
+    );
+    voucherRevocationService.findBoundVoucher.mockResolvedValue(voucher);
+    voucherRevocationService.isExpired.mockReturnValue(false);
+    voucherRevocationService.resolveOperator.mockResolvedValue({
+      staffId: 3,
+      name: '店长小李',
+      role: 'manager',
+    });
+    voucherRevocationService.revokeInTransaction.mockResolvedValue(outcome);
+
+    await service.dispatchRejectFlow(context);
+
+    const updateArgs = prismaService.scanOrders.updateMany.mock.calls[0][0] as {
+      data: { rejectReason: string };
+    };
+    expect(updateArgs.data.rejectReason).toContain('原券已退回待使用');
+    expect(updateArgs.data.rejectReason).not.toContain('线下退还');
+    expect(voucherRevocationService.revokeInTransaction).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        storeId: 37,
+        scanOrderId: 1019,
+        voucher,
+        reasonType: 'scan_order_rejected',
+        operatorType: 'merchant',
+        operator: { staffId: 3, name: '店长小李', role: 'manager' },
+        baseReason: '商品售罄',
+      }),
+    );
+    expect(voucherRevocationService.applyPostCommit).toHaveBeenCalledWith(
+      outcome,
+    );
+    // 纯利宝团购拒单是退券（或过期原路退款），不产生销售记录的「已退款」记录
+    expect(stockRestoreService.refundSaleOrder).not.toHaveBeenCalled();
+  });
+
+  it('纯利宝核销单拒单：撤销时券已过期则走原路退款结果且保留审计', async () => {
+    const voucher = {
+      id: 501,
+      orderNo: 'VO202612150001',
+      voucherCode: '123456789012',
+      paymentChannel: 'balance',
+      expiresAt: new Date(Date.now() - 60_000),
+      packageVersion: 2,
+      packageName: '双人套餐',
+    };
+    const outcome = {
+      action: 'refund' as const,
+      storeId: 37,
+      voucherOrderId: 501,
+      voucherOrderNo: 'VO202612150001',
+      voucherCode: '123456789012',
+      refundNo: 'RFVO202612150001',
+    };
+    prismaService.scanOrders.findFirst.mockResolvedValue(
+      buildOrder({ manualEntry: true }),
+    );
+    voucherRevocationService.findBoundVoucher.mockResolvedValue(voucher);
+    voucherRevocationService.isExpired.mockReturnValue(true);
+    voucherRevocationService.resolveOperator.mockResolvedValue(null);
+    voucherRevocationService.revokeInTransaction.mockResolvedValue(outcome);
+
+    await service.dispatchRejectFlow(context);
+
+    const updateArgs = prismaService.scanOrders.updateMany.mock.calls[0][0] as {
+      data: { rejectReason: string };
+    };
+    expect(updateArgs.data.rejectReason).toContain('原券已过期');
+    expect(updateArgs.data.rejectReason).toContain('按原支付渠道退款');
+    expect(voucherRevocationService.revokeInTransaction).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        reasonType: 'scan_order_rejected',
+        operator: null,
+      }),
+    );
+    expect(voucherRevocationService.applyPostCommit).toHaveBeenCalledWith(
+      outcome,
+    );
+    expect(stockRestoreService.refundSaleOrder).not.toHaveBeenCalled();
+  });
+
+  it('纯利宝核销单超时关闭：券按超时原因撤销，不创建销售单与退款记录', async () => {
+    const voucher = {
+      id: 501,
+      orderNo: 'VO202612150001',
+      voucherCode: '123456789012',
+      paymentChannel: 'wechat',
+      expiresAt: new Date(Date.now() + 60_000),
+      packageVersion: 2,
+      packageName: '双人套餐',
+    };
+    const outcome = {
+      action: 'restored' as const,
+      storeId: 37,
+      voucherOrderId: 501,
+      voucherOrderNo: 'VO202612150001',
+      voucherCode: '123456789012',
+    };
+    const systemUser = { id: 0 } as unknown as AuthenticatedUser;
+    prismaService.scanOrders.findFirst.mockResolvedValue({
+      orderNo: 'SO202612150001',
+    });
+    voucherRevocationService.findBoundVoucher.mockResolvedValue(voucher);
+    voucherRevocationService.isExpired.mockReturnValue(false);
+    voucherRevocationService.revokeInTransaction.mockResolvedValue(outcome);
+
+    await service.closeManualEntryOrder(
+      {
+        user: systemUser,
+        orderId: 1019,
+        storeId: 37,
+        version: 2,
+        reason: '商家超时未出餐，系统自动退款',
+      },
+      ScanOrderStatus.preparing,
+      'system',
+    );
+
+    expect(stockRestoreService.restoreReservedStock).toHaveBeenCalledWith(
+      expect.anything(),
+      1019,
+    );
+    expect(stockRestoreService.refundSaleOrder).not.toHaveBeenCalled();
+    expect(voucherRevocationService.revokeInTransaction).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        storeId: 37,
+        scanOrderId: 1019,
+        voucher,
+        reasonType: 'scan_order_timeout',
+        operatorType: 'system',
+      }),
+    );
+    expect(voucherRevocationService.applyPostCommit).toHaveBeenCalledWith(
+      outcome,
+    );
+  });
+
+  it('旧关闭事件命中 0 行时回滚，不撤销已再次核销的新券绑定', async () => {
+    prismaService.scanOrders.findFirst.mockResolvedValue(
+      buildOrder({ manualEntry: true }),
+    );
+    prismaService.scanOrders.updateMany.mockResolvedValue({ count: 0 });
+    voucherRevocationService.findBoundVoucher.mockResolvedValue({
+      id: 501,
+      orderNo: 'VO202612150001',
+      voucherCode: '123456789012',
+      paymentChannel: 'wechat',
+      expiresAt: new Date(Date.now() + 60_000),
+      packageVersion: 2,
+      packageName: '双人套餐',
+    });
+
+    await expect(service.dispatchRejectFlow(context)).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(voucherRevocationService.revokeInTransaction).not.toHaveBeenCalled();
+    expect(voucherRevocationService.applyPostCommit).not.toHaveBeenCalled();
   });
 
   it('订单不存在时抛 NotFoundException', async () => {

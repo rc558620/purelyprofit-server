@@ -7,6 +7,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { Money } from '../../../shared/money.utils';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
+import { isMenuProductReferenced } from '../../marketing/marketing-package-reference.utils';
 import { ScanOrderingMenuQueryService } from './scan-ordering-menu-query.service';
 import type {
   CreateScanOrderingMenuProductDto,
@@ -111,6 +112,17 @@ export class ScanOrderingMenuProductService {
       user,
       'scan-ordering:menu-manage',
     );
+
+    const existing = await this.prisma.scanOrderingMenuProduct.findFirst({
+      where: { id: productId, storeId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!existing) throw new NotFoundException('扫码点餐商品不存在');
+    if (await isMenuProductReferenced(this.prisma, productId)) {
+      throw new ConflictException(
+        '该菜品已被团购套餐或未履约团购券引用，无法删除',
+      );
+    }
 
     const result = await this.prisma.scanOrderingMenuProduct.updateMany({
       where: { id: productId, storeId, deletedAt: null },

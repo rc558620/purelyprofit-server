@@ -76,6 +76,12 @@ export class SalesRecordCreateFlowService {
           ...(params.options?.scanOrderId !== undefined
             ? { scanOrderId: params.options.scanOrderId }
             : {}),
+          ...(params.options?.voucherOrderId !== undefined
+            ? { voucherOrderId: params.options.voucherOrderId }
+            : {}),
+          ...(params.options?.voucherOrderNo !== undefined
+            ? { voucherOrderNo: params.options.voucherOrderNo }
+            : {}),
           // ─── 手工补录（录入订单）元数据 ─────────────────────────────
           ...(params.options?.manualEntry
             ? {

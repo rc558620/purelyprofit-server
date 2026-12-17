@@ -3,6 +3,10 @@ jest.mock('./club-voucher-order-refund-settlement.helper', () => ({
   REFUNDABLE_STATUSES: ['pending', 'used'],
   settleRefundTerminal: jest.fn(),
   releaseRefundSlot: jest.fn(),
+  canReleaseRefundSlotAfterChannelClosed: (order: {
+    expiresAt?: Date | null;
+  }): boolean =>
+    order.expiresAt == null || order.expiresAt.getTime() > Date.now(),
 }));
 
 import { BadRequestException } from '@nestjs/common';
@@ -51,6 +55,9 @@ describe('ClubVoucherRefundConvergenceService', () => {
         refundId: 'WX221',
         status: options?.channelStatus ?? 'SUCCESS',
       }),
+      requestRefund: jest
+        .fn()
+        .mockResolvedValue({ refundId: 'WX221', status: 'SUCCESS' }),
     };
     const realtimeService = {
       publishVoucherOrderStatusChanged: jest.fn(),
@@ -117,7 +124,96 @@ describe('ClubVoucherRefundConvergenceService', () => {
     expect(releaseMock).not.toHaveBeenCalled();
   });
 
-  it('CLOSED / NOT_FOUND → 确认未出款，释放占位并广播回可操作', async () => {
+  it('余额渠道中断退款继续落终态并回补余额，不查微信也不释放占位', async () => {
+    const { service, wechatRefundService } = buildService({
+      order: buildOrder({ paymentChannel: 'balance' }),
+    });
+
+    const outcome = await service.reconcileInterruptedRefund(221);
+
+    expect(outcome).toBe('settled');
+    expect(wechatRefundService.queryRefund).not.toHaveBeenCalled();
+    expect(wechatRefundService.requestRefund).not.toHaveBeenCalled();
+    expect(releaseMock).not.toHaveBeenCalled();
+    expect(settleMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 221, refundNo: 'RFVC221' }),
+      expect.objectContaining({
+        orderId: 221,
+        channel: 'balance',
+        slotClaimed: true,
+      }),
+    );
+  });
+
+  it('实付 0 元微信订单中断退款直接本地落终态，不查微信也不发 0 分退款', async () => {
+    const { service, wechatRefundService } = buildService({
+      order: buildOrder({ paymentChannel: 'wechat', paidAmountFen: 0 }),
+    });
+
+    const outcome = await service.reconcileInterruptedRefund(221);
+
+    expect(outcome).toBe('settled');
+    expect(wechatRefundService.queryRefund).not.toHaveBeenCalled();
+    expect(wechatRefundService.requestRefund).not.toHaveBeenCalled();
+    expect(releaseMock).not.toHaveBeenCalled();
+    expect(settleMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 221, refundNo: 'RFVC221' }),
+      expect.objectContaining({
+        orderId: 221,
+        paidAmountFen: 0,
+        channel: 'wechat',
+        slotClaimed: true,
+      }),
+    );
+  });
+
+  it('NOT_FOUND：微信查无退款单时用原 refundNo 续跑退款，不释放占位', async () => {
+    const { service, wechatRefundService } = buildService({
+      channelStatus: 'NOT_FOUND',
+    });
+
+    const outcome = await service.reconcileInterruptedRefund(221);
+
+    expect(outcome).toBe('settled');
+    expect(wechatRefundService.requestRefund).toHaveBeenCalledWith({
+      storeId: 42,
+      orderNo: 'VC221',
+      refundNo: 'RFVC221',
+      totalFen: 1,
+      refundFen: 1,
+      reason: '团购券退款补偿重试',
+    });
+    expect(releaseMock).not.toHaveBeenCalled();
+    expect(settleMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 221, refundNo: 'RFVC221' }),
+      expect.objectContaining({
+        orderId: 221,
+        channel: 'wechat',
+        slotClaimed: true,
+      }),
+    );
+  });
+
+  it('NOT_FOUND 补发后仍处理中时保持占位，不落终态', async () => {
+    const { service, wechatRefundService } = buildService({
+      channelStatus: 'NOT_FOUND',
+    });
+    wechatRefundService.requestRefund.mockResolvedValue({
+      refundId: 'WX221',
+      status: 'PROCESSING',
+    });
+
+    const outcome = await service.reconcileInterruptedRefund(221);
+
+    expect(outcome).toBe('processing');
+    expect(releaseMock).not.toHaveBeenCalled();
+    expect(settleMock).not.toHaveBeenCalled();
+  });
+
+  it('CLOSED → 确认未出款，释放占位并广播回可操作', async () => {
     const { service, realtimeService } = buildService({
       channelStatus: 'CLOSED',
     });
@@ -197,6 +293,35 @@ describe('ClubVoucherRefundConvergenceService', () => {
         }),
       ).toBe('settled');
       expect(settleMock).not.toHaveBeenCalled();
+    });
+
+    it('过期券上收到 CLOSED 回调时保留占位，不释放为过期未退', async () => {
+      const { service, realtimeService } = buildService({
+        order: buildOrder({ expiresAt: new Date(Date.now() - 1_000) }),
+      });
+
+      expect(
+        await service.applyRefundNotify({
+          refundNo: 'RFVC221',
+          refundStatus: 'CLOSED',
+        }),
+      ).toBe('manual');
+      expect(releaseMock).not.toHaveBeenCalled();
+      expect(
+        realtimeService.publishVoucherOrderStatusChanged,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('过期券中断退款查单 CLOSED 时保留占位并返回 manual_closed，不释放为过期未退', async () => {
+      const { service } = buildService({
+        order: buildOrder({ expiresAt: new Date(Date.now() - 1_000) }),
+        channelStatus: 'CLOSED',
+      });
+
+      expect(await service.reconcileInterruptedRefund(221)).toBe(
+        'manual_closed',
+      );
+      expect(releaseMock).not.toHaveBeenCalled();
     });
 
     it('CLOSED 释放占位并广播，ABNORMAL 保留占位', async () => {

@@ -328,6 +328,40 @@ describe('SalesRecordItemPreparationService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it('prepareItems 在库存被扫码点餐预留时不放行普通销售', async () => {
+    prismaService.product.findMany.mockResolvedValue([
+      {
+        id: 202,
+        name: '雪碧',
+        category: '饮品',
+        code: 'SPRITE001',
+        price: 1200,
+        profit: 300,
+        stock: 1,
+        isActive: true,
+        image: null,
+        scanOrderingMenuProducts: [{ reservedQuantity: 1 }],
+      },
+    ]);
+
+    await expect(
+      service.prepareItems(18, {
+        items: [
+          {
+            productId: '202',
+            productName: '雪碧',
+            categoryName: '饮品',
+            salePrice: 12,
+            profit: 3,
+            quantity: 1,
+          },
+        ],
+        paymentMethod: 'cash',
+        calcMode: 'business',
+      }),
+    ).rejects.toThrow('商品【雪碧】库存不足');
+  });
+
   it('prepareItems 在 preserveCallerPrices 时保留调用方传入的价格而非商品目录价格', async () => {
     prismaService.product.findMany.mockResolvedValue([
       {

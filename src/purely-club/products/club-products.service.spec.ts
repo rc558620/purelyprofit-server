@@ -144,6 +144,7 @@ describe('ClubProductsService', () => {
       storeId: 11,
       categoryId: undefined,
       take: 6,
+      usage: 'space',
     });
     expect(clubProductQueryService.resolveHotProductIds).toHaveBeenCalledWith(
       products,
@@ -179,6 +180,7 @@ describe('ClubProductsService', () => {
       cursor: undefined,
       take: 51,
       keyword: undefined,
+      usage: 'space',
     });
     expect(clubProductViewService.toClubProduct).toHaveBeenCalledWith(
       expect.objectContaining({ id: 31 }),
@@ -207,6 +209,7 @@ describe('ClubProductsService', () => {
       cursor: undefined,
       take: 6,
       keyword: undefined,
+      usage: 'space',
     });
     expect(result.items).toHaveLength(5);
     expect(result.nextCursor).toBe(26);
@@ -232,6 +235,7 @@ describe('ClubProductsService', () => {
       cursor: 31,
       take: 3,
       keyword: undefined,
+      usage: 'space',
     });
     expect(result.items).toHaveLength(2);
     expect(result.nextCursor).toBe(29);
@@ -275,6 +279,7 @@ describe('ClubProductsService', () => {
     expect(clubProductQueryService.getActiveDetailByStore).toHaveBeenCalledWith(
       11,
       18,
+      { usage: 'space', isCatering: false },
     );
     expect(clubProductViewService.toClubProduct).toHaveBeenCalledWith(
       product,
@@ -288,6 +293,42 @@ describe('ClubProductsService', () => {
 
     await expect(service.getDetail(currentContext, 99)).rejects.toBeInstanceOf(
       NotFoundException,
+    );
+  });
+
+  it('餐饮门店：列表与详情按 scan_ordering + voucher 目录过滤（分页前收敛）', async () => {
+    const cateringContext = {
+      ...currentContext,
+      store: { ...currentContext.store, businessMode: 'catering' as const },
+    };
+    const voucherProduct = createProduct({
+      id: 41,
+      type: 'voucher',
+      usage: 'scan_ordering',
+      packageVersion: 1,
+    });
+    clubProductQueryService.listActiveByStore.mockResolvedValue([
+      voucherProduct,
+    ]);
+    clubProductQueryService.getActiveDetailByStore.mockResolvedValue(
+      voucherProduct,
+    );
+
+    await service.list(cateringContext, { limit: 5 });
+    expect(clubProductQueryService.listActiveByStore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storeId: 11,
+        usage: 'scan_ordering',
+        type: 'voucher',
+        take: 6,
+      }),
+    );
+
+    await service.getDetail(cateringContext, 41);
+    expect(clubProductQueryService.getActiveDetailByStore).toHaveBeenCalledWith(
+      11,
+      41,
+      { usage: 'scan_ordering', type: 'voucher', isCatering: true },
     );
   });
 });

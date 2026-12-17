@@ -58,7 +58,12 @@ describe('claimRefundSlot', () => {
     );
     expect(prisma.clubVoucherOrder.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ id: 7, refundNo: null }),
+        where: expect.objectContaining({
+          id: 7,
+          refundNo: null,
+          usedSessionId: null,
+          usedScanOrderId: null,
+        }),
         data: { refundNo: 'RFVO-7' },
       }),
     );

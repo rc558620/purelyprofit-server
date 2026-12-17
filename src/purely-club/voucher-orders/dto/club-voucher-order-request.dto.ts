@@ -145,6 +145,16 @@ export class CreateClubVoucherOrderDto {
   @IsOptional()
   @IsIn(['wechat', 'balance'], { message: 'paymentMethod 不合法' })
   paymentMethod?: 'wechat' | 'balance';
+
+  @ApiPropertyOptional({
+    example: 'v1:9f2c0d...',
+    description:
+      '预计算返回的报价凭证（绑定套餐版本、购买份数、到店人数、积分开关与实付金额）；建单前必须与实时算价一致',
+  })
+  @IsOptional()
+  @IsString({ message: '报价凭证必须是字符串' })
+  @MaxLength(128, { message: '报价凭证最长 128 个字符' })
+  quoteVersion?: string;
 }
 
 /** 团购券订单价格预计算入参（字段与创建一致，抽成别名便于 Swagger 区分） */

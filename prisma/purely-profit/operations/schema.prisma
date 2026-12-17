@@ -183,6 +183,8 @@ model ScanOrders {
   balanceTransactions      ScanOrderBalanceTransaction[]
   histories                ScanOrderStatusHistory[]
   saleOrder                SaleOrder?                    @relation("ScanOrderSaleOrder")
+  /// 本单核销绑定的纯利宝团购券订单（与空间会话/普通券无关）
+  redeemedVoucherOrder     ClubVoucherOrder?             @relation("ClubVoucherOrderRedeemedScanOrder")
   session                  ScanOrderingSession?          @relation(fields: [sessionId], references: [id])
   table                    ScanOrderingTable?            @relation(fields: [tableId], references: [id])
 
@@ -301,33 +303,35 @@ model ScanOrderingMenuCategory {
 }
 
 model ScanOrderingMenuProduct {
-  id               Int                      @id @default(autoincrement()) @map("id")
-  storeId          Int                      @map("store_id")
-  categoryId       Int                      @map("category_id")
-  name             String                   @map("name")
-  description      String?                  @map("description") @db.VarChar(500)
-  imageUrl         String?                  @map("image_url")
-  basePrice        Int                      @map("base_price")
-  stockMode        ScanOrderingStockMode    @default(unlimited) @map("stock_mode")
-  stockQuantity    Int?                     @map("stock_quantity")
+  id                   Int                           @id @default(autoincrement()) @map("id")
+  storeId              Int                           @map("store_id")
+  categoryId           Int                           @map("category_id")
+  name                 String                        @map("name")
+  description          String?                       @map("description") @db.VarChar(500)
+  imageUrl             String?                       @map("image_url")
+  basePrice            Int                           @map("base_price")
+  stockMode            ScanOrderingStockMode         @default(unlimited) @map("stock_mode")
+  stockQuantity        Int?                          @map("stock_quantity")
   /// 已下单未接单的预留库存数量（接单确认后扣减，取消/拒单时释放）
-  reservedQuantity Int                      @default(0) @map("reserved_quantity")
-  salesCount       Int                      @default(0) @map("sales_count")
-  isRecommended    Boolean                  @default(false) @map("is_recommended")
-  availableFrom    String?                  @map("available_from") @db.VarChar(5)
-  availableTo      String?                  @map("available_to") @db.VarChar(5)
-  sortOrder        Int                      @default(0) @map("sort_order")
-  isActive         Boolean                  @default(true) @map("is_active")
-  version          Int                      @default(0) @map("version")
-  createdAt        DateTime                 @default(now()) @map("created_at")
-  updatedAt        DateTime                 @updatedAt @map("updated_at")
-  deletedAt        DateTime?                @map("deleted_at")
+  reservedQuantity     Int                           @default(0) @map("reserved_quantity")
+  salesCount           Int                           @default(0) @map("sales_count")
+  isRecommended        Boolean                       @default(false) @map("is_recommended")
+  availableFrom        String?                       @map("available_from") @db.VarChar(5)
+  availableTo          String?                       @map("available_to") @db.VarChar(5)
+  sortOrder            Int                           @default(0) @map("sort_order")
+  isActive             Boolean                       @default(true) @map("is_active")
+  version              Int                           @default(0) @map("version")
+  createdAt            DateTime                      @default(now()) @map("created_at")
+  updatedAt            DateTime                      @updatedAt @map("updated_at")
+  deletedAt            DateTime?                     @map("deleted_at")
   /// 关联的普通商品 ID（可选，为 null 表示独立创建的菜单商品）
-  productId        Int?                     @map("product_id")
-  category         ScanOrderingMenuCategory @relation(fields: [categoryId], references: [id])
-  product          Product?                 @relation(fields: [productId], references: [id])
-  specGroups       ScanOrderingSpecGroup[]
-  orderItems       ScanOrderItem[]
+  productId            Int?                          @map("product_id")
+  category             ScanOrderingMenuCategory      @relation(fields: [categoryId], references: [id])
+  product              Product?                      @relation(fields: [productId], references: [id])
+  specGroups           ScanOrderingSpecGroup[]
+  orderItems           ScanOrderItem[]
+  /// 被固定套餐模板明细引用的行（FK Restrict 保护未硬删）
+  packageTemplateItems MarketingProductPackageItem[]
 
   @@unique([storeId, name], map: "uq_menu_product_store_name_active", where: raw("(deleted_at IS NULL)"))
   @@unique([storeId, productId], map: "uq_scan_ordering_menu_product_store_product_active", where: raw("(product_id IS NOT NULL AND deleted_at IS NULL)"))
@@ -358,20 +362,22 @@ model ScanOrderingSpecGroup {
 }
 
 model ScanOrderingSpecOption {
-  id               Int                   @id @default(autoincrement()) @map("id")
-  groupId          Int                   @map("group_id")
-  name             String                @map("name")
-  extraPrice       Int                   @map("extra_price")
-  stockQuantity    Int?                  @map("stock_quantity")
+  id                   Int                               @id @default(autoincrement()) @map("id")
+  groupId              Int                               @map("group_id")
+  name                 String                            @map("name")
+  extraPrice           Int                               @map("extra_price")
+  stockQuantity        Int?                              @map("stock_quantity")
   /// 已下单未接单的预留库存数量（接单确认后扣减，取消/拒单时释放）
-  reservedQuantity Int                   @default(0) @map("reserved_quantity")
-  sortOrder        Int                   @default(0) @map("sort_order")
-  isDefault        Boolean               @default(false) @map("is_default")
-  isActive         Boolean               @default(true) @map("is_active")
-  version          Int                   @default(0) @map("version")
-  createdAt        DateTime              @default(now()) @map("created_at")
-  updatedAt        DateTime              @updatedAt @map("updated_at")
-  group            ScanOrderingSpecGroup @relation(fields: [groupId], references: [id])
+  reservedQuantity     Int                               @default(0) @map("reserved_quantity")
+  sortOrder            Int                               @default(0) @map("sort_order")
+  isDefault            Boolean                           @default(false) @map("is_default")
+  isActive             Boolean                           @default(true) @map("is_active")
+  version              Int                               @default(0) @map("version")
+  createdAt            DateTime                          @default(now()) @map("created_at")
+  updatedAt            DateTime                          @updatedAt @map("updated_at")
+  group                ScanOrderingSpecGroup             @relation(fields: [groupId], references: [id])
+  /// 被固定套餐模板明细规格引用的行（FK Restrict 保护规格重建/硬删）
+  packageTemplateSpecs MarketingProductPackageItemSpec[]
 
   @@index([groupId, isActive])
   @@map("scan_ordering_spec_options")

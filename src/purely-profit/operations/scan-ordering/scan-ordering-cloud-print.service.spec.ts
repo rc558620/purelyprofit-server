@@ -141,6 +141,54 @@ describe('ScanOrderingCloudPrintService', () => {
     );
   });
 
+  it('纯利宝团购券核销单收银云打印：展示纯利宝团购/已支付/到店无需再收款，不打印完整券码与手机号', async () => {
+    printDataService.loadOrder.mockResolvedValue({
+      orderNo: '#M-20261215-001',
+      createdAtLabel: '2026-12-15 12:00',
+      pickupNumberLabel: '003',
+      tableName: 'A01',
+      remark: '少辣',
+      itemOriginalAmount: 128,
+      specificationExtraAmount: 0,
+      payableAmount: '88.00',
+      discountAmount: 40,
+      pointsDeductAmount: 0,
+      discountItems: [],
+      sourceChannel: 'chunlibao',
+      paymentStatus: 'paid',
+      voucherOrderNo: 'VO202612150001',
+      noFurtherPayment: true,
+      items: [
+        {
+          name: '招牌牛肉面',
+          quantity: 4,
+          unitPrice: 22,
+          lineTotalAmount: 88,
+          payableLineAmount: 88,
+          specs: [{ name: '大份' }],
+        },
+      ],
+    });
+    feiePrintService.printMessage.mockResolvedValue('order-voucher');
+
+    await service.printSnapshot({
+      storeId: 11,
+      settings: { ...settings, cashierCloudPrinterSn: 'CASHIER-SN' },
+      target: 'cashier',
+      orderId: 1,
+      operatorName: '店长小李',
+    });
+
+    const content = feiePrintService.printMessage.mock.calls[0][1] as string;
+    expect(content).toContain('纯利宝团购');
+    expect(content).toContain('支付状态：已支付');
+    expect(content).toContain('到店无需再收款');
+    expect(content).toContain('招牌牛肉面 x4');
+    expect(content).toContain('大份');
+    expect(content).not.toContain('123456789012');
+    expect(content).not.toContain('13800138000');
+  });
+
   it('订单不存在时抛 404', async () => {
     printDataService.loadOrder.mockRejectedValue(
       new NotFoundException('扫码点餐订单不存在'),

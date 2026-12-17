@@ -1,4 +1,4 @@
-// 商家端团购券订单管理控制器：分页列表 / 确认 / 拒绝 / 新订单语音播报开关（仅非餐饮门店）
+// 商家端团购券订单管理控制器：分页列表 / 确认 / 拒绝 / 新订单语音播报开关（按门店业态动态校验权限）
 import {
   Body,
   Controller,
@@ -16,8 +16,6 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { RequirePermissions } from '../../access-control/decorators/require-permissions.decorator';
-import { PermissionsGuard } from '../../access-control/guards/permissions.guard';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../auth/current-user.decorator';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
@@ -38,8 +36,8 @@ import { VoucherOrderVoiceSettingsService } from './voucher-order-voice-settings
 
 @ApiTags('PurelyProfit Voucher Orders')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, PermissionsGuard, BusinessModeGuard)
-@RequireBusinessMode('general')
+@UseGuards(JwtAuthGuard, BusinessModeGuard)
+@RequireBusinessMode('any')
 @Controller('profit/voucher-orders')
 export class VoucherOrdersController {
   constructor(
@@ -48,7 +46,6 @@ export class VoucherOrdersController {
   ) {}
 
   @Get('manage')
-  @RequirePermissions('space:view')
   @ApiOperation({ summary: '获取当前门店团购券订单分页列表（按下单时间倒序）' })
   @ApiOkResponse({
     description: '返回团购券订单列表与总数',
@@ -62,7 +59,6 @@ export class VoucherOrdersController {
   }
 
   @Post(':orderNo/confirm')
-  @RequirePermissions('operation-entry:create')
   @ApiOperation({
     summary: '确认团购券订单：仅记录确认时间与操作员，订单状态保持不变',
   })
@@ -77,7 +73,6 @@ export class VoucherOrdersController {
   }
 
   @Post(':orderNo/reject')
-  @RequirePermissions('operation-entry:create')
   @ApiOperation({
     summary:
       '拒绝团购券订单：走退款链路（原路退回 + 积分返还），状态变为已退款',
@@ -93,7 +88,6 @@ export class VoucherOrdersController {
   }
 
   @Get('voice-settings')
-  @RequirePermissions('space:view')
   @ApiOperation({ summary: '获取门店团购券新订单语音播报开关' })
   @ApiOkResponse({
     description: '返回语音播报开关状态',
@@ -106,7 +100,6 @@ export class VoucherOrdersController {
   }
 
   @Patch('voice-settings')
-  @RequirePermissions('operation-entry:create')
   @ApiOperation({ summary: '更新门店团购券新订单语音播报开关（支持部分更新）' })
   @ApiOkResponse({
     description: '更新成功，返回最新开关状态',

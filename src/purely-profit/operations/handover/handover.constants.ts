@@ -123,6 +123,7 @@ const MANUAL_ENTRY_SOURCE_CHANNEL_LABEL: Record<string, string> = {
   douyin: '抖音团购',
   dianping: '大众点评',
   other: '其他平台',
+  chunlibao: '纯利宝团购',
 };
 
 /** 解析手工补录单来源渠道 → 中文标签；无匹配或空值时返回空字符串。 */

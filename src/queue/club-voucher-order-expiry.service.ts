@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { buildOverdueVoucherOrderWhere } from '../purely-club/voucher-orders/club-voucher-order-expiry.helper';
 
 /** 单批翻转行数：控制单条 UPDATE 的行锁范围与执行时长 */
 const EXPIRY_BATCH_SIZE = 500;
@@ -24,8 +25,10 @@ const EXPIRY_MAX_BATCHES = 20;
  *
  * 并发安全：
  * - BullMQ repeatable job 在 Redis 侧唯一，多 worker 只有一个实例执行；
- * - 翻转语句带 `status: 'pending'` 前置条件，即使被并发执行，
+ * - 翻转条件带前置状态与未履约条件，即使被并发执行，
  *   同一行也只有一次能命中，`count` 不会重复累计（影响行数即真实翻转数）。
+ * - 顾客端已确认但店员未履约的 used 券同样按有效期翻转，已履约（usedAt/绑定字段非空）
+ *   的 used 券不会被误翻转。
  */
 @Injectable()
 export class ClubVoucherOrderExpiryService {
@@ -34,7 +37,9 @@ export class ClubVoucherOrderExpiryService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * 批量把「已过有效期且仍为 pending」的订单翻转为 expired。
+   * 批量把「已过有效期且仍待履约」的订单翻转为 expired：
+   * - pending 到期；
+   * - used 但仅顾客确认（verifyAt 非空）、店员尚未履约（未绑定会话/扫码单）到期。
    *
    * @returns 本次实际翻转的订单数（以 UPDATE 影响行数为准）
    */
@@ -47,7 +52,7 @@ export class ClubVoucherOrderExpiryService {
       const rows = await this.prisma.clubVoucherOrder.findMany({
         // refund_no 非空 = 退款占位中：钱可能已出款，翻转成 expired 会让
         // 退款落账（只接受 pending/used）永远失败，库存与积分也回补不了
-        where: { status: 'pending', expiresAt: { lt: now }, refundNo: null },
+        where: buildOverdueVoucherOrderWhere(now),
         orderBy: { id: 'asc' },
         take: EXPIRY_BATCH_SIZE,
         select: { id: true },
@@ -57,13 +62,11 @@ export class ClubVoucherOrderExpiryService {
       }
 
       const result = await this.prisma.clubVoucherOrder.updateMany({
-        // 前置状态条件 + 有效期条件：并发下被别的实例抢先翻转的行不会重复计数。
+        // 前置状态 + 有效期 + 未履约条件：并发下被别的实例抢先翻转的行不会重复计数。
         // refund_no: null 与查询条件一致，避免「查询后刚被写入退款占位」的行被误翻。
         where: {
           id: { in: rows.map((row) => row.id) },
-          status: 'pending',
-          expiresAt: { lt: now },
-          refundNo: null,
+          ...buildOverdueVoucherOrderWhere(now),
         },
         data: { status: 'expired' },
       });

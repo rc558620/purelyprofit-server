@@ -18,16 +18,22 @@ export interface ManualEntryPricedItem {
   menuProductId: number;
   /** 商品名称快照（不含规格） */
   productName: string;
-  /** 分类 ID */
-  categoryId: number;
+  /** 分类 ID（券套餐快照无分类 ID 时为 null） */
+  categoryId: number | null;
   /** 分类名称快照 */
-  categoryName: string;
+  categoryName: string | null;
+  /** 商品图片快照（券套餐快照携带，普通录单为 null） */
+  imageUrl?: string | null;
+  /** 排序值（券套餐快照携带，普通录单默认 0） */
+  sortOrder?: number;
   /** 关联商品库商品 ID（无关联为 null） */
   inventoryProductId: number | null;
   /** 已选规格选项 ID（升序） */
   specOptionIds: number[];
-  /** 规格名称快照（升序） */
+  /** 规格名称快照（与 specOptionIds 顺序对齐） */
   specNames: string[];
+  /** 规格加价快照（分，与 specOptionIds 顺序对齐；缺省按 0 落库） */
+  specExtraPricesCents?: number[];
   /** 商品展示名（含规格后缀，如「拿铁（大杯/热）」） */
   displayName: string;
   /** 基础价快照（分） */
@@ -96,7 +102,8 @@ export class ManualEntryPricingService {
 
   /**
    * 计算订单金额：商品合计 = Σ 单价 × 数量；
-   * 平台结算且券面有效时：应付 = min(券面, 合计)，优惠 = 合计 − 应付（封顶不找零）。
+   * 平台结算且券面有效时：优惠 = min(券面, 合计)（券面抵扣封顶不找零），
+   * 应付 = 合计 − 优惠。
    */
   calculateAmounts(
     pricedItems: ManualEntryPricedItem[],
@@ -110,11 +117,12 @@ export class ManualEntryPricingService {
       paymentMethod === 'platform' && voucherAmountYuan !== undefined
         ? Money.fromInputYuan(voucherAmountYuan)
         : null;
-    // 券面封顶不找零：顾客实付 = min(券面, 合计)，差额记为优惠；
-    // 未录入券面时应付 = 合计、优惠为 0（与 handoff 3.3 契约一致）
-    const payable =
-      voucher !== null ? Money.min(voucher, itemsTotal) : itemsTotal;
-    const discount = itemsTotal.subtract(payable);
+    // 券面抵扣封顶不找零：优惠 = min(券面, 合计)，应付 = 合计 − 优惠；
+    // 券面大于合计时优惠封顶为合计、应付为 0，不找零。
+    // 未录入券面时应付 = 合计、优惠为 0。
+    const discount =
+      voucher !== null ? Money.min(voucher, itemsTotal) : Money.zero();
+    const payable = itemsTotal.subtract(discount);
     return {
       itemsTotalCents: itemsTotal.toDbCents(),
       discountCents: discount.toDbCents(),

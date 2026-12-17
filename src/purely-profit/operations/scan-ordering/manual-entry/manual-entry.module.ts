@@ -16,6 +16,8 @@ import { ManualEntryOrderDetailService } from './manual-entry-order-detail.servi
 import { ManualEntryOrderService } from './manual-entry-order.service';
 import { ManualEntryPricingService } from './manual-entry-pricing.service';
 import { ManualEntryStockService } from './manual-entry-stock.service';
+import { ManualEntryVoucherService } from './manual-entry-voucher.service';
+import { ManualEntryVoucherRedemptionService } from './manual-entry-voucher-redemption.service';
 
 /** 录入订单（手工补录）领域模块。 */
 @Module({
@@ -35,6 +37,8 @@ import { ManualEntryStockService } from './manual-entry-stock.service';
     ManualEntryOrderDetailService,
     ManualEntryPricingService,
     ManualEntryStockService,
+    ManualEntryVoucherService,
+    ManualEntryVoucherRedemptionService,
     // 建单编排的下游协作服务：幂等、表单校验与 ScanOrders 落库
     ManualEntryIdempotencyService,
     ManualEntryOrderValidator,

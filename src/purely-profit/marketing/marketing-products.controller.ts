@@ -48,7 +48,7 @@ import { MarketingProductsFacadeService } from './marketing.service';
 @ApiBearerAuth()
 @AllowLegacyOwnerAccess()
 @UseGuards(JwtAuthGuard, PermissionsGuard, BusinessModeGuard)
-@RequireBusinessMode('general')
+@RequireBusinessMode('any')
 @Controller('marketing/products')
 export class MarketingProductsController {
   constructor(
@@ -83,6 +83,7 @@ export class MarketingProductsController {
   }
 
   @Post('calculate-timing-price')
+  @RequireBusinessMode('general')
   @RequirePermissions('marketing:view')
   @ApiOperation({
     summary: '自动计算计时单价',

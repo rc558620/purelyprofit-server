@@ -11,12 +11,12 @@ import { MarketingPromotionsController } from './marketing-promotions.controller
 import { MarketingTransactionsController } from './marketing-transactions.controller';
 
 /**
- * 营销商品上架业态接口保护测试。
+ * 营销商品/分类业态接口保护测试。
  *
  * 覆盖：
- * - 餐饮门店请求营销商品接口 → 403
- * - 非餐饮且具备原营销权限时通过
- * - 非餐饮但无原营销权限时仍返回 403
+ * - 营销商品/分类控制器声明 any：餐饮、非餐饮均可访问，但仍由账号权限拦截
+ * - 定时计费计算接口保持 general：餐饮门店仍被 403
+ * - `any` 模式下业态未知/数据库失败仍 403
  * - 营销中心其他接口（充值、会员、优惠活动）不受业态限制
  */
 describe('营销商品上架业态接口保护', () => {
@@ -74,31 +74,31 @@ describe('营销商品上架业态接口保护', () => {
     );
   });
 
-  const mockGeneralRequirement = () => {
+  const mockRequirement = (requirement: 'general' | 'any') => {
     jest
       .spyOn(reflector, 'getAllAndOverride')
       .mockImplementation((key: string) => {
-        if (key === BUSINESS_MODE_KEY) return 'general';
+        if (key === BUSINESS_MODE_KEY) return requirement;
         return undefined;
       });
   };
 
-  it('餐饮门店请求营销商品接口返回 403', async () => {
-    mockGeneralRequirement();
+  it('any 模式下餐饮门店可通过营销商品接口（权限由 PermissionsGuard 单独校验）', async () => {
+    mockRequirement('any');
     storeBusinessCapabilityService.getCapabilities.mockResolvedValue({
       businessMode: 'catering',
       isCateringStore: true,
       isGeneralStore: false,
-      canUseMarketingProductListing: false,
+      canUseMarketingProductListing: true,
     });
 
     await expect(
       guard.canActivate(buildExecutionContext(buildUser())),
-    ).rejects.toThrow(ForbiddenException);
+    ).resolves.toBe(true);
   });
 
-  it('非餐饮且具备原营销权限时通过', async () => {
-    mockGeneralRequirement();
+  it('any 模式下非餐饮门店可通过', async () => {
+    mockRequirement('any');
     storeBusinessCapabilityService.getCapabilities.mockResolvedValue({
       businessMode: 'general',
       isCateringStore: false,
@@ -106,13 +106,13 @@ describe('营销商品上架业态接口保护', () => {
       canUseMarketingProductListing: true,
     });
 
-    const result = await guard.canActivate(buildExecutionContext(buildUser()));
-
-    expect(result).toBe(true);
+    await expect(
+      guard.canActivate(buildExecutionContext(buildUser())),
+    ).resolves.toBe(true);
   });
 
-  it('门店未知/数据库失败时返回 403', async () => {
-    mockGeneralRequirement();
+  it('any 模式下门店未知/数据库失败仍返回 403', async () => {
+    mockRequirement('any');
     storeBusinessCapabilityService.getCapabilities.mockResolvedValue({
       businessMode: 'general',
       isCateringStore: false,
@@ -125,18 +125,54 @@ describe('营销商品上架业态接口保护', () => {
     ).rejects.toThrow(ForbiddenException);
   });
 
-  it('验证 MarketingProductsController 声明了 @RequireBusinessMode(general)', () => {
+  it('餐饮门店请求 general 定时计费计算接口返回 403', async () => {
+    mockRequirement('general');
+    storeBusinessCapabilityService.getCapabilities.mockResolvedValue({
+      businessMode: 'catering',
+      isCateringStore: true,
+      isGeneralStore: false,
+      canUseMarketingProductListing: true,
+    });
+
+    await expect(
+      guard.canActivate(buildExecutionContext(buildUser())),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('非餐饮门店可通过 general 定时计费计算接口', async () => {
+    mockRequirement('general');
+    storeBusinessCapabilityService.getCapabilities.mockResolvedValue({
+      businessMode: 'general',
+      isCateringStore: false,
+      isGeneralStore: true,
+      canUseMarketingProductListing: true,
+    });
+
+    await expect(
+      guard.canActivate(buildExecutionContext(buildUser())),
+    ).resolves.toBe(true);
+  });
+
+  it('验证 MarketingProductsController 声明了 @RequireBusinessMode(any)', () => {
     const requirement = Reflect.getMetadata(
       BUSINESS_MODE_KEY,
       MarketingProductsController,
     );
-    expect(requirement).toBe('general');
+    expect(requirement).toBe('any');
   });
 
-  it('验证 MarketingProductCategoriesController 声明了 @RequireBusinessMode(general)', () => {
+  it('验证 MarketingProductCategoriesController 声明了 @RequireBusinessMode(any)', () => {
     const requirement = Reflect.getMetadata(
       BUSINESS_MODE_KEY,
       MarketingProductCategoriesController,
+    );
+    expect(requirement).toBe('any');
+  });
+
+  it('验证 calculateTimingPrice 方法单独声明了 @RequireBusinessMode(general)', () => {
+    const requirement = Reflect.getMetadata(
+      BUSINESS_MODE_KEY,
+      MarketingProductsController.prototype.calculateTimingPrice,
     );
     expect(requirement).toBe('general');
   });

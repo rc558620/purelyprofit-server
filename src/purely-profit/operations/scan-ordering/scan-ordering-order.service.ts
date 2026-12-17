@@ -274,6 +274,7 @@ export class ScanOrderingOrderService {
         douyin: '抖音团购',
         dianping: '大众点评',
         other: '其他平台',
+        chunlibao: '纯利宝团购',
       };
       return sourceChannel
         ? (channelLabels[sourceChannel] ?? sourceChannel)

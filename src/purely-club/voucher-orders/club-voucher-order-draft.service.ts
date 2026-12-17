@@ -27,12 +27,17 @@ import type {
   ClubVoucherPricing,
 } from './club-voucher-order-context.service';
 import { buildVoucherOrderNo } from './club-voucher-order-code.utils';
+import {
+  assertVoucherOrderQuoteVersion,
+  buildVoucherOrderQuoteVersion,
+} from './club-voucher-order-quote.helper';
 import { buildVoucherOrderBreakdownItems } from './club-voucher-order-payment.helper';
 import type {
   ClubVoucherOrderDraftView,
   VoucherOrderCollectionIdentity,
 } from './club-voucher-order-payment.types';
 import { CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE } from './club-voucher-orders.constants';
+import { assertExpandedPackageWithinManualEntryLimits } from '../../purely-profit/marketing/marketing-package.validator';
 import type { CreateClubVoucherOrderDto } from './dto/club-voucher-order.dto';
 
 /**
@@ -50,6 +55,10 @@ export interface VoucherOrderDraftPreparation {
   breakdownItems: ClubOrderBreakdownItemDto[];
   paymentMethod: 'wechat' | 'balance';
   remark: string | undefined;
+  /** 餐饮固定套餐定价依据快照（非套餐券为 null） */
+  pricingBasisSnapshot?: Prisma.InputJsonValue | null;
+  /** 绑定套餐版本、份数、实付的报价凭证 */
+  quoteVersion: string;
 }
 
 /** 支付发起结果：仅微信渠道会产出 JSAPI 参数 */
@@ -89,6 +98,8 @@ export class ClubVoucherOrderDraftService {
     dto: CreateClubVoucherOrderDto,
   ): Promise<VoucherOrderDraftPlan> {
     const draft = await this.buildDraft(currentContext, dto);
+    // 报价凭证校验必须在任何微信预下单 / 订单落库之前完成
+    assertVoucherOrderQuoteVersion(dto.quoteVersion, draft.quoteVersion);
     const { paymentParams, collectionIdentity } =
       await this.resolvePaymentIntent(currentContext, dto, draft);
     return { draft, paymentParams, collectionIdentity };
@@ -136,6 +147,14 @@ export class ClubVoucherOrderDraftService {
 
     const quantity = dto.quantity ?? 1;
     const personCount = dto.personCount ?? context.product.personCount ?? 1;
+    const packageSnapshot = context.product.packageSnapshot ?? null;
+    if (packageSnapshot) {
+      // 按购买份数展开后仍须满足录入订单行数与单行数量上限，避免售出无法履约的券
+      assertExpandedPackageWithinManualEntryLimits(
+        packageSnapshot.items,
+        quantity,
+      );
+    }
     const pricing = await this.clubVoucherOrderContextService.resolvePricing(
       context,
       quantity,
@@ -155,12 +174,24 @@ export class ClubVoucherOrderDraftService {
     // 姓名兜底为「纯利会员+标识后4位」（与营销顾客档案命名规则一致），
     // 保证商家端订单卡与开台回填都有可识别的顾客名；电话仅快照真实手机号。
     const guestSnapshot = this.resolveGuestSnapshot(currentContext.user);
+    const quoteVersion = buildVoucherOrderQuoteVersion({
+      storeId: context.store.id,
+      productId: context.product.id,
+      productPrice: context.product.price,
+      packageVersionId: packageSnapshot?.versionId ?? null,
+      packageVersion: context.product.packageVersion,
+      quantity,
+      personCount,
+      usePoints: dto.usePoints === true,
+      pricing,
+    });
 
     return {
       context,
       quantity,
       personCount,
       pricing,
+      quoteVersion,
       orderNo: buildVoucherOrderNo(Date.now()),
       guestName: guestSnapshot.guestName,
       guestPhone: guestSnapshot.guestPhone,
@@ -170,6 +201,32 @@ export class ClubVoucherOrderDraftService {
       ),
       paymentMethod: dto.paymentMethod ?? 'wechat',
       remark: dto.remark,
+      pricingBasisSnapshot: packageSnapshot
+        ? ({
+            usage: 'scan_ordering',
+            packageVersionId: packageSnapshot.versionId,
+            packageVersion: packageSnapshot.version,
+            packageOriginalAmountFen: packageSnapshot.originalAmountFen,
+            priceFen: context.product.price,
+            originalPriceFen: context.product.originalPrice,
+            costPriceFen: context.product.costPrice,
+            validDaysSnapshot: packageSnapshot.validDays,
+            personCount,
+            quantity,
+            memberAmountFen: pricing.memberAmountFen,
+            originalAmountFen: pricing.originalAmountFen,
+            discountAmountFen: pricing.discountAmountFen,
+            paidAmountFen: pricing.paidAmountFen,
+            pointsDeductFen: pricing.pointsDeductFen,
+            pointsUsed: pricing.pointsUsed,
+            promotionDiscountFen: pricing.promotionDiscountFen,
+            reduceFen: pricing.reduceFen,
+            promotionType: pricing.promotionType,
+            promotionTag: pricing.promotionTag,
+            discountRate: pricing.discountRate,
+            memberDiscountRate: pricing.memberDiscountRate,
+          } as Prisma.InputJsonValue)
+        : null,
     };
   }
 
@@ -197,6 +254,12 @@ export class ClubVoucherOrderDraftService {
           `余额不足，当前余额 ¥${Money.fromDbCents(draft.context.customer.balance).toFixedOutputYuan()}，需支付 ¥${Money.fromDbCents(draft.pricing.paidAmountFen).toFixedOutputYuan()}`,
         ),
       );
+    }
+
+    // 实付 0 元（优惠 / 积分抵扣到 0）：微信 JSAPI 下单要求订单金额大于 0，
+    // 不向微信预下单，由下单服务直接完成零元结算并返回已支付券订单。
+    if (draft.pricing.paidAmountFen <= 0) {
+      return { paymentParams: undefined, collectionIdentity: null };
     }
 
     const skipWechatPrepay =

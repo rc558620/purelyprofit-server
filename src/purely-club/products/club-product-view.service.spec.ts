@@ -297,6 +297,92 @@ describe('ClubProductViewService', () => {
     expect(result.showGroupBuyTag).toBe(false);
     expect(result.type).toBe('voucher');
   });
+
+  it('toClubProduct 餐饮固定套餐返回 usage/validDays 与套餐明细快照（金额元）', () => {
+    const product = createProduct({
+      id: 41,
+      name: '双人套餐',
+      price: 8800,
+      originalPrice: 12800,
+      type: 'voucher',
+      usage: 'scan_ordering',
+      validDays: 7,
+      packageVersion: 1,
+      packageVersions: [
+        {
+          id: 1,
+          version: 1,
+          usage: 'scan_ordering',
+          packageName: '双人套餐',
+          rightsDescription: '到店出示券码由店员核销',
+          personCount: 2,
+          validDays: 7,
+          originalAmountFen: 12800,
+          items: [
+            {
+              menuProductId: 12,
+              menuProductNameSnapshot: '招牌牛肉面',
+              categoryNameSnapshot: '主食',
+              quantity: 2,
+              basePriceFen: 2200,
+              specExtraAmountFen: 200,
+              unitPriceFen: 2400,
+              lineAmountFen: 4800,
+              sortOrder: 0,
+              specs: [
+                {
+                  specOptionId: 11,
+                  specGroupNameSnapshot: '份量',
+                  specOptionNameSnapshot: '大份',
+                  extraPriceFen: 200,
+                  sortOrder: 0,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const result = service.toClubProduct(
+      product,
+      new Set([41]),
+      emptyPricingContext(),
+    );
+
+    expect(result).toMatchObject({
+      id: '41',
+      type: 'voucher',
+      usage: 'scan_ordering',
+      validDays: 7,
+      packageVersion: 1,
+      packageName: '双人套餐',
+      rightsDescription: '到店出示券码由店员核销',
+      packageOriginalAmount: 128,
+      packageItems: [
+        {
+          menuProductId: '12',
+          menuProductName: '招牌牛肉面',
+          categoryName: '主食',
+          specOptionIds: ['11'],
+          specNames: ['大份'],
+          specs: [
+            {
+              specOptionId: '11',
+              name: '大份',
+              groupName: '份量',
+              extraPrice: 2,
+              sortOrder: 0,
+            },
+          ],
+          quantity: 2,
+          unitPrice: 24,
+          lineAmount: 48,
+          sortOrder: 0,
+        },
+      ],
+    });
+  });
 });
 
 function emptyPricingContext(): ClubProductPricingContext {

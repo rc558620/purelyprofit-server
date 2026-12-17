@@ -119,9 +119,15 @@ export function buildInventoryStockChangePlan(params: {
   command: InventoryStockChangeCommand;
   /** 客存在存冻结量（frozen 口径）：不传视为 0，未开启客存冻结的门店行为完全不变 */
   frozenQty?: number;
+  /** 扫码点餐未接单预留量：销售扣减时这部分库存不可再卖 */
+  reservedQty?: number;
 }): InventoryStockMutationPlan {
   const product = ensureInventoryProductExists(params.product);
   const frozenQty = Math.max(0, params.frozenQty ?? 0);
+  const reservedQty =
+    params.command.adjustType === 'sale'
+      ? Math.max(0, params.reservedQty ?? 0)
+      : 0;
   const delta =
     params.command.adjustType === 'sale'
       ? -params.command.quantity
@@ -129,15 +135,18 @@ export function buildInventoryStockChangePlan(params: {
   const afterStock = product.stock + delta;
 
   /*
-   * 客存冻结：物理库存里有货不等于可卖。
-   * 可用库存 = 物理库存 − 在存冻结量，扣减后仍须保证可用库存不为负，
-   * 否则会把客户寄存的商品卖掉。frozenQty 为 0 时本分支与历史行为一致（afterStock < 0）。
+   * 可用库存 = 物理库存 − 在存冻结量 − 扫码点餐未接单预留量。
+   * 扫码点餐占用的预留一旦被普通销售扣走，接单时就会因商品库缺货失败，
+   * 因此销售扣减必须让出预留量。
    */
-  const afterAvailableStock = afterStock - frozenQty;
+  const afterAvailableStock = afterStock - frozenQty - reservedQty;
   if (afterAvailableStock < 0) {
+    const frozenPart = frozenQty > 0 ? `，其中客存冻结 ${frozenQty}` : '';
+    const reservedPart =
+      reservedQty > 0 ? `，其中扫码点餐预留 ${reservedQty}` : '';
     throw new BadRequestException(
-      frozenQty > 0
-        ? `商品【${product.name}】可用库存不足（可用 ${Math.max(0, product.stock - frozenQty)}，其中客存冻结 ${frozenQty}）`
+      frozenQty > 0 || reservedQty > 0
+        ? `商品【${product.name}】可用库存不足（可用 ${Math.max(0, product.stock - frozenQty - reservedQty)}${frozenPart}${reservedPart}）`
         : `商品【${product.name}】库存不足`,
     );
   }

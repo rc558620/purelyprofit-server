@@ -2,9 +2,13 @@
 // 后置处理含配额累加与实时事件推送（金额全部服务端权威计算，出餐时才由 bridge 落 SaleOrder）
 
 import { ConflictException, Injectable, Logger } from '@nestjs/common';
-import { PrismaService } from '../../../../prisma/prisma.service';
+import {
+  PrismaService,
+  TX_TIMEOUT_MEDIUM,
+} from '../../../../prisma/prisma.service';
 import { Money } from '../../../../shared/money.utils';
 import { CommerceAccessService } from '../../../commerce/commerce-access.service';
+import { StoreBusinessCapabilityService } from '../../../stores/store-business-capability.service';
 import type { AuthenticatedUser } from '../../../auth/strategies/jwt.strategy';
 import { ScanOrderingRealtimeService } from '../../../../purely-club/scan-ordering/scan-ordering-realtime.service';
 import { MembershipDowngradeService } from '../../../member/platform-membership/membership-downgrade.service';
@@ -14,6 +18,9 @@ import {
 } from './manual-entry-pricing.service';
 import type { ManualEntryPricedItem } from './manual-entry-pricing.service';
 import { ManualEntryStockService } from './manual-entry-stock.service';
+import { ManualEntryVoucherService } from './manual-entry-voucher.service';
+import { ManualEntryVoucherRedemptionService } from './manual-entry-voucher-redemption.service';
+import type { VoucherOrderOperatorSnapshot } from '../../voucher-orders/voucher-order-operator.helper';
 import { ManualEntryIdempotencyService } from './manual-entry-idempotency.service';
 import { ManualEntryOrderValidator } from './manual-entry-order-validator.service';
 import {
@@ -28,6 +35,20 @@ import type {
   ManualEntryOrderCreatedResponse,
   ManualEntryPreviewResponse,
 } from './manual-entry.types';
+
+/** 建单成功后的券核销回执（用于事务提交后的实时广播） */
+interface ManualEntryVoucherOutcome {
+  orderNo: string;
+  voucherCode: string;
+  usedAt: Date;
+}
+
+/** 建单编排结果：订单写入结果、定价明细与纯利宝券回执 */
+interface ManualEntryCreateOutcome {
+  created: ManualEntryWrittenScanOrder;
+  pricedItems: ManualEntryPricedItem[];
+  voucher: ManualEntryVoucherOutcome | null;
+}
 
 /**
  * 录入订单建单与预览编排服务。
@@ -50,14 +71,20 @@ export class ManualEntryOrderService {
     private readonly idempotencyService: ManualEntryIdempotencyService,
     private readonly validator: ManualEntryOrderValidator,
     private readonly writer: ManualEntryScanOrderWriter,
+    private readonly capabilityService: StoreBusinessCapabilityService,
+    private readonly voucherService: ManualEntryVoucherService,
+    private readonly voucherRedemptionService: ManualEntryVoucherRedemptionService,
   ) {}
 
-  /** 价格预览：定价 + 券面抵扣计算，全部服务端权威，前端只读展示。 */
+  /** 价格预览：含纯利宝团购券时走券套餐展开与权威报价，否则沿用原定价 + 券面抵扣。 */
   async preview(
     user: AuthenticatedUser,
     dto: ManualEntryPreviewDto,
   ): Promise<ManualEntryPreviewResponse> {
     const storeId = await this.resolveStoreId(user);
+    if (dto.sourceChannel === 'chunlibao') {
+      return this.voucherService.previewVoucher(storeId, dto);
+    }
     const pricedItems = await this.pricingService.priceItems(
       storeId,
       dto.items,
@@ -73,6 +100,7 @@ export class ManualEntryOrderService {
   /**
    * 建单：幂等 + 额度原子预占 + 事务内库存预留 + 创建 ScanOrders
    *（走扫码订单状态机，出餐时 bridge 落 SaleOrder）。
+   * 纯利宝团购券在同一事务内完成券/报价/桌台重验、库存预留、建单与券核销绑定。
    */
   async create(
     user: AuthenticatedUser,
@@ -82,6 +110,8 @@ export class ManualEntryOrderService {
     const key = this.idempotencyService.ensureValidKey(idempotencyKey);
     const requestHash = this.idempotencyService.hashRequest(dto);
 
+    // 先确认账号与门店，再查幂等结果：成功回放优先于「券已使用」等业务状态错误
+    const storeId = await this.resolveStoreId(user);
     const existing = await this.idempotencyService.find(user.id, key);
     if (existing) {
       this.idempotencyService.ensureSameRequest(existing, requestHash);
@@ -90,7 +120,10 @@ export class ManualEntryOrderService {
       );
     }
 
-    const storeId = await this.resolveStoreId(user);
+    // 纯利宝入参守卫先于额度预占：非法渠道组合/手填覆盖不消耗录单额度
+    if (dto.sourceChannel === 'chunlibao') {
+      this.voucherRedemptionService.assertVoucherCreateFields(dto);
+    }
 
     /*
      * 会员过期账号的营业兜底通道：先原子预占一次额度，再进入校验 / 定价 / 建单。
@@ -103,27 +136,15 @@ export class ManualEntryOrderService {
     const quotaReserved =
       await this.downgradeService.consumeManualEntryQuota(storeId);
 
-    let created: ManualEntryWrittenScanOrder;
-    let pricedItems: ManualEntryPricedItem[];
+    let outcome: ManualEntryCreateOutcome;
 
     try {
-      await this.validator.validate(storeId, dto);
-
-      // 服务端权威定价：不信任前端任何金额
-      pricedItems = await this.pricingService.priceItems(storeId, dto.items);
-      const amounts = this.pricingService.calculateAmounts(
-        pricedItems,
-        dto.paymentMethod,
-        dto.voucherAmount,
-      );
-
-      created = await this.createWithinTransaction(
-        storeId,
+      outcome = await this.createOrderChecked(
         user,
+        storeId,
         dto,
         key,
         requestHash,
-        { pricedItems, amounts },
       );
     } catch (error) {
       // 本次预占没有换来新订单（校验失败 / 事务回滚 / 并发双击回放），额度必须归还
@@ -133,13 +154,18 @@ export class ManualEntryOrderService {
       return this.replayRacedOrThrow(user.id, key, requestHash, error);
     }
 
+    const { created, pricedItems, voucher } = outcome;
+
     /*
      * 订单已提交：后面的日志 / 位置查询 / 实时推送都是「尽力而为」的附带动作。
      * 它们失败不能让接口报错（客户端重试会命中幂等回放），也**不能再归还额度**
      * ——额度已经被这一单真实占用。
      */
     this.logger.log(
-      `录入订单已落库（ScanOrders）：orderId=${created.id}, orderNo=${created.orderNo}, storeId=${storeId}`,
+      `录入订单已落库（ScanOrders）：orderId=${created.id}, orderNo=${created.orderNo}, storeId=${storeId}` +
+        (voucher
+          ? `, voucherOrderNo=${voucher.orderNo}, voucherRedemption=used`
+          : ''),
     );
     // 商家端新订单通知需要展示「位置 · 商品摘要 · 金额」：位置单独查一次并静默降级
     let tableName: string | null = null;
@@ -187,6 +213,16 @@ export class ManualEntryOrderService {
       remark: dto.remark?.trim() || null,
       createdAt: created.createdAt.toISOString(),
     });
+    if (voucher) {
+      // 券侧状态广播（C 端详情/券列表与商家券列表刷新）；fire-and-forget 不影响成功响应
+      this.realtimeService.publishVoucherOrderStatusChanged({
+        storeId,
+        orderNo: voucher.orderNo,
+        voucherCode: voucher.voucherCode,
+        status: 'used',
+        usedAt: voucher.usedAt.toISOString(),
+      });
+    }
 
     return {
       orderId: created.id,
@@ -194,6 +230,51 @@ export class ManualEntryOrderService {
       payableAmount: Money.fromDbCents(created.payableAmount).toOutputYuan(),
       createdAt: created.createdAt.getTime(),
     };
+  }
+
+  /** 建单前校验与定价：纯利宝走事务内核销链，普通录单沿用原校验 + 定价。 */
+  private async createOrderChecked(
+    user: AuthenticatedUser,
+    storeId: number,
+    dto: CreateManualEntryOrderDto,
+    idempotencyKey: string,
+    requestHash: string,
+  ): Promise<ManualEntryCreateOutcome> {
+    if (dto.sourceChannel === 'chunlibao') {
+      const operator = await this.voucherRedemptionService.resolveOperator(
+        user,
+        storeId,
+      );
+      return this.createVoucherWithinTransaction(
+        storeId,
+        user,
+        dto,
+        idempotencyKey,
+        requestHash,
+        operator,
+      );
+    }
+    await this.validator.validate(storeId, dto);
+
+    // 服务端权威定价：不信任前端任何金额
+    const pricedItems = await this.pricingService.priceItems(
+      storeId,
+      dto.items,
+    );
+    const amounts = this.pricingService.calculateAmounts(
+      pricedItems,
+      dto.paymentMethod,
+      dto.voucherAmount,
+    );
+    const created = await this.createWithinTransaction(
+      storeId,
+      user,
+      dto,
+      idempotencyKey,
+      requestHash,
+      { pricedItems, amounts },
+    );
+    return { created, pricedItems, voucher: null };
   }
 
   /** 事务编排：幂等占位 → 库存预留 → 落 ScanOrders，任一失败整体回滚。 */
@@ -208,23 +289,82 @@ export class ManualEntryOrderService {
       amounts: ManualEntryAmounts;
     },
   ): Promise<ManualEntryWrittenScanOrder> {
-    return this.prisma.$transaction(async (tx) => {
-      await this.idempotencyService.claim(
-        tx,
-        user.id,
-        idempotencyKey,
-        requestHash,
-      );
-      await this.stockService.reserveStock(tx, storeId, priced.pricedItems);
-      return this.writer.create(tx, {
-        storeId,
-        actorId: user.id,
-        dto,
-        idempotencyKey,
-        pricedItems: priced.pricedItems,
-        amounts: priced.amounts,
-      });
-    });
+    return this.prisma.$transaction(
+      async (tx) => {
+        await this.idempotencyService.claim(
+          tx,
+          user.id,
+          idempotencyKey,
+          requestHash,
+        );
+        await this.stockService.reserveStock(tx, storeId, priced.pricedItems);
+        return this.writer.create(tx, {
+          storeId,
+          actorId: user.id,
+          dto,
+          idempotencyKey,
+          pricedItems: priced.pricedItems,
+          amounts: priced.amounts,
+        });
+      },
+      { timeout: TX_TIMEOUT_MEDIUM },
+    );
+  }
+
+  /**
+   * 纯利宝核销建单事务：幂等占位 → 重验券/明细/报价版本 → 重验表单桌台 → 预留库存
+   * → 写 ScanOrders/明细/规格/状态历史/取餐号 → 条件绑定券；任一步失败整体回滚。
+   */
+  private createVoucherWithinTransaction(
+    storeId: number,
+    user: AuthenticatedUser,
+    dto: CreateManualEntryOrderDto,
+    idempotencyKey: string,
+    requestHash: string,
+    operator: VoucherOrderOperatorSnapshot,
+  ): Promise<ManualEntryCreateOutcome> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        await this.idempotencyService.claim(
+          tx,
+          user.id,
+          idempotencyKey,
+          requestHash,
+        );
+        const prepared = await this.voucherRedemptionService.prepare(
+          tx,
+          storeId,
+          dto,
+        );
+        await this.validator.validate(storeId, dto, tx);
+        await this.stockService.reserveStock(tx, storeId, prepared.pricedItems);
+        const created = await this.writer.create(tx, {
+          storeId,
+          actorId: user.id,
+          dto,
+          idempotencyKey,
+          pricedItems: prepared.pricedItems,
+          amounts: prepared.amounts,
+          voucher: prepared.metadata,
+        });
+        const redemption = await this.voucherRedemptionService.redeem(tx, {
+          order: prepared.order,
+          storeId,
+          scanOrderId: created.id,
+          operator,
+        });
+        return {
+          created,
+          pricedItems: prepared.pricedItems,
+          voucher: {
+            orderNo: prepared.order.orderNo,
+            voucherCode: redemption.voucherCode,
+            usedAt: redemption.usedAt,
+          },
+        };
+      },
+      { timeout: TX_TIMEOUT_MEDIUM },
+    );
   }
 
   /**
@@ -246,8 +386,9 @@ export class ManualEntryOrderService {
     throw error;
   }
 
-  /** 统一解析当前商家门店并校验录入订单操作权限。 */
-  private resolveStoreId(user: AuthenticatedUser): Promise<number> {
+  /** 统一解析当前商家门店并校验餐饮业态与录入订单操作权限。 */
+  private async resolveStoreId(user: AuthenticatedUser): Promise<number> {
+    await this.capabilityService.ensureCateringStore(user);
     return this.commerceAccessService.resolveSingleStoreId(
       user,
       undefined,

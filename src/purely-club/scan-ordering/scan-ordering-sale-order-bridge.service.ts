@@ -25,6 +25,16 @@ interface PaidScanOrderItem {
   menuProduct: { productId: number | null };
 }
 
+/** 读取元数据中的正整数（缺省/非法返回 undefined） */
+const readNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isInteger(value) && value > 0
+    ? value
+    : undefined;
+
+/** 读取元数据中的非空字符串 */
+const readText = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
+
 interface ScanSaleUnit {
   productId: string | undefined;
   productName: string;
@@ -58,6 +68,8 @@ export class ScanOrderingSaleOrderBridgeService {
         remark: true,
         paidAt: true,
         payableAmount: true,
+        itemOriginalAmount: true,
+        tableId: true,
         manualEntry: true,
         manualEntryMetadata: true,
         items: {
@@ -94,12 +106,18 @@ export class ScanOrderingSaleOrderBridgeService {
         manualEntryOpt.guestCount = meta.guestCount as number;
       if (meta?.customerPhone)
         manualEntryOpt.customerPhone = meta.customerPhone as string;
+      if (order.tableId != null) manualEntryOpt.diningTableId = order.tableId;
+      const voucherOrderId = readNumber(meta?.voucherOrderId);
+      const voucherOrderNo = readText(meta?.voucherOrderNo);
+      const isChunlibaoVoucher =
+        meta?.sourceChannel === 'chunlibao' && voucherOrderNo !== undefined;
       await this.salesRecordService.create(
         operator,
         this.toCreateDto(
           order,
           manualPayment,
           meta?.grouponCode as string | undefined,
+          isChunlibaoVoucher,
         ),
         {
           skipAccessCheck: true,
@@ -107,6 +125,8 @@ export class ScanOrderingSaleOrderBridgeService {
           preserveCallerSalePrices: true,
           transactionClient: transaction,
           scanOrderId: order.id,
+          ...(voucherOrderId !== undefined ? { voucherOrderId } : {}),
+          ...(voucherOrderNo !== undefined ? { voucherOrderNo } : {}),
           manualEntry: manualEntryOpt,
         },
       );
@@ -134,11 +154,20 @@ export class ScanOrderingSaleOrderBridgeService {
       remark: string | null;
       paidAt: Date | null;
       payableAmount: number;
+      itemOriginalAmount: number;
       items: PaidScanOrderItem[];
     },
     paymentMethod: string,
     grouponCode?: string,
+    isChunlibaoVoucher = false,
   ): CreateSalesRecordDto {
+    // 第三方平台结算（美团/抖音等团购券）：优惠由平台承担，门店营业额 = 商品合计（原价合计），
+    // 不按到店应付金额（券面全额抵扣后可能为 0）记收入；纯利宝沿用券实付口径。
+    const isThirdPartyPlatformSettlement =
+      paymentMethod === 'platform' && !isChunlibaoVoucher;
+    const allocationAmount = isThirdPartyPlatformSettlement
+      ? order.itemOriginalAmount
+      : order.payableAmount;
     return {
       storeId: order.storeId,
       paymentMethod: paymentMethod as SalesPaymentMethodValue,
@@ -146,7 +175,13 @@ export class ScanOrderingSaleOrderBridgeService {
       date: (order.paidAt ?? new Date()).getTime(),
       note: `扫码点餐订单 ${order.orderNo}${order.remark ? `：${order.remark}` : ''}`,
       ...(grouponCode ? { grouponCode } : {}),
-      items: this.toPricedUnitItems(order.items, order.payableAmount).map(
+      ...(isChunlibaoVoucher
+        ? {
+            grouponPlatform: 'chunlibao',
+            customerPaymentMethod: 'groupon_voucher',
+          }
+        : {}),
+      items: this.toPricedUnitItems(order.items, allocationAmount).map(
         (item) => ({
           productId: item.productId,
           productName: item.productName,

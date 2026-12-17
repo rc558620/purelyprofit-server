@@ -8,6 +8,7 @@ import { ClubScanOrderingModule } from '../../../purely-club/scan-ordering/club-
 import { VoucherOrdersController } from './voucher-orders.controller';
 import { VoucherOrdersService } from './voucher-orders.service';
 import { VoucherOrderVoiceSettingsService } from './voucher-order-voice-settings.service';
+import { VoucherOrderAccessService } from './voucher-order-access.service';
 
 @Module({
   imports: [
@@ -22,6 +23,10 @@ import { VoucherOrderVoiceSettingsService } from './voucher-order-voice-settings
     ClubScanOrderingModule,
   ],
   controllers: [VoucherOrdersController],
-  providers: [VoucherOrdersService, VoucherOrderVoiceSettingsService],
+  providers: [
+    VoucherOrdersService,
+    VoucherOrderVoiceSettingsService,
+    VoucherOrderAccessService,
+  ],
 })
 export class VoucherOrdersModule {}

@@ -20,6 +20,7 @@ import { PrismaService, TX_TIMEOUT_MEDIUM } from '../../prisma/prisma.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
 import { ClubOrderIdempotencyService } from '../shared/club-order-idempotency.service';
 import { ClubVoucherOrderDraftService } from './club-voucher-order-draft.service';
+import { assertVoucherOrderQuoteVersion } from './club-voucher-order-quote.helper';
 import type {
   VoucherOrderDraftPlan,
   VoucherOrderDraftPreparation,
@@ -73,6 +74,10 @@ export class ClubVoucherOrderPaymentService {
     }
 
     const plan = await this.draftService.prepare(currentContext, dto);
+    // prepare 已校验一次；这里对真实草稿再兜底校验（未携带 quoteVersion 的旧草稿直接拒绝）
+    if (plan.draft.quoteVersion !== undefined) {
+      assertVoucherOrderQuoteVersion(dto.quoteVersion, plan.draft.quoteVersion);
+    }
 
     // 并发双击：同一幂等键只允许一笔真正落库
     if (idempotency) {
@@ -159,13 +164,17 @@ export class ClubVoucherOrderPaymentService {
 
   // ─── 落库与复用 ───────────────────────────────────────────────────────────
 
-  /** 落库 unpaid 草稿（含额度扣减），余额支付则在同一请求内完成结算 */
+  /** 落库 unpaid 草稿（含额度扣减），余额支付或零元订单则在同一请求内完成结算 */
   private async persistOrder(
     currentContext: ClubCurrentContext,
     plan: VoucherOrderDraftPlan,
     idempotency: string | null,
   ): Promise<ClubVoucherOrderResponseDto> {
     let createdOrderId: number | null = null;
+    // 余额支付与零元订单无需等待微信收银台：建单后立即落账生成券码
+    const settleImmediately =
+      plan.draft.paymentMethod === 'balance' ||
+      plan.draft.pricing.paidAmountFen <= 0;
     try {
       const created = await this.createOrderRecord(
         currentContext,
@@ -175,8 +184,8 @@ export class ClubVoucherOrderPaymentService {
       );
       createdOrderId = created.id;
 
-      // 余额支付：同一请求内完成落账（扣余额 + 生成券码 + 扣库存 + 起算有效期）
-      if (plan.draft.paymentMethod === 'balance') {
+      // 余额/零元支付：同一请求内完成落账（扣余额 + 生成券码 + 扣库存 + 起算有效期）
+      if (settleImmediately) {
         const view = await this.settlementService.completePayment(
           created.id,
           plan.draft.pricing.paidAmountFen,
@@ -204,11 +213,11 @@ export class ClubVoucherOrderPaymentService {
         }
       }
 
-      // 余额支付失败（余额不足 / 并发占用）：扣款事务已回滚，钱没扣、券没出，
+      // 余额/零元结算失败：扣款事务已回滚，钱没扣、券没出，
       // 必须立刻释放建单时预占的库存与积分，不能等 30 分钟的过期扫描
       // （最后一件库存会被白占半小时）。
       // 释放本身带「仍是 unpaid」条件：即使异常发生在提交之后，也不会误释放已付款订单。
-      if (createdOrderId !== null && plan.draft.paymentMethod === 'balance') {
+      if (createdOrderId !== null && settleImmediately) {
         await this.releaseAfterSettlementFailure(plan.draft.orderNo);
       }
 
@@ -233,12 +242,12 @@ export class ClubVoucherOrderPaymentService {
       );
       if (released) {
         this.logger.warn(
-          `余额结算失败，已立即释放库存与积分预占: orderNo=${orderNo}`,
+          `即时结算失败，已立即释放库存与积分预占: orderNo=${orderNo}`,
         );
       }
     } catch (error) {
       this.logger.error(
-        `余额结算失败后释放预留也失败，等待过期扫描兜底: orderNo=${orderNo}, reason=${
+        `即时结算失败后释放预留也失败，等待过期扫描兜底: orderNo=${orderNo}, reason=${
           error instanceof Error ? error.message : String(error)
         }`,
       );
@@ -279,6 +288,8 @@ export class ClubVoucherOrderPaymentService {
               breakdownItems: draft.breakdownItems,
               paymentMethod: draft.paymentMethod,
               collectionIdentity,
+              packageSnapshot: draft.context.product.packageSnapshot ?? null,
+              pricingBasisSnapshot: draft.pricingBasisSnapshot ?? null,
             }),
             // 幂等键随单落库，(user_id, idempotency_key) 唯一键是并发兜底
             idempotencyKey: idempotency,

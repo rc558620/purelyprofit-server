@@ -5,14 +5,21 @@ import {
 } from '@nestjs/common';
 import { ScanOrderFulfillmentStatus, ScanOrderStatus } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { CacheInvalidatorService } from '../../../redis/invalidator';
 import { isBalancePaymentChannel } from '../../../purely-club/payments/club-payment-channels.constants';
 import { ScanOrderingUnpaidOrderClosureService } from '../../../purely-club/scan-ordering/scan-ordering-unpaid-order-closure.service';
+import type { Prisma } from '@prisma/client';
 import { ScanOrderingOrderRefundBalanceService } from './scan-ordering-order-refund-balance.service';
 import { ScanOrderingOrderRefundWechatService } from './scan-ordering-order-refund-wechat.service';
 import { ScanOrderingRefundStockRestoreService } from './scan-ordering-refund-stock-restore.service';
 import { ScanOrderingRefundTransitionService } from './scan-ordering-refund-transition.service';
 import { ScanOrderingRefundRealtimeService } from './scan-ordering-refund-realtime.service';
+import { ScanOrderingVoucherRevocationService } from './scan-ordering-voucher-revocation.service';
+import {
+  VOUCHER_REVOCATION_REASON,
+  buildVoucherRevocationCloseReason,
+  type BoundVoucherSnapshot,
+  type VoucherRevocationOutcome,
+} from './scan-ordering-voucher-revocation.helper';
 import type {
   MerchantRejectContext,
   MerchantRefundFlowContext,
@@ -21,7 +28,7 @@ import type {
 /**
  * 扫码点餐商家拒单服务。
  *
- * 按支付状态与渠道分流：手工补录单直接关闭记账、未支付单直接关闭、
+ * 按支付状态与渠道分流：手工补录单直接关闭、未支付单直接关闭、
  * 余额支付原路退回、微信支付当场发起原路退款，并负责库存释放与实时推送。
  */
 @Injectable()
@@ -33,16 +40,16 @@ export class ScanOrderingOrderRejectService {
     private readonly stockRestoreService: ScanOrderingRefundStockRestoreService,
     private readonly transitionService: ScanOrderingRefundTransitionService,
     private readonly realtimeService: ScanOrderingRefundRealtimeService,
-    private readonly cacheInvalidatorService: CacheInvalidatorService,
     private readonly unpaidOrderClosureService: ScanOrderingUnpaidOrderClosureService,
+    private readonly voucherRevocationService: ScanOrderingVoucherRevocationService,
   ) {}
 
   /** 按支付状态与渠道分流拒单：余额原路退款 / 微信自动退款 / 直接关闭。 */
   async dispatchRejectFlow(context: MerchantRejectContext): Promise<void> {
     const order = await this.findRejectableOrder(context);
     if (!order) throw new NotFoundException('扫码点餐订单不存在');
-    // 手工补录单拒单：直接关闭（已收款请线下退还），同时创建 SaleOrder + 退款记录，
-    // 使销售记录（sales-record）展示「已退款、利润¥0、金额+¥0、下单途径→支付方式」。
+    // 手工补录单拒单：直接关闭（已收款请线下退还），不创建 SaleOrder、
+    // 不写退款记录，避免 sales-record 出现「已退款、利润¥0」的无意义记录。
     if (order.manualEntry) {
       await this.closeManualEntryOrder(context);
       return;
@@ -89,8 +96,10 @@ export class ScanOrderingOrderRejectService {
   }
 
   /**
-   * 手工补录单拒单/超时关闭：置 rejected + 释放预留库存 + 创建退款记账记录并推送。
-   * 手工单已收款，真实退款由商家线下自行处理，系统仅保证账务展示一致。
+   * 手工补录单拒单/超时关闭：置 rejected + 释放预留库存 + 记录状态历史并推送。
+   * 不创建 SaleOrder、不写退款记录（避免销售记录出现「已退款」记录）。
+   * 纯利宝核销单（绑定当前点餐单的券）会按撤销策略处理：券仍有效则退回待使用，
+   * 已过期则占位退款单号并在事务后按原支付渠道退款；均不与普通手工单混用「线下退还」提示。
    * @param fromStatus 订单当前状态（商家拒单为 pending_acceptance，系统超时可传 preparing）
    * @param operatorType 操作类型：merchant=商家 / system=系统超时自动关闭
    */
@@ -99,8 +108,18 @@ export class ScanOrderingOrderRejectService {
     fromStatus: ScanOrderStatus = ScanOrderStatus.pending_acceptance,
     operatorType = 'merchant',
   ): Promise<void> {
-    const reason = `${context.reason}（手工录入单拒单，已收款项请线下退还）`;
+    let voucherOutcome: VoucherRevocationOutcome | null = null;
     await this.prisma.$transaction(async (tx) => {
+      const orderRow = await tx.scanOrders.findFirst({
+        where: { id: context.orderId, storeId: context.storeId },
+        select: { orderNo: true },
+      });
+      const voucher = await this.voucherRevocationService.findBoundVoucher(
+        tx,
+        context.storeId,
+        context.orderId,
+      );
+      const reason = this.resolveCloseReason(context.reason, voucher);
       // 置为 rejected + 释放预留库存（对应 rejectUnpaidOrder 的核心逻辑）
       const result = await tx.scanOrders.updateMany({
         where: {
@@ -120,13 +139,21 @@ export class ScanOrderingOrderRejectService {
         throw new ConflictException('订单状态已变化，请刷新后重试');
       }
       await this.stockRestoreService.restoreReservedStock(tx, context.orderId);
-      // 创建 SaleOrder（bridge 自动识别 manualEntry，从 metadata 取支付方式）并退款
-      // 使销售记录中出现一条「已退款、利润¥0」的记录
-      await this.stockRestoreService.refundSaleOrder(
-        tx,
-        context.orderId,
-        context.user,
-      );
+      if (voucher) {
+        voucherOutcome = await this.revokeVoucherInTransaction(
+          tx,
+          context,
+          voucher,
+          {
+            scanOrderNo: orderRow?.orderNo ?? '',
+            reasonType:
+              operatorType === 'system'
+                ? VOUCHER_REVOCATION_REASON.SCAN_ORDER_TIMEOUT
+                : VOUCHER_REVOCATION_REASON.SCAN_ORDER_REJECTED,
+            operatorType,
+          },
+        );
+      }
       // 记录状态历史
       await this.transitionService.createOrderStatusHistoryInTransaction(
         tx,
@@ -142,10 +169,57 @@ export class ScanOrderingOrderRejectService {
         operatorType,
       );
     });
-    // 事务内已创建销售单并冲销（manualEntry 场景：Bridge 建 SaleOrder 后立即写
-    // SaleOrderRefund），因写链路收到 transactionClient 不自清缓存，此处补失效。
-    await this.cacheInvalidatorService.invalidateSalesDerived(context.storeId);
+    // 核销撤销后续动作（退券广播 / 过期原路退款）紧跟事务提交执行：
+    // 缩短「已占位退款单号但尚未发起渠道请求」的窗口，且失败不影响关单结果。
+    await this.voucherRevocationService.applyPostCommit(voucherOutcome);
     await this.realtimeService.publishOrderStatusAfterChange(context.orderId);
+  }
+
+  /** 关闭原因：纯利宝核销单明确说明退券或过期退款，普通手工单沿用原线下退还提示 */
+  private resolveCloseReason(
+    baseReason: string,
+    voucher: BoundVoucherSnapshot | null,
+  ): string {
+    if (!voucher) {
+      return `${baseReason}（手工录入单拒单，已收款项请线下退还）`;
+    }
+    return buildVoucherRevocationCloseReason(
+      baseReason,
+      this.voucherRevocationService.isExpired(voucher),
+    );
+  }
+
+  /** 事务内撤销券核销并按当前绑定 ID 记录审计 */
+  private async revokeVoucherInTransaction(
+    tx: Prisma.TransactionClient,
+    context: MerchantRejectContext,
+    voucher: BoundVoucherSnapshot,
+    options: {
+      scanOrderNo: string;
+      reasonType:
+        | typeof VOUCHER_REVOCATION_REASON.SCAN_ORDER_REJECTED
+        | typeof VOUCHER_REVOCATION_REASON.SCAN_ORDER_TIMEOUT;
+      operatorType: string;
+    },
+  ): Promise<VoucherRevocationOutcome> {
+    const operatorType: 'merchant' | 'system' =
+      options.operatorType === 'system' ? 'system' : 'merchant';
+    const operator = await this.voucherRevocationService.resolveOperator(
+      tx,
+      context.user,
+      context.storeId,
+      operatorType,
+    );
+    return this.voucherRevocationService.revokeInTransaction(tx, {
+      storeId: context.storeId,
+      scanOrderId: context.orderId,
+      scanOrderNo: options.scanOrderNo,
+      voucher,
+      reasonType: options.reasonType,
+      operatorType,
+      operator,
+      baseReason: context.reason,
+    });
   }
 
   /** 拒绝未支付订单：置关闭状态、释放预留库存、记录历史并推送。

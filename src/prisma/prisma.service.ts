@@ -16,7 +16,7 @@ import { recordSqlQuery } from '../observability';
  * 在集群模式下根据 worker 数量与 PG max_connections 自动调整 poolMax。
  *
  * 策略：
- * - 单进程模式：使用用户配置的 poolMax（默认 20）
+ * - 单进程模式：使用用户配置的 poolMax（默认 12）
  * - 集群模式：确保 worker 数 × effectivePoolMax 不超过 pgMaxConnections
  *   effectivePoolMax = max(poolMin, floor(pgMaxConnections / workerCount) - 2)
  *   其中 -2 留出余量给管理连接
@@ -65,6 +65,9 @@ function resolveEffectivePoolMax(
   return effectivePoolMax;
 }
 
+/** 预留给运维 / 备份 / 监控 / 迁移的 PG 连接数，低于该余量时启动告警 */
+const POSTGRES_CONNECTION_RESERVE = 20;
+
 @Injectable()
 export class PrismaService
   extends PrismaClient<Prisma.PrismaClientOptions, 'query'>
@@ -80,7 +83,7 @@ export class PrismaService
   constructor(configService: ConfigService) {
     const connectionString = configService.get<string>('database.url');
     const configuredPoolMax =
-      configService.get<number>('database.poolMax') ?? 20;
+      configService.get<number>('database.poolMax') ?? 12;
     const configuredPoolMin =
       configService.get<number>('database.poolMin') ?? 5;
     const clusterWorkers = configService.get<number>('cluster.workers');
@@ -97,6 +100,8 @@ export class PrismaService
       configService.get<number>('database.poolConnectionTimeoutMs') ?? 5_000;
     const statementTimeoutMs =
       configService.get<number>('database.statementTimeoutMs') ?? 10_000;
+    const lockTimeoutMs =
+      configService.get<number>('database.lockTimeoutMs') ?? 5_000;
 
     // 通过连接串 options 参数注入 statement_timeout，确保连接池中每个新连接
     // 都自动获得 timeout 保护，而非依赖单次 SET 命令（仅对当前连接生效）。
@@ -110,8 +115,14 @@ export class PrismaService
     const poolUrl = new URL(connectionString!);
     const existingOptions = poolUrl.searchParams.get('options') ?? '';
     const timeoutOption = `-c statement_timeout=${statementTimeoutMs}`;
+    const lockTimeoutOption = `-c lock_timeout=${lockTimeoutMs}`;
     const timezoneOption = '-c timezone=UTC';
-    const injectedOptions = [existingOptions, timezoneOption, timeoutOption]
+    const injectedOptions = [
+      existingOptions,
+      timezoneOption,
+      timeoutOption,
+      lockTimeoutOption,
+    ]
       .filter((part) => part.length > 0)
       .join(' ');
     poolUrl.searchParams.set('options', injectedOptions);
@@ -208,17 +219,20 @@ export class PrismaService
    */
   private warnIfPoolExceedsPostgresLimit(): void {
     const totalConnections = this.cpuCount * this.poolMax;
+    const reserveConnections = this.pgMaxConnections - totalConnections;
 
-    if (totalConnections > this.pgMaxConnections) {
+    if (reserveConnections < POSTGRES_CONNECTION_RESERVE) {
       PrismaService.logger.warn(
         `[prisma] ⚠️ 集群模式下 DB 连接池总量: ` +
           `workers=${this.cpuCount} × poolMax=${this.poolMax} = ${totalConnections}，` +
-          `超过 PostgreSQL max_connections=${this.pgMaxConnections}。` +
-          `建议调大 PostgreSQL max_connections 或设置 DATABASE_PG_MAX_CONNECTIONS。`,
+          `PostgreSQL max_connections=${this.pgMaxConnections}，` +
+          `仅剩 ${reserveConnections} 条余量（建议 ≥ ${POSTGRES_CONNECTION_RESERVE} 条给运维/备份/监控）。` +
+          `建议降低 DATABASE_POOL_MAX 或调大 PostgreSQL max_connections。`,
       );
     } else if (cluster.isWorker) {
       PrismaService.logger.log(
-        `[prisma] 集群模式连接池: workers=${this.cpuCount} × poolMax=${this.poolMax} = ${totalConnections}`,
+        `[prisma] 集群模式连接池: workers=${this.cpuCount} × poolMax=${this.poolMax} = ${totalConnections}，` +
+          `余量 ${reserveConnections} 条`,
       );
     }
   }

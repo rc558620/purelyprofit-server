@@ -190,7 +190,8 @@ export class ClubVoucherRefundReconcileService {
     summary: ClubVoucherRefundReconcileSummary,
     outcome: ClubVoucherRefundReconcileOutcome | 'failed',
   ): void {
-    summary[outcome] += 1;
+    const key = outcome === 'manual_closed' ? 'manual' : outcome;
+    summary[key] += 1;
   }
 
   /** 需要人工介入的结果才告警：释放占位 / 渠道异常 / 查单失败 */
@@ -214,6 +215,15 @@ export class ClubVoucherRefundReconcileService {
         level: 'error',
         title: '团购券退款渠道异常，需人工处理',
         content: `orderNo=${orderNo}：微信退款状态 ABNORMAL，占位已保留（券仍不可用）${attemptSuffix}，请到商户平台核对退款`,
+        suppressKey: `club-voucher-refund-manual:${orderNo}`,
+      });
+      return;
+    }
+    if (outcome === 'manual_closed') {
+      await this.alertService.send({
+        level: 'error',
+        title: '团购券退款已关闭且券已过期，需人工处理',
+        content: `orderNo=${orderNo}：微信退款状态 CLOSED（券已过期），占位已保留（券仍不可用）${attemptSuffix}，请到商户平台核对退款`,
         suppressKey: `club-voucher-refund-manual:${orderNo}`,
       });
       return;

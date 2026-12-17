@@ -15,6 +15,7 @@ import type {
   ManualEntryAmounts,
   ManualEntryPricedItem,
 } from './manual-entry-pricing.service';
+import type { ManualEntryVoucherRedemptionMetadata } from './manual-entry-voucher-redemption.helper';
 import type { CreateManualEntryOrderDto } from './dto/manual-entry.dto';
 
 /** 落库入参：门店、操作人、表单、幂等键与服务端权威定价结果 */
@@ -31,6 +32,8 @@ export interface ManualEntryScanOrderWriteInput {
   pricedItems: ManualEntryPricedItem[];
   /** 金额汇总（分） */
   amounts: ManualEntryAmounts;
+  /** 纯利宝团购券核销快照（非纯利宝单不传） */
+  voucher?: ManualEntryVoucherRedemptionMetadata;
 }
 
 /** 落库结果：后续写日志、推实时事件与返回响应所需字段 */
@@ -72,8 +75,15 @@ export class ManualEntryScanOrderWriter {
     tx: Prisma.TransactionClient,
     input: ManualEntryScanOrderWriteInput,
   ): Promise<ManualEntryWrittenScanOrder> {
-    const { storeId, actorId, dto, idempotencyKey, pricedItems, amounts } =
-      input;
+    const {
+      storeId,
+      actorId,
+      dto,
+      idempotencyKey,
+      pricedItems,
+      amounts,
+      voucher,
+    } = input;
     const now = new Date();
     const orderNo = await this.generateManualEntryScanOrderNo(tx, storeId, now);
 
@@ -103,7 +113,7 @@ export class ManualEntryScanOrderWriter {
         fulfillmentStatus: ScanOrderFulfillmentStatus.preparing,
         paidAt: now,
         manualEntry: true,
-        manualEntryMetadata: buildManualEntryMetadata(dto),
+        manualEntryMetadata: buildManualEntryMetadata(dto, voucher),
       },
       select: {
         id: true,
@@ -171,7 +181,7 @@ export class ManualEntryScanOrderWriter {
           storeId,
           menuProductId: item.menuProductId,
           productNameSnapshot: item.productName,
-          productImageUrlSnapshot: null,
+          productImageUrlSnapshot: item.imageUrl ?? null,
           categoryNameSnapshot: item.categoryName,
           specSignature: '',
           quantity: item.quantity,
@@ -180,12 +190,12 @@ export class ManualEntryScanOrderWriter {
           discountAmount: 0,
           lineTotalAmount: item.lineTotalCents,
           payableLineAmount: item.lineTotalCents,
-          sortOrder: 0,
+          sortOrder: item.sortOrder ?? 0,
           specs: {
             create: item.specOptionIds.map((specOptionId, index) => ({
               specOptionId,
               specOptionNameSnapshot: item.specNames[index] ?? '',
-              extraPriceSnapshot: 0,
+              extraPriceSnapshot: item.specExtraPricesCents?.[index] ?? 0,
             })),
           },
         },
@@ -229,6 +239,7 @@ export class ManualEntryScanOrderWriter {
 /** 构建 manualEntryMetadata 快照：就餐方式与支付方式必填，其余字段有值才写入。 */
 const buildManualEntryMetadata = (
   dto: CreateManualEntryOrderDto,
+  voucher?: ManualEntryVoucherRedemptionMetadata,
 ): Prisma.InputJsonValue => {
   const metadata: Record<string, unknown> = {
     diningMode:
@@ -237,11 +248,30 @@ const buildManualEntryMetadata = (
         : dto.diningMode,
     paymentMethod: dto.paymentMethod,
   };
+  if (dto.guestCount !== undefined) metadata.guestCount = dto.guestCount;
+  if (voucher) {
+    // 纯利宝团购券：渠道/券码/顾客归属以服务端核销快照为准，不采用手填手机号匹配买家
+    metadata.sourceChannel = 'chunlibao';
+    metadata.grouponCode = voucher.voucherCode;
+    metadata.voucherOrderId = voucher.voucherOrderId;
+    metadata.voucherOrderNo = voucher.voucherOrderNo;
+    metadata.voucherPlatform = voucher.voucherPlatform;
+    metadata.voucherVersion = voucher.voucherVersion;
+    metadata.packageVersionId = voucher.packageVersionId;
+    metadata.packageVersion = voucher.packageVersion;
+    metadata.packageName = voucher.packageName;
+    metadata.purchaseQuantity = voucher.purchaseQuantity;
+    metadata.packageOriginalAmountFen = voucher.packageOriginalAmountFen;
+    metadata.packageDiscountAmountFen = voucher.packageDiscountAmountFen;
+    metadata.voucherPaidAmountFen = voucher.voucherPaidAmountFen;
+    metadata.fulfillmentSalesFen = voucher.fulfillmentSalesFen;
+    metadata.inStoreReceivableFen = voucher.inStoreReceivableFen;
+    return metadata as Prisma.InputJsonValue;
+  }
   if (dto.sourceChannel) metadata.sourceChannel = dto.sourceChannel;
   if (dto.externalOrderNo)
     metadata.externalOrderNo = dto.externalOrderNo.trim();
   if (dto.grouponCode) metadata.grouponCode = dto.grouponCode.trim();
-  if (dto.guestCount !== undefined) metadata.guestCount = dto.guestCount;
   if (dto.customerPhone) metadata.customerPhone = dto.customerPhone.trim();
   if (dto.voucherAmount !== undefined)
     metadata.voucherAmount = dto.voucherAmount;

@@ -29,7 +29,10 @@ return 1
 export class RefreshableCacheService implements OnModuleDestroy {
   private readonly logger = new Logger(RefreshableCacheService.name);
   private readonly backgroundRefreshTasks = new Map<string, Promise<void>>();
-  private readonly backgroundRefreshTimers = new Map<string, NodeJS.Timeout>();
+  private readonly backgroundRefreshTimers = new Map<
+    string,
+    { timer: NodeJS.Timeout; refreshAt: number }
+  >();
   /**
    * 未命中路径的并发去重（singleflight）：同一 cacheKey 的在途 load 共用一个 Promise。
    *
@@ -50,8 +53,8 @@ export class RefreshableCacheService implements OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    for (const timer of this.backgroundRefreshTimers.values()) {
-      clearTimeout(timer);
+    for (const entry of this.backgroundRefreshTimers.values()) {
+      clearTimeout(entry.timer);
     }
     this.backgroundRefreshTimers.clear();
     await this.refreshQueue.drain();
@@ -235,22 +238,42 @@ export class RefreshableCacheService implements OnModuleDestroy {
     return Math.max(1, Math.round(ttlSeconds * (0.9 + Math.random() * 0.2)));
   }
 
+  /**
+   * 安排后台刷新。
+   *
+   * 同一 taskKey 只保留一个定时器：缓存命中期间每个请求都会调用本方法，
+   * 若每次命中都新建定时器并覆盖 Map 里的旧句柄，旧定时器既不会被取消、
+   * 也无法再被清理，高 QPS 下会堆积大量定时器与闭包，并在同一时刻集中触发。
+   * 已存在更早或相同的 refreshAt 时直接复用；新 refreshAt 更早时替换并清理旧定时器。
+   */
   scheduleBackgroundRefresh(
     taskKey: string,
     refreshAt: number,
     handler: () => Promise<void>,
   ): void {
     const delayMs = refreshAt - Date.now();
+    const existing = this.backgroundRefreshTimers.get(taskKey);
+
     if (delayMs > 0) {
+      if (existing && existing.refreshAt <= refreshAt) {
+        return;
+      }
+      if (existing) {
+        clearTimeout(existing.timer);
+      }
       const timer = setTimeout(() => {
         this.backgroundRefreshTimers.delete(taskKey);
         this.runBackgroundRefresh(taskKey, handler);
       }, delayMs);
       timer.unref?.();
-      this.backgroundRefreshTimers.set(taskKey, timer);
+      this.backgroundRefreshTimers.set(taskKey, { timer, refreshAt });
       return;
     }
 
+    if (existing) {
+      clearTimeout(existing.timer);
+      this.backgroundRefreshTimers.delete(taskKey);
+    }
     this.runBackgroundRefresh(taskKey, handler);
   }
 

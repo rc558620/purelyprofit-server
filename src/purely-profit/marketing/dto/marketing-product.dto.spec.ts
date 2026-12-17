@@ -95,3 +95,46 @@ describe('UpdateMarketingProductDto · showGroupBuyTag', () => {
     await expect(collectErrorProps(dto)).resolves.toContain('showGroupBuyTag');
   });
 });
+
+describe('MarketingProduct DTO · packageItems', () => {
+  it('Create 合法套餐内容通过嵌套校验', async () => {
+    const dto = createDto({
+      ...CREATE_BASE,
+      packageItems: [
+        { menuProductId: 12, specOptionIds: [3, 4], quantity: 2, sortOrder: 0 },
+      ],
+    });
+
+    await expect(collectErrorProps(dto)).resolves.toEqual([]);
+  });
+
+  it.each([
+    ['菜品 ID 非法', { menuProductId: 0, quantity: 1 }],
+    ['数量为 0', { menuProductId: 12, quantity: 0 }],
+    ['数量超上限', { menuProductId: 12, quantity: 1000 }],
+    [
+      '规格选项超 20 个',
+      {
+        menuProductId: 12,
+        specOptionIds: Array.from({ length: 21 }, (_, index) => index + 1),
+        quantity: 1,
+      },
+    ],
+  ])('Create 非法套餐行被拒绝：%s', async (_label, item) => {
+    const dto = createDto({
+      ...CREATE_BASE,
+      packageItems: [item],
+    });
+
+    await expect(collectErrorProps(dto)).resolves.toContain('packageItems');
+  });
+
+  it('Update 套餐行数量越界被拒绝', async () => {
+    const dto = updateDto({
+      ...UPDATE_BASE,
+      packageItems: [{ menuProductId: 12, quantity: 0 }],
+    });
+
+    await expect(collectErrorProps(dto)).resolves.toContain('packageItems');
+  });
+});

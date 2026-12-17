@@ -177,20 +177,12 @@ export class ClubHomeService {
     currentContext: ClubCurrentContext,
     levelSettingsSeed: ClubHomeLevelSettingsSeed,
   ): Promise<Awaited<ReturnType<ClubProductsService['list']>>> {
-    // 餐饮门店首页没有服务商品入口：扫码点餐菜单由 scan-ordering/menu 独立提供，
-    // 这里查商品（含定价上下文）是纯粹的浪费，直接跳过。
-    if (currentContext.store.businessMode !== 'general') {
-      return { items: [], nextCursor: null };
-    }
-
     try {
-      // 定价上下文需要会员等级折扣率：复用本请求已解析的配置种子，不再回源
+      // 定价上下文需要会员等级折扣率：复用本请求已解析的配置种子，不再回源。
+      // 餐饮门店同样走商品查询：ClubProductsService 按门店业态收敛为 scan_ordering 固定套餐。
       const levelSettings = await levelSettingsSeed;
-      // F9 修复：C 端首页展示当前门店所有可购商品（不再 featured 过滤）。
-      // 原因：club-products.service.ts 的 resolveHotProductIds 临时占位仅取最新 3 个，
-      // B 端上架的商品只要不在这 3 个之内就会被全部隐藏——这导致营销商品上架后不可见。
-      // MarketingProduct 表也没有 isHot/isFeatured 字段，hot 概念无法落地。
-      // 首页只展示前 N 个卡片，不需要把默认上限（50）全部查出来。
+      // 首页展示当前门店可购商品（非餐饮：服务/空间券；餐饮：本店上架固定套餐），
+      // 只取前 N 个卡片，不把默认上限（50）全部查出来。
       return await this.clubProductsService.list(
         currentContext,
         {

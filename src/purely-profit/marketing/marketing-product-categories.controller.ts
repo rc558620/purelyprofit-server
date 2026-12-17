@@ -44,7 +44,7 @@ import { MarketingProductsFacadeService } from './marketing.service';
 @ApiBearerAuth()
 @AllowLegacyOwnerAccess()
 @UseGuards(JwtAuthGuard, PermissionsGuard, BusinessModeGuard)
-@RequireBusinessMode('general')
+@RequireBusinessMode('any')
 @Controller('marketing/product-categories')
 export class MarketingProductCategoriesController {
   constructor(

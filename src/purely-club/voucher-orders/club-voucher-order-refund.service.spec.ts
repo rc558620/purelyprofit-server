@@ -84,6 +84,222 @@ describe('ClubVoucherOrderRefundService.restoreBalance', () => {
   });
 });
 
+describe('ClubVoucherOrderRefundService.continueRevokedExpiredRefund', () => {
+  const buildHarness = (orderOverrides: Record<string, unknown> = {}) => {
+    const order = {
+      id: 501,
+      orderNo: 'VO202612150001',
+      storeId: 7,
+      customerId: null,
+      productId: 21,
+      productName: '双人套餐',
+      quantity: 2,
+      paidAmountFen: 8800,
+      pointsUsed: 0,
+      pointsDeductFen: 0,
+      pointsAwarded: 0,
+      paymentChannel: 'wechat',
+      status: 'pending',
+      refundNo: 'RFVO202612150001',
+      voucherCode: '123456789012',
+      ...orderOverrides,
+    };
+    const tx = {
+      clubVoucherOrder: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      marketingCustomer: {
+        findFirst: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      marketingPointsRecord: { create: jest.fn() },
+      marketingConsumption: { create: jest.fn() },
+      marketingMemberLevelSetting: { findUnique: jest.fn() },
+    };
+    const prisma = {
+      clubVoucherOrder: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValueOnce(order)
+          .mockResolvedValueOnce({
+            orderNo: order.orderNo,
+            voucherCode: order.voucherCode,
+            paidAmountFen: order.paidAmountFen,
+            refundAt: new Date('2026-12-15T12:00:00.000Z'),
+            refundAmountFen: order.paidAmountFen,
+            rejectedAt: null,
+            rejectedByStaffName: null,
+          }),
+        updateMany: tx.clubVoucherOrder.updateMany,
+      },
+      $transaction: jest.fn(
+        async (callback: (client: unknown) => unknown) => await callback(tx),
+      ),
+    };
+    const wechatRefundService = {
+      requestRefund: jest.fn(),
+      queryRefund: jest.fn(),
+    };
+    const realtimeService = {
+      publishVoucherOrderStatusChanged: jest.fn(),
+    };
+    const service = new ClubVoucherOrderRefundService(
+      prisma as never,
+      wechatRefundService as never,
+      realtimeService as never,
+    );
+    return { service, prisma, tx, wechatRefundService, realtimeService };
+  };
+
+  const params = {
+    orderId: 501,
+    refundNo: 'RFVO202612150001',
+    reason: '纯利宝团购券核销撤销（原券已过期），按原支付渠道退款',
+    logLabel: '纯利宝团购券过期撤销退款成功',
+  };
+
+  it('微信渠道：复用已占位 refundNo 发起退款，成功后落终态并广播 refunded', async () => {
+    const { service, prisma, tx, wechatRefundService, realtimeService } =
+      buildHarness();
+    wechatRefundService.requestRefund.mockResolvedValue({
+      status: 'SUCCESS',
+      refundId: 'wx-refund-1',
+    });
+
+    await service.continueRevokedExpiredRefund(params);
+
+    expect(wechatRefundService.requestRefund).toHaveBeenCalledWith({
+      storeId: 7,
+      orderNo: 'VO202612150001',
+      refundNo: 'RFVO202612150001',
+      totalFen: 8800,
+      refundFen: 8800,
+      reason: params.reason,
+    });
+    expect(tx.clubVoucherOrder.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 501,
+          refundNo: 'RFVO202612150001',
+          usedSessionId: null,
+          usedScanOrderId: null,
+        }),
+        data: expect.objectContaining({
+          status: 'refunded',
+          refundAmountFen: 8800,
+          refundChannel: 'wechat',
+          refundNo: 'RFVO202612150001',
+        }),
+      }),
+    );
+    expect(
+      realtimeService.publishVoucherOrderStatusChanged,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storeId: 7,
+        orderNo: 'VO202612150001',
+        status: 'refunding',
+      }),
+    );
+    expect(
+      realtimeService.publishVoucherOrderStatusChanged,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storeId: 7,
+        orderNo: 'VO202612150001',
+        status: 'refunded',
+      }),
+    );
+    // 事务内已占位，不再额外用 updateMany 抢占位（只允许落终态那次更新）
+    expect(prisma.clubVoucherOrder.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('余额渠道：直接落终态并回补余额/积分，不调用微信退款', async () => {
+    const { service, tx, wechatRefundService, realtimeService } = buildHarness({
+      paymentChannel: 'balance',
+      customerId: null,
+    });
+
+    await service.continueRevokedExpiredRefund(params);
+
+    expect(wechatRefundService.requestRefund).not.toHaveBeenCalled();
+    expect(tx.clubVoucherOrder.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'refunded',
+          refundChannel: 'balance',
+          refundNo: 'RFVO202612150001',
+        }),
+      }),
+    );
+    expect(
+      realtimeService.publishVoucherOrderStatusChanged,
+    ).toHaveBeenCalledWith(expect.objectContaining({ status: 'refunded' }));
+  });
+
+  it('实付 0 元微信订单：不调用微信退款，直接落终态并回补积分/库存', async () => {
+    const { service, tx, wechatRefundService, realtimeService } = buildHarness({
+      paymentChannel: 'wechat',
+      paidAmountFen: 0,
+      customerId: null,
+    });
+
+    await service.continueRevokedExpiredRefund(params);
+
+    expect(wechatRefundService.requestRefund).not.toHaveBeenCalled();
+    expect(wechatRefundService.queryRefund).not.toHaveBeenCalled();
+    expect(tx.clubVoucherOrder.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'refunded',
+          refundAmountFen: 0,
+          refundChannel: 'wechat',
+          refundNo: 'RFVO202612150001',
+        }),
+      }),
+    );
+    expect(tx.marketingProduct.updateMany).toHaveBeenCalledWith({
+      where: { id: 21 },
+      data: { stock: { increment: 2 } },
+    });
+    expect(
+      realtimeService.publishVoucherOrderStatusChanged,
+    ).toHaveBeenCalledWith(expect.objectContaining({ status: 'refunded' }));
+  });
+
+  it('占位不匹配或已完成时不重复发起退款', async () => {
+    const { service, prisma, wechatRefundService } = buildHarness({
+      refundNo: 'RFOTHER',
+    });
+
+    await service.continueRevokedExpiredRefund(params);
+
+    expect(wechatRefundService.requestRefund).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('微信退款受理中保留占位并抛出处理中（不重复退款）', async () => {
+    const { service, tx, wechatRefundService } = buildHarness();
+    wechatRefundService.requestRefund.mockResolvedValue({
+      status: 'PROCESSING',
+      refundId: 'wx-refund-2',
+    });
+    wechatRefundService.queryRefund.mockResolvedValue({
+      status: 'PROCESSING',
+      refundId: 'wx-refund-2',
+    });
+
+    await expect(service.continueRevokedExpiredRefund(params)).rejects.toThrow(
+      '退款处理中',
+    );
+    expect(tx.clubVoucherOrder.updateMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('ClubVoucherOrderRefundService 中断退款状态处置', () => {
   const interruptOrder = {
     id: 71,

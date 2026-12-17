@@ -46,10 +46,12 @@ export async function deductInventoryForSaleBestEffort(
     // 商品被删除/不属于该门店：无库存可扣，跳过而非中断落账
     if (!product) continue;
 
-    // 客存冻结：只按可用库存扣减（物理库存 − 在存冻结量），不得卖掉客户寄存的商品
+    // 客存冻结与扫码点餐预留：只按真正可卖的库存扣减（物理库存 − 冻结量 − 扫码预留）
     const availableStock = Math.max(
       0,
-      product.stock - (context.frozenQty.get(item.productId) ?? 0),
+      product.stock -
+        (context.frozenQty.get(item.productId) ?? 0) -
+        (context.reservedQty.get(item.productId) ?? 0),
     );
     const shortOf = item.quantity - availableStock;
     const deducted = Math.min(item.quantity, availableStock);

@@ -10,6 +10,8 @@ export const VOUCHER_REFUNDING_MESSAGE = '该团购券退款处理中，无法�
 export const VOUCHER_EXPIRED_MESSAGE = '该团购券已过期';
 export const VOUCHER_STORE_MISMATCH_MESSAGE =
   '该团购券不属于当前门店，无法使用';
+export const VOUCHER_CATERING_SCAN_ONLY_MESSAGE =
+  '该团购券为餐饮套餐券，请在扫码点餐录入页核销';
 
 /** 商家读取券码返回的团购券信息 */
 export interface ReadVoucherResult {
@@ -78,12 +80,17 @@ export async function assertVoucherReadable(
   status: string;
   usedSessionId: number | null;
   quantity: number;
+  usage?: string;
+  usedScanOrderId?: number | null;
 }> {
   const order = await tx.clubVoucherOrder.findFirst({
     where: { voucherCode, storeId },
   });
   if (!order) {
     throw new NotFoundException(VOUCHER_NOT_FOUND_MESSAGE);
+  }
+  if (order.usage === 'scan_ordering') {
+    throw new BadRequestException(VOUCHER_CATERING_SCAN_ONLY_MESSAGE);
   }
   if (order.status === 'refunded') {
     throw new BadRequestException(VOUCHER_REFUNDED_MESSAGE);
@@ -99,7 +106,10 @@ export async function assertVoucherReadable(
   if (order.refundNo !== null) {
     throw new BadRequestException(VOUCHER_REFUNDING_MESSAGE);
   }
-  if (order.status === 'used' && order.usedSessionId !== null) {
+  if (
+    order.status === 'used' &&
+    (order.usedSessionId !== null || order.usedScanOrderId != null)
+  ) {
     throw new BadRequestException(VOUCHER_ALREADY_USED_MESSAGE);
   }
   if (order.status !== 'pending' && order.status !== 'used') {
@@ -146,7 +156,13 @@ export async function bindVoucherOnOpen(
     // 手工输入的纯利宝平台第三方券（非 purelyClub 团购券订单），跳过核销
     return { bound: false };
   }
-  if (order.status === 'used' && order.usedSessionId !== null) {
+  if (order.usage === 'scan_ordering') {
+    throw new BadRequestException(VOUCHER_CATERING_SCAN_ONLY_MESSAGE);
+  }
+  if (
+    order.status === 'used' &&
+    (order.usedSessionId !== null || order.usedScanOrderId != null)
+  ) {
     throw new BadRequestException(VOUCHER_ALREADY_USED_MESSAGE);
   }
   if (order.status === 'refunded') {
@@ -169,7 +185,9 @@ export async function bindVoucherOnOpen(
     where: {
       id: order.id,
       status: { in: ['pending', 'used'] },
+      usage: 'space',
       usedSessionId: null,
+      usedScanOrderId: null,
       // 退款占位（refund_no 非空）期间禁止绑定：退款可能已在渠道出款
       refundNo: null,
       // 有效期条件必须进原子更新：不能只靠上面的读校验（读与写之间券可能正好过期）

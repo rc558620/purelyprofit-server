@@ -157,6 +157,12 @@ export class ScanOrderingCloudPrintService {
     if (order.createdAtLabel) {
       lines.push(`下单时间：${order.createdAtLabel}<BR>`);
     }
+    if (order.noFurtherPayment) {
+      // 纯利宝团购券已线上支付：收银票展示来源与支付状态，不输出完整券码/手机号
+      lines.push('来源：纯利宝团购<BR>');
+      lines.push('支付状态：已支付<BR>');
+      lines.push('到店无需再收款<BR>');
+    }
     lines.push('--------------------------------<BR>');
     lines.push('商品明细<BR>');
     order.items.forEach((item) => {

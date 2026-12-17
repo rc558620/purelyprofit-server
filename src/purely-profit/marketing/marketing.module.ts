@@ -35,7 +35,9 @@ import { MarketingMemberLevelSettingsService } from './marketing-member-level-se
 import { MarketingMemberLevelSettingsStoreService } from './marketing-member-level-settings.store.service';
 import { MarketingOverviewService } from './marketing-overview.service';
 import { MarketingPointsRecordsService } from './marketing-points-records.service';
+import { MarketingPackageService } from './marketing-package.service';
 import { MarketingProductCategoriesService } from './marketing-product-categories.service';
+import { MarketingProductsCateringService } from './marketing-products-catering.service';
 import { MarketingProductsService } from './marketing-products.service';
 import { MarketingPromotionsService } from './marketing-promotions.service';
 import { MarketingRechargesService } from './marketing-recharges.service';
@@ -96,7 +98,9 @@ import { MarketingSharedService } from './marketing-shared.service';
     MarketingConsumptionsService,
     MarketingConsumptionLinkService,
     MarketingPromotionsService,
+    MarketingPackageService,
     MarketingProductCategoriesService,
+    MarketingProductsCateringService,
     MarketingProductsService,
     ClubMemberProfileService,
     ClubMemberLevelsService,

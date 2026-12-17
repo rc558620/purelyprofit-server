@@ -291,6 +291,59 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
     expect(createArgs.data).not.toHaveProperty('subMchId');
   });
 
+  it('零元订单选择微信支付：不走微信收银台，建单后直接结算并返回已支付券码', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    jest.spyOn(draftService, 'prepare').mockResolvedValue({
+      ...draftPlan,
+      draft: {
+        ...draftPlan.draft,
+        pricing: {
+          ...draftPlan.draft.pricing,
+          paidAmountFen: 0,
+          pointsDeductFen: 9900,
+          pointsUsed: 100,
+        },
+      },
+      paymentParams: undefined,
+      collectionIdentity: null,
+    } as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 906 }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      marketingCustomer: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      marketingPointsRecord: { create: jest.fn().mockResolvedValue({}) },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+    jest.spyOn(settlementService, 'completePayment').mockResolvedValue({
+      id: 'VC20261129000010',
+      orderNo: 'VC20261129000010',
+      status: 'pending',
+      voucherCode: 'V123456789',
+      amountFen: 0,
+    });
+
+    const result = await service.createVoucherOrder(currentContext, dto);
+
+    expect(settlementService.completePayment).toHaveBeenCalledWith(906, 0);
+    expect(result).toEqual({
+      id: 'VC20261129000010',
+      orderNo: 'VC20261129000010',
+      voucherCode: 'V123456789',
+      status: 'pending',
+      amountFen: 0,
+    });
+    expect(result).not.toHaveProperty('paymentParams');
+  });
+
   it('库存预留失败（并发抢走最后一件）时整单回滚，不产生订单', async () => {
     idempotencyService.normalizeKey.mockReturnValue(null);
     jest.spyOn(draftService, 'prepare').mockResolvedValue(draftPlan as never);
@@ -452,6 +505,111 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
     expect(tx.marketingCustomer.update).toHaveBeenCalledWith({
       where: { id: 3 },
       data: { points: { increment: 100 } },
+    });
+  });
+
+  it('餐饮套餐下单：同事务冻结用途、套餐版本、有效期与展开明细快照', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    const packageSnapshot = {
+      versionId: 5,
+      version: 2,
+      usage: 'scan_ordering' as const,
+      packageName: '双人套餐',
+      rightsDescription: '到店出示券码由店员核销',
+      personCount: 2,
+      validDays: 7,
+      originalAmountFen: 12800,
+      items: [
+        {
+          menuProductId: 12,
+          menuProductName: '招牌牛肉面',
+          categoryName: '主食',
+          basePriceFen: 2200,
+          specExtraAmountFen: 200,
+          unitPriceFen: 2400,
+          quantity: 2,
+          lineAmountFen: 4800,
+          sortOrder: 0,
+          specs: [
+            {
+              specOptionId: 11,
+              groupName: '份量',
+              name: '大份',
+              extraPriceFen: 200,
+              sortOrder: 0,
+            },
+          ],
+        },
+      ],
+    };
+    jest.spyOn(draftService, 'prepare').mockResolvedValue({
+      ...draftPlan,
+      draft: {
+        ...draftPlan.draft,
+        context: {
+          ...draftPlan.draft.context,
+          product: {
+            ...draftPlan.draft.context.product,
+            usage: 'scan_ordering',
+            packageVersion: 2,
+            packageSnapshot,
+          },
+        },
+        pricingBasisSnapshot: {
+          usage: 'scan_ordering',
+          packageVersionId: 5,
+          packageVersion: 2,
+        },
+      },
+    } as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 905 }),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+
+    await service.createVoucherOrder(currentContext, dto);
+
+    const createArgs = tx.clubVoucherOrder.create.mock.calls[0][0] as {
+      data: Record<string, unknown>;
+    };
+    expect(createArgs.data).toMatchObject({
+      usage: 'scan_ordering',
+      packageVersionId: 5,
+      packageVersion: 2,
+      packageName: '双人套餐',
+      rightsDescription: '到店出示券码由店员核销',
+      validDaysSnapshot: 7,
+      pricingBasisSnapshot: {
+        usage: 'scan_ordering',
+        packageVersionId: 5,
+      },
+      packageItems: {
+        create: [
+          expect.objectContaining({
+            menuProductId: 12,
+            quantityPerPack: 2,
+            purchaseQuantity: 2,
+            totalQuantity: 4,
+            unitOriginalPriceFen: 2400,
+            lineOriginalAmountFen: 9600,
+            specs: {
+              create: [
+                expect.objectContaining({
+                  specOptionId: 11,
+                  specOptionNameSnapshot: '大份',
+                }),
+              ],
+            },
+          }),
+        ],
+      },
     });
   });
 });

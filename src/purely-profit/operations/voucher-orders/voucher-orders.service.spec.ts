@@ -42,13 +42,29 @@ describe('VoucherOrdersService', () => {
 
     expect(prisma.clubVoucherOrder.updateMany).not.toHaveBeenCalled();
     const probeArgs = prisma.clubVoucherOrder.findMany.mock.calls[0][0] as {
-      where: { storeId: number; status: string; expiresAt: { lt: Date } };
+      where: {
+        storeId: number;
+        refundNo: string | null;
+        expiresAt: { lt: Date };
+        OR: Array<Record<string, unknown>>;
+      };
       select: { id: boolean };
       take: number;
     };
     expect(probeArgs.where.storeId).toBe(1);
-    expect(probeArgs.where.status).toBe('pending');
+    expect(probeArgs.where.refundNo).toBeNull();
     expect(probeArgs.where.expiresAt.lt).toBeInstanceOf(Date);
+    // 过期范围同时包含 pending 到期与顾客已确认但未履约的 used 券到期
+    expect(probeArgs.where.OR).toEqual([
+      { status: 'pending' },
+      {
+        status: 'used',
+        verifyAt: { not: null },
+        usedAt: null,
+        usedSessionId: null,
+        usedScanOrderId: null,
+      },
+    ]);
     expect(probeArgs.select).toEqual({ id: true });
     expect(probeArgs.take).toBe(EXPIRE_SCAN_BATCH_SIZE);
     expect(result).toEqual({
@@ -69,11 +85,25 @@ describe('VoucherOrdersService', () => {
     await service.listVoucherOrders(currentUser, { limit: 20, offset: 0 });
 
     const updateArgs = prisma.clubVoucherOrder.updateMany.mock.calls[0][0] as {
-      where: { id: { in: number[] }; status: string };
+      where: {
+        id: { in: number[] };
+        refundNo: string | null;
+        OR: Array<Record<string, unknown>>;
+      };
       data: { status: string };
     };
     expect(updateArgs.where.id).toEqual({ in: [11, 12] });
-    expect(updateArgs.where.status).toBe('pending');
+    expect(updateArgs.where.refundNo).toBeNull();
+    expect(updateArgs.where.OR).toEqual([
+      { status: 'pending' },
+      {
+        status: 'used',
+        verifyAt: { not: null },
+        usedAt: null,
+        usedSessionId: null,
+        usedScanOrderId: null,
+      },
+    ]);
     expect(updateArgs.data).toEqual({ status: 'expired' });
 
     // 翻转必须先于查询：否则「已过期」Tab 漏单、total 虚高、下一页 offset 漂移
@@ -270,6 +300,106 @@ describe('VoucherOrdersService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(prisma.clubVoucherOrder.update).not.toHaveBeenCalled();
     expect(prisma.clubVoucherOrder.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('餐饮门店列表与确认按 scan_ordering 用途隔离，返回餐饮套餐明细与点餐单号', async () => {
+    const { service, prisma, access } = await createVoucherOrdersTestService();
+    access.resolve.mockResolvedValue({
+      storeId: 2,
+      usage: 'scan_ordering' as const,
+    });
+    const createdAt = new Date('2026-12-15T02:00:00.000Z');
+    prisma.clubVoucherOrder.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          ...buildVoucherOrderListRow(8, createdAt),
+          usage: 'scan_ordering',
+          packageName: '双人套餐',
+          usedScanOrderId: 99,
+          usedAt: new Date('2026-12-15T03:00:00.000Z'),
+          usedByStaffName: '收银员',
+          usedScanOrder: { orderNo: 'SO-99' },
+          packageItems: [
+            {
+              id: 1,
+              menuProductNameSnapshot: '牛肉面',
+              categoryNameSnapshot: '主食',
+              imageUrlSnapshot: null,
+              quantityPerPack: 2,
+              purchaseQuantity: 2,
+              totalQuantity: 4,
+              unitOriginalPriceFen: 2000,
+              lineOriginalAmountFen: 8000,
+              sortOrder: 0,
+              specs: [
+                {
+                  specOptionId: 5,
+                  specGroupNameSnapshot: '口味',
+                  specOptionNameSnapshot: '微辣',
+                  extraPriceFen: 0,
+                  sortOrder: 0,
+                },
+              ],
+            },
+          ],
+        },
+      ]);
+    prisma.clubVoucherOrder.count.mockResolvedValue(1);
+
+    const result = await service.listVoucherOrders(currentUser, {
+      limit: 20,
+      offset: 0,
+    });
+
+    const listWhere = prisma.clubVoucherOrder.findMany.mock.calls[1][0] as {
+      where: { storeId: number; usage: string };
+    };
+    expect(listWhere.where.storeId).toBe(2);
+    expect(listWhere.where.usage).toBe('scan_ordering');
+    expect(result.items[0]).toMatchObject({
+      usage: 'scan_ordering',
+      packageName: '双人套餐',
+      usedScanOrderId: 99,
+      usedScanOrderNo: 'SO-99',
+      usedByStaffName: '收银员',
+      packageItems: [
+        {
+          menuProductName: '牛肉面',
+          quantityPerPack: 2,
+          purchaseQuantity: 2,
+          totalQuantity: 4,
+          lineOriginalAmountFen: 8000,
+          specs: [
+            {
+              specGroupName: '口味',
+              specOptionName: '微辣',
+            },
+          ],
+        },
+      ],
+    });
+
+    prisma.clubVoucherOrder.findFirst.mockResolvedValue(
+      buildUnconfirmedOrder(),
+    );
+    prisma.clubVoucherOrder.updateMany.mockResolvedValue({ count: 1 });
+    await service.confirmVoucherOrder(currentUser, 'VO-1');
+    const confirmWhere = prisma.clubVoucherOrder.findFirst.mock.calls[0][0] as {
+      where: Record<string, unknown>;
+    };
+    expect(confirmWhere.where).toMatchObject({
+      orderNo: 'VO-1',
+      storeId: 2,
+      usage: 'scan_ordering',
+    });
+    const updateWhere = prisma.clubVoucherOrder.updateMany.mock.calls[0][0] as {
+      where: Record<string, unknown>;
+    };
+    expect(updateWhere.where).toMatchObject({
+      storeId: 2,
+      usage: 'scan_ordering',
+    });
   });
 
   describe('列表游标分页（3-A-1 试点）', () => {

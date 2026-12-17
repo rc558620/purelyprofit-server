@@ -93,6 +93,68 @@ export class QueryVoucherOrdersDto {
   cursor?: string;
 }
 
+/** 餐饮固定套餐明细规格快照（仅展示） */
+export class VoucherOrderPackageItemSpecDto {
+  /** 规格选项 ID 快照 */
+  @ApiProperty({ description: '规格选项 ID 快照' })
+  specOptionId!: number;
+
+  /** 规格组名称快照 */
+  @ApiProperty({ description: '规格组名称快照', nullable: true })
+  specGroupName!: string | null;
+
+  /** 规格选项名称快照 */
+  @ApiProperty({ description: '规格选项名称快照' })
+  specOptionName!: string;
+
+  /** 规格加价（分） */
+  @ApiProperty({ description: '规格加价（分）' })
+  extraPriceFen!: number;
+}
+
+/** 餐饮固定套餐明细快照（每份数量与购买份数分开，总量由后端计算） */
+export class VoucherOrderPackageItemDto {
+  /** 明细行 ID（快照行主键） */
+  @ApiProperty({ description: '明细行 ID' })
+  id!: number;
+
+  /** 菜品名称快照 */
+  @ApiProperty({ description: '菜品名称快照' })
+  menuProductName!: string;
+
+  /** 菜品分类名称快照 */
+  @ApiProperty({ description: '菜品分类名称快照', nullable: true })
+  categoryName!: string | null;
+
+  /** 菜品图片快照 */
+  @ApiProperty({ description: '菜品图片快照', nullable: true })
+  imageUrl!: string | null;
+
+  /** 每份套餐数量（单份口径） */
+  @ApiProperty({ description: '每份套餐数量（单份口径）' })
+  quantityPerPack!: number;
+
+  /** 购买份数 */
+  @ApiProperty({ description: '购买份数' })
+  purchaseQuantity!: number;
+
+  /** 展开总量（每份数量 × 购买份数，后端计算） */
+  @ApiProperty({ description: '展开总量（每份数量 × 购买份数）' })
+  totalQuantity!: number;
+
+  /** 单份原价（分） */
+  @ApiProperty({ description: '单份原价（分）' })
+  unitOriginalPriceFen!: number;
+
+  /** 行原价合计（分） */
+  @ApiProperty({ description: '行原价合计（分）' })
+  lineOriginalAmountFen!: number;
+
+  /** 固定规格快照 */
+  @ApiProperty({ type: [VoucherOrderPackageItemSpecDto] })
+  specs!: VoucherOrderPackageItemSpecDto[];
+}
+
 /** 商家端团购券订单列表项 */
 export class VoucherOrderListItemDto {
   /** 业务订单号 */
@@ -139,6 +201,41 @@ export class VoucherOrderListItemDto {
   @ApiProperty({ description: '订单状态：pending/used/refunded/expired' })
   status!: 'pending' | 'used' | 'refunded' | 'expired';
 
+  /** 券用途：space=空间/非餐饮券，scan_ordering=餐饮扫码点餐固定套餐券 */
+  @ApiProperty({
+    description:
+      '券用途：space=空间/非餐饮券，scan_ordering=餐饮扫码点餐固定套餐券',
+    enum: ['space', 'scan_ordering'],
+  })
+  usage!: 'space' | 'scan_ordering';
+
+  /** 餐饮套餐名称快照（非餐饮/历史券为 null） */
+  @ApiProperty({ description: '餐饮套餐名称快照', nullable: true })
+  packageName!: string | null;
+
+  /** 餐饮固定套餐明细快照（非餐饮/历史券为空数组） */
+  @ApiProperty({ type: [VoucherOrderPackageItemDto] })
+  packageItems!: VoucherOrderPackageItemDto[];
+
+  /** 绑定的餐饮扫码点餐单 ID（与空间会话互斥） */
+  @ApiProperty({ description: '绑定的餐饮扫码点餐单 ID', nullable: true })
+  usedScanOrderId!: number | null;
+
+  /** 关联的餐饮扫码点餐单号（未核销绑定为 null） */
+  @ApiProperty({ description: '关联的餐饮扫码点餐单号', nullable: true })
+  usedScanOrderNo!: string | null;
+
+  /** 餐饮核销时间 ISO（未核销为 null） */
+  @ApiProperty({
+    description: '餐饮核销时间 ISO（未核销为 null）',
+    nullable: true,
+  })
+  usedAt!: string | null;
+
+  /** 餐饮核销操作员姓名快照 */
+  @ApiProperty({ description: '餐饮核销操作员姓名', nullable: true })
+  usedByStaffName!: string | null;
+
   /** 绑定的空间会话 ID（used 且为空 = 已核销未开台，商家仍可拒绝/开台） */
   @ApiProperty({
     description: '绑定的空间会话 ID（used 且为空 = 已核销未开台）',
@@ -148,6 +245,13 @@ export class VoucherOrderListItemDto {
   /** 下单时间 ISO */
   @ApiProperty({ description: '下单时间 ISO' })
   createdAt!: string;
+
+  /** 有效期截止时间 ISO（无有效期为 null） */
+  @ApiProperty({
+    description: '有效期截止时间 ISO（无有效期为 null）',
+    nullable: true,
+  })
+  expiresAt!: string | null;
 
   /** 确认时间 ISO（未确认为 null） */
   @ApiProperty({ description: '确认时间 ISO（未确认为 null）' })

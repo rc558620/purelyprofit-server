@@ -1,4 +1,8 @@
-import type { Prisma, ScanOrderStatus } from '@prisma/client';
+import type {
+  Prisma,
+  ScanOrderPaymentStatus,
+  ScanOrderStatus,
+} from '@prisma/client';
 import type { OrderDiscountItem } from '../../../purely-club/scan-ordering/club-scan-ordering-order.mapper';
 
 /** 状态流转后用于实时推送的订单快照查询字段（含取餐号与叫号/取餐时间）。 */
@@ -74,6 +78,12 @@ export interface ScanOrderingOrderDetailPayload {
   pickupNumberLabel: string | null;
   /** 是否为手工补录单（录入订单补账：无优惠清单、取餐号前端展示「-」、时间为录入时间） */
   manualEntry?: boolean;
+  /** 支付状态（券核销单固定已支付，卡面展示「已支付」） */
+  paymentStatus?: ScanOrderPaymentStatus;
+  /** 手工补录来源渠道（chunlibao=纯利宝团购券核销单） */
+  sourceChannel?: string | null;
+  /** 纯利宝团购券核销单关联的购券订单号（不输出完整券码/手机号） */
+  voucherOrderNo?: string | null;
   /** 后端金额汇总。 */
   amountSummary: ScanOrderingOrderAmountSummary;
   /** 订单商品明细。 */
@@ -172,6 +182,14 @@ export interface ScanOrderingOrderListItem {
   tableName: string;
   /** 订单状态。 */
   status: ScanOrderStatus;
+  /** 支付状态（券核销单固定已支付，卡面展示「已支付」） */
+  paymentStatus?: ScanOrderPaymentStatus;
+  /** 是否手工补录单（含纯利宝团购券核销单），用于前端展示「录入单/团购」标识 */
+  manualEntry?: boolean;
+  /** 手工补录来源渠道（chunlibao=纯利宝团购券核销单） */
+  sourceChannel?: string | null;
+  /** 纯利宝团购券核销单关联的购券订单号（不输出完整券码/手机号） */
+  voucherOrderNo?: string | null;
   /** 创建时间。 */
   createdAt: string;
   /** 后端金额汇总。 */

@@ -9,6 +9,10 @@ import {
 } from '../payments/club-payment-channels.constants';
 import type { ClubVoucherOrderStatusValue } from './club-voucher-orders.types';
 import { encodeClubCursor } from '../shared/club-keyset-cursor.util';
+import {
+  isVoucherOverdue,
+  type VoucherOrderFulfillmentState,
+} from './club-voucher-order-expiry.helper';
 
 /** 状态 → 展示文案 */
 export const STATUS_LABEL_MAP: Record<string, string> = {
@@ -153,20 +157,19 @@ export const VOUCHER_ORDER_SORT_MAP: Record<string, VoucherOrderSortSpec> = {
 };
 
 /**
- * 展示态派生：pending 且已过有效期 → expired。
+ * 展示态派生：pending 或「仅顾客确认未履约」的 used 且已过有效期 → expired。
  *
  * 读路径不再写库（过期翻转由 `club-voucher-order-expiry` 定时任务承担），
  * 但「过期券不可用」的语义由核销 / 退款链路各自按 `expiresAt` 独立拦截，
- * 因此这里只做展示口径派生，与定时任务的条件完全一致（status=pending 且 expiresAt<now）。
+ * 因此这里只做展示口径派生，与定时任务的条件完全一致。
  */
 export const deriveVoucherOrderStatus = (
   status: string,
   expiresAt: Date | null,
   now: Date,
+  fulfillment: VoucherOrderFulfillmentState = {},
 ): string =>
-  status === 'pending' && expiresAt !== null && expiresAt < now
-    ? 'expired'
-    : status;
+  isVoucherOverdue(status, expiresAt, now, fulfillment) ? 'expired' : status;
 
 /** 时间格式：YYYY-MM-DD HH:mm（上海时区固定偏移） */
 export const formatDateTime = (date: Date): string => {
@@ -206,6 +209,8 @@ export type VoucherOrderListItem = {
   createdAt: Date;
   /** 退款占位（存在即「退款处理中」，此时券不可核销） */
   refundNo: string | null;
+  /** 券用途：历史行 / 测试构造兜底 space */
+  usage?: string | null;
 };
 
 /** 状态值守卫（兜底返回 pending） */
@@ -239,6 +244,10 @@ export const toListItem = (
   paidAmountFen: order.paidAmountFen,
   status: toStatusValue(order.status),
   statusLabel: STATUS_LABEL_MAP[order.status] ?? order.status,
+  usage:
+    order.usage === 'scan_ordering'
+      ? ('scan_ordering' as const)
+      : ('space' as const),
   storeName,
   image: image || undefined,
   expireDate: order.expiresAt ? formatDate(order.expiresAt) : undefined,
@@ -265,6 +274,7 @@ export const toDetailDto = (
     expiresAt: Date | null;
     createdAt: Date;
     refundNo: string | null;
+    usage?: string | null;
     paymentChannel: string;
     verifyAt: Date | null;
     usedAt: Date | null;
@@ -275,16 +285,78 @@ export const toDetailDto = (
     pointsUsed: number;
     remark: string | null;
     breakdownItems: Prisma.JsonValue | null;
+    usedScanOrderId?: number | null;
+    usedScanOrder?: { orderNo: string } | null;
+    usedByStaffName?: string | null;
+    packageVersion?: number | null;
+    packageName?: string | null;
+    rightsDescription?: string | null;
+    validDaysSnapshot?: number | null;
+    packageItems?: Array<{
+      menuProductId: number;
+      menuProductNameSnapshot: string;
+      categoryNameSnapshot: string | null;
+      imageUrlSnapshot: string | null;
+      quantityPerPack: number;
+      purchaseQuantity: number;
+      totalQuantity: number;
+      unitOriginalPriceFen: number;
+      lineOriginalAmountFen: number;
+      sortOrder: number;
+      specs?: Array<{
+        specOptionId: number;
+        specGroupNameSnapshot: string | null;
+        specOptionNameSnapshot: string;
+        extraPriceFen: number;
+        sortOrder: number;
+      }> | null;
+    }> | null;
   },
   storeName: string,
   image: string,
+  usedStoreName?: string,
+  usedScanOrderNo?: string,
 ) => {
   const base = toListItem(order, storeName, image);
+  const packageItems = (order.packageItems ?? []).map((item) => ({
+    menuProductId: String(item.menuProductId),
+    menuProductName: item.menuProductNameSnapshot,
+    ...(item.categoryNameSnapshot
+      ? { categoryName: item.categoryNameSnapshot }
+      : {}),
+    ...(item.imageUrlSnapshot ? { imageUrl: item.imageUrlSnapshot } : {}),
+    quantityPerPack: item.quantityPerPack,
+    purchaseQuantity: item.purchaseQuantity,
+    totalQuantity: item.totalQuantity,
+    unitPriceFen: item.unitOriginalPriceFen,
+    lineAmountFen: item.lineOriginalAmountFen,
+    sortOrder: item.sortOrder,
+    specs: (item.specs ?? []).map((spec) => ({
+      specOptionId: String(spec.specOptionId),
+      name: spec.specOptionNameSnapshot,
+      ...(spec.specGroupNameSnapshot
+        ? { groupName: spec.specGroupNameSnapshot }
+        : {}),
+      extraPriceFen: spec.extraPriceFen,
+      sortOrder: spec.sortOrder,
+    })),
+  }));
+  const packageOriginalAmountFen =
+    packageItems.length > 0
+      ? packageItems.reduce((sum, item) => sum + item.lineAmountFen, 0)
+      : undefined;
   return {
     ...base,
     verifyAt: order.verifyAt ? formatDateTime(order.verifyAt) : undefined,
     usedAt: order.usedAt ? formatDateTime(order.usedAt) : undefined,
-    usedStoreName: undefined,
+    usedStoreName,
+    ...(order.usedScanOrderId != null
+      ? { usedScanOrderId: order.usedScanOrderId }
+      : {}),
+    ...(usedScanOrderNo ? { usedScanOrderNo } : {}),
+    ...(order.usedByStaffName
+      ? { usedByStaffName: order.usedByStaffName }
+      : {}),
     refundAt: order.refundAt ? formatDateTime(order.refundAt) : undefined,
     refundAmountFen: order.refundAmountFen ?? undefined,
     // 返还积分数：退款时原路返还给顾客（前端仅展示，不做计算）
@@ -297,6 +369,24 @@ export const toDetailDto = (
     remark: order.remark ?? undefined,
     // 优惠拆解展示行：优先取落库快照（与服务详情页一致），历史订单降级为汇总三行
     breakdownItems: toDetailBreakdownItems(order),
+    ...(order.usage === 'scan_ordering'
+      ? {
+          ...(order.packageVersion != null
+            ? { packageVersion: order.packageVersion }
+            : {}),
+          ...(order.packageName ? { packageName: order.packageName } : {}),
+          ...(order.rightsDescription
+            ? { rightsDescription: order.rightsDescription }
+            : {}),
+          ...(order.validDaysSnapshot != null
+            ? { validDaysSnapshot: order.validDaysSnapshot }
+            : {}),
+          ...(packageItems.length > 0 ? { packageItems } : {}),
+          ...(packageOriginalAmountFen !== undefined
+            ? { packageOriginalAmountFen }
+            : {}),
+        }
+      : {}),
   };
 };
 

@@ -108,9 +108,17 @@ export class SalesRecordResponseDto {
 
   @ApiPropertyOptional({
     example: 'meituanVoucher',
-    enum: ['meituan', 'eleme', 'meituanVoucher', 'douyin', 'dianping', 'other'],
+    enum: [
+      'meituan',
+      'eleme',
+      'meituanVoucher',
+      'douyin',
+      'dianping',
+      'other',
+      'chunlibao',
+    ],
     description:
-      '手工补录：来源渠道（美团外卖/饿了么/美团团购/抖音团购/大众点评/其他平台）',
+      '手工补录：来源渠道（美团外卖/饿了么/美团团购/抖音团购/大众点评/其他平台/纯利宝团购）',
   })
   sourceChannel?:
     | 'meituan'
@@ -118,7 +126,8 @@ export class SalesRecordResponseDto {
     | 'meituanVoucher'
     | 'douyin'
     | 'dianping'
-    | 'other';
+    | 'other'
+    | 'chunlibao';
 
   @ApiPropertyOptional({
     example: 4,
@@ -172,7 +181,8 @@ export class SalesRecordResponseDto {
   @ApiPropertyOptional({
     enum: StaffRole,
     example: 'staff',
-    description: '开台操作员角色（owner=老板/manager=店长/staff=收银员）；无开台信息时为 null',
+    description:
+      '开台操作员角色（owner=老板/manager=店长/staff=收银员）；无开台信息时为 null',
     nullable: true,
   })
   openOperatorRole?: StaffRole | null;

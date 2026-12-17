@@ -85,6 +85,25 @@ describe('ClubVoucherRefundReconcileService', () => {
     ]);
   });
 
+  it('过期券 CLOSED 人工告警展示 CLOSED，不误报 ABNORMAL 且计入 manual', async () => {
+    const { service, alertService } = buildService({
+      rows: [{ id: 1, orderNo: 'VC1' }],
+      outcomes: { 1: 'manual_closed' },
+    });
+
+    const summary = await service.reconcile();
+
+    expect(summary.manual).toBe(1);
+    expect(alertService.send).toHaveBeenCalledTimes(1);
+    const alert = alertService.send.mock.calls[0][0] as {
+      title: string;
+      content: string;
+    };
+    expect(alert.title).toContain('已关闭');
+    expect(alert.content).toContain('状态 CLOSED');
+    expect(alert.content).not.toContain('ABNORMAL');
+  });
+
   it('单笔失败只影响该笔，其余订单继续收敛', async () => {
     const { service, alertService } = buildService({
       outcomes: { 221: 'settled' },

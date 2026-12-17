@@ -9,6 +9,8 @@ export interface DatabaseConfig {
   poolConnectionTimeoutMs: number;
   /** 单条 SQL 语句超时（毫秒），防止单条慢查询无限占用连接池连接 */
   statementTimeoutMs: number;
+  /** 获取行锁的最长等待（毫秒），超时快速失败，避免慢锁把连接池拖空 */
+  lockTimeoutMs: number;
   /** PostgreSQL 侧 max_connections 配置值，集群模式据此调整每 worker 的 poolMax */
   pgMaxConnections: number;
 }
@@ -53,7 +55,7 @@ export interface InfrastructureConfig {
 export function resolveDatabaseConfig(): DatabaseConfig {
   return {
     url: process.env.DATABASE_URL,
-    poolMax: parseIntValue(process.env.DATABASE_POOL_MAX, 20),
+    poolMax: parseIntValue(process.env.DATABASE_POOL_MAX, 12),
     poolMin: parseIntValue(process.env.DATABASE_POOL_MIN, 5),
     poolIdleTimeoutMs: parseIntValue(
       process.env.DATABASE_POOL_IDLE_TIMEOUT_MS,
@@ -68,6 +70,8 @@ export function resolveDatabaseConfig(): DatabaseConfig {
       process.env.DATABASE_STATEMENT_TIMEOUT_MS,
       10000,
     ),
+    /** 行锁等待超时（毫秒），防止锁竞争把连接池连接长时间占满 */
+    lockTimeoutMs: parseIntValue(process.env.DATABASE_LOCK_TIMEOUT_MS, 5000),
     /**
      * PostgreSQL 侧 max_connections 配置值。
      * 集群模式下 PrismaService 会据此自动调整每 worker 的 poolMax，

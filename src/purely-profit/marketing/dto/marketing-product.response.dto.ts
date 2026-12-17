@@ -10,7 +10,9 @@ import {
 import {
   type MarketingProductBillingModeValue,
   type MarketingProductTypeValue,
+  type VoucherUsageValue,
 } from '../marketing.utils';
+import { MarketingProductPackageItemDto } from './marketing-product-package.dto';
 
 /**
  * 自动计算费率入参：售价 + 时长 → 元/小时 或 元/次
@@ -132,6 +134,32 @@ export class MarketingProductDto {
 
   @ApiProperty({ example: 'service', description: '商品类型：service/voucher' })
   type: MarketingProductTypeValue;
+
+  @ApiProperty({
+    example: 'scan_ordering',
+    enum: ['space', 'scan_ordering'],
+    description:
+      '券用途：space=空间/非餐饮团购券，scan_ordering=餐饮扫码点餐固定套餐券',
+  })
+  usage: VoucherUsageValue;
+
+  @ApiProperty({
+    example: 1,
+    description: '当前套餐模板版本（0 表示未配置固定套餐）',
+  })
+  packageVersion: number;
+
+  @ApiProperty({
+    example: 128,
+    description: '每份套餐菜品原价合计（元，后端按当前版本快照计算）',
+  })
+  packageOriginalAmount: number;
+
+  @ApiProperty({
+    type: [MarketingProductPackageItemDto],
+    description: '当前套餐模板明细（非套餐商品为空数组）',
+  })
+  packageItems: MarketingProductPackageItemDto[];
 
   @ApiPropertyOptional({ example: 7, description: '团购券有效天数' })
   validDays?: number;

@@ -37,6 +37,8 @@ describe('ClubSelfOrderingSessionBridgeService', () => {
     spaceSession: { update: jest.fn(), findUnique: jest.fn() },
     /** 库存写路径统一走批量读商品行 */
     product: { findMany: jest.fn(), update: jest.fn() },
+    /** 扫码点餐预留量查询：默认无预留 */
+    scanOrderingMenuProduct: { findMany: jest.fn().mockResolvedValue([]) },
     inventoryAdjustmentLog: { createMany: jest.fn() },
     // 客存冻结聚合：默认无冻结量，未开启 frozen 的门店行为不变
     custodyOrder: { groupBy: jest.fn().mockResolvedValue([]) },

@@ -7,6 +7,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClubOrderPromotionsService } from '../orders/club-order-promotions.service';
 import { ClubVoucherOrderContextService } from './club-voucher-order-context.service';
+import { ClubVoucherOrderContextInput } from './club-voucher-order-context.service';
 
 describe('ClubVoucherOrderContextService', () => {
   const STORE_ID = 7;
@@ -16,6 +17,8 @@ describe('ClubVoucherOrderContextService', () => {
   const prismaService = {
     marketingCustomer: { findFirst: jest.fn() },
     marketingProduct: { findFirst: jest.fn() },
+    marketingProductPackageVersion: { findFirst: jest.fn() },
+    scanOrderingMenuProduct: { findMany: jest.fn() },
   };
 
   let service: ClubVoucherOrderContextService;
@@ -104,5 +107,196 @@ describe('ClubVoucherOrderContextService', () => {
       balance: 50,
     });
     expect(prismaService.marketingCustomer.findFirst).toHaveBeenCalledTimes(2);
+  });
+
+  const buildVoucherContext = (businessMode: 'general' | 'catering') =>
+    ({
+      user: {
+        id: MY_USER_ID,
+        phone: MY_PHONE,
+      },
+      store: { id: STORE_ID, name: '测试门店', businessMode },
+    }) as unknown as ClubVoucherOrderContextInput;
+
+  const mockVoucherProduct = (overrides: Record<string, unknown> = {}) => ({
+    id: 21,
+    name: '双人套餐',
+    price: 8800,
+    originalPrice: 12800,
+    costPrice: null,
+    image: null,
+    stock: 10,
+    personCount: 1,
+    validDays: 30,
+    type: 'voucher',
+    usage: 'scan_ordering',
+    packageVersion: 1,
+    category: { name: '套餐' },
+    ...overrides,
+  });
+
+  const mockPackageVersion = () => ({
+    id: 5,
+    version: 1,
+    packageName: '双人套餐',
+    rightsDescription: '到店出示券码由店员核销',
+    personCount: 2,
+    validDays: 7,
+    originalAmountFen: 12800,
+    items: [
+      {
+        menuProductId: 12,
+        menuProductNameSnapshot: '招牌牛肉面',
+        categoryNameSnapshot: '主食',
+        quantity: 2,
+        basePriceFen: 2200,
+        specExtraAmountFen: 200,
+        unitPriceFen: 2400,
+        lineAmountFen: 4800,
+        sortOrder: 0,
+        specs: [
+          {
+            specOptionId: 11,
+            specGroupNameSnapshot: '份量',
+            specOptionNameSnapshot: '大份',
+            extraPriceFen: 200,
+            sortOrder: 0,
+          },
+        ],
+      },
+    ],
+  });
+
+  const mockMenuProduct = () => ({
+    id: 12,
+    storeId: STORE_ID,
+    name: '招牌牛肉面',
+    basePrice: 2200,
+    isActive: true,
+    deletedAt: null,
+    category: {
+      id: 1,
+      storeId: STORE_ID,
+      name: '主食',
+      isActive: true,
+      deletedAt: null,
+    },
+    specGroups: [
+      {
+        id: 2,
+        name: '份量',
+        selectionType: 'single',
+        minSelections: 1,
+        maxSelections: 1,
+        isActive: true,
+        sortOrder: 0,
+        options: [
+          {
+            id: 11,
+            name: '大份',
+            extraPrice: 200,
+            isActive: true,
+            sortOrder: 0,
+          },
+        ],
+      },
+    ],
+  });
+
+  it('餐饮门店：冻结套餐版本快照，人数与有效期取快照口径', async () => {
+    prismaService.marketingCustomer.findFirst.mockResolvedValue({
+      id: 1,
+      balance: 0,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValue(
+      mockVoucherProduct(),
+    );
+    prismaService.marketingProductPackageVersion.findFirst.mockResolvedValue(
+      mockPackageVersion(),
+    );
+    prismaService.scanOrderingMenuProduct.findMany.mockResolvedValue([
+      mockMenuProduct(),
+    ]);
+
+    const context = await service.resolveContext(
+      buildVoucherContext('catering'),
+      {
+        storeId: STORE_ID,
+        productId: 21,
+      },
+    );
+
+    expect(context.product).toMatchObject({
+      usage: 'scan_ordering',
+      packageVersion: 1,
+      personCount: 2,
+      validDays: 7,
+    });
+    expect(context.product.packageSnapshot?.versionId).toBe(5);
+    expect(context.product.packageSnapshot?.items).toHaveLength(1);
+  });
+
+  it('餐饮门店：商品用途为非餐饮/空间券时按商品不存在拦截', async () => {
+    prismaService.marketingCustomer.findFirst.mockResolvedValue({
+      id: 1,
+      balance: 0,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValue(
+      mockVoucherProduct({ usage: 'space' }),
+    );
+
+    await expect(
+      service.resolveContext(buildVoucherContext('catering'), {
+        storeId: STORE_ID,
+        productId: 21,
+      }),
+    ).rejects.toThrow('商品不存在或已下架');
+    expect(
+      prismaService.marketingProductPackageVersion.findFirst,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('餐饮门店：套餐模板版本缺失时明确提示套餐不可售', async () => {
+    prismaService.marketingCustomer.findFirst.mockResolvedValue({
+      id: 1,
+      balance: 0,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValue(
+      mockVoucherProduct(),
+    );
+    prismaService.marketingProductPackageVersion.findFirst.mockResolvedValue(
+      null,
+    );
+
+    await expect(
+      service.resolveContext(buildVoucherContext('catering'), {
+        storeId: STORE_ID,
+        productId: 21,
+      }),
+    ).rejects.toThrow('套餐内容暂不可售，请稍后重试');
+  });
+
+  it('非餐饮门店：spaces 用途团购券可购买，不会加载餐饮套餐快照', async () => {
+    prismaService.marketingCustomer.findFirst.mockResolvedValue({
+      id: 1,
+      balance: 0,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValue(
+      mockVoucherProduct({ usage: 'space', packageVersion: 0 }),
+    );
+
+    const context = await service.resolveContext(
+      buildVoucherContext('general'),
+      {
+        storeId: STORE_ID,
+        productId: 21,
+      },
+    );
+
+    expect(context.product.usage).toBe('space');
+    expect(context.product.packageSnapshot).toBeNull();
+    expect(
+      prismaService.marketingProductPackageVersion.findFirst,
+    ).not.toHaveBeenCalled();
   });
 });

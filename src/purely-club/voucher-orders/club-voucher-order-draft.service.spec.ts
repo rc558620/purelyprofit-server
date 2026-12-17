@@ -10,6 +10,7 @@ import type { ClubWechatJsapiService } from '../payments/club-wechat-jsapi.servi
 import type { ClubWechatOpenidService } from '../payments/club-wechat-openid.service';
 import type { ClubVoucherOrderContextService } from './club-voucher-order-context.service';
 import type { CreateClubVoucherOrderDto } from './dto/club-voucher-order.dto';
+import { buildVoucherOrderQuoteVersion } from './club-voucher-order-quote.helper';
 import {
   ClubVoucherOrderDraftService,
   type VoucherOrderDraftPreparation,
@@ -76,6 +77,7 @@ describe('ClubVoucherOrderDraftService 预下单收款主体', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    breakdownService.build.mockReturnValue([]);
     clubPaymentModeService.isManualConfirmPaidAllowed.mockResolvedValue(false);
     openidService.resolveOpenid.mockResolvedValue('openid-1');
     jsapiService.resolvePayableTargetOrThrow.mockResolvedValue({
@@ -145,6 +147,17 @@ describe('ClubVoucherOrderDraftService 预下单收款主体', () => {
     expect(plan.collectionIdentity).toBeNull();
   });
 
+  it('实付 0 元选择微信支付：不预下单、不落商户号，由服务端直接结算', async () => {
+    stubDraft({ pricing: { paidAmountFen: 0 } } as never);
+
+    const plan = await service.prepare(currentContext, dto);
+
+    expect(jsapiService.resolvePayableTargetOrThrow).not.toHaveBeenCalled();
+    expect(jsapiService.createJsapiPaymentParams).not.toHaveBeenCalled();
+    expect(plan.paymentParams).toBeUndefined();
+    expect(plan.collectionIdentity).toBeNull();
+  });
+
   it('解析不到 openid 时不调起真实支付，同样不落商户号', async () => {
     openidService.resolveOpenid.mockResolvedValue(null);
     stubDraft();
@@ -154,5 +167,145 @@ describe('ClubVoucherOrderDraftService 预下单收款主体', () => {
     expect(jsapiService.resolvePayableTargetOrThrow).not.toHaveBeenCalled();
     expect(plan.paymentParams).toBeUndefined();
     expect(plan.collectionIdentity).toBeNull();
+  });
+
+  const buildCateringContext = (perPackQuantity: number) => ({
+    store: { id: 11, name: '测试门店' },
+    customer: { id: 3, balance: 100_000 },
+    clubUserId: 7,
+    phone: '13800000000',
+    product: {
+      id: 21,
+      name: '双人套餐',
+      categoryName: '套餐',
+      price: 8800,
+      originalPrice: 12800,
+      costPrice: null,
+      image: null,
+      stock: 10,
+      personCount: 2,
+      validDays: 7,
+      usage: 'scan_ordering' as const,
+      packageVersion: 2,
+      packageSnapshot: {
+        versionId: 5,
+        version: 2,
+        usage: 'scan_ordering' as const,
+        packageName: '双人套餐',
+        rightsDescription: '到店出示券码由店员核销',
+        personCount: 2,
+        validDays: 7,
+        originalAmountFen: 12800,
+        items: [
+          {
+            menuProductId: 12,
+            menuProductName: '招牌牛肉面',
+            categoryName: '主食',
+            basePriceFen: 2200,
+            specExtraAmountFen: 200,
+            unitPriceFen: 2400,
+            quantity: perPackQuantity,
+            lineAmountFen: 2400 * perPackQuantity,
+            sortOrder: 0,
+            specs: [
+              {
+                specOptionId: 11,
+                groupName: '份量',
+                name: '大份',
+                extraPriceFen: 200,
+                sortOrder: 0,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  const buildCateringPricing = () => ({
+    originalAmountFen: 25600,
+    discountAmountFen: 8000,
+    paidAmountFen: 17600,
+    pointsDeductFen: 0,
+    pointsUsed: 0,
+    memberAmountFen: 17600,
+    afterDiscountAmountFen: 17600,
+    reduceFen: 0,
+    reduceRules: [],
+    promotionDiscountFen: 8000,
+    promotionType: 'discount',
+    promotionTag: '餐饮折扣',
+    discountRate: 80,
+    memberDiscountRate: null,
+    memberWins: false,
+  });
+
+  it('餐饮套餐：按购买份数展开超过单行数量上限时拒绝，不进入算价', async () => {
+    contextService.resolveContext.mockResolvedValue(buildCateringContext(20));
+    quotaService.assertAvailableForOrder.mockResolvedValue(undefined);
+
+    await expect(
+      service.prepare(currentContext, {
+        ...dto,
+        quantity: 50,
+        paymentMethod: 'balance',
+      } as unknown as CreateClubVoucherOrderDto),
+    ).rejects.toThrow('单个菜品数量超过 999 上限');
+    expect(contextService.resolvePricing).not.toHaveBeenCalled();
+  });
+
+  it('餐饮套餐：冻结定价依据快照，人数默认取套餐快照人数', async () => {
+    const pricing = buildCateringPricing();
+    contextService.resolveContext.mockResolvedValue(buildCateringContext(2));
+    quotaService.assertAvailableForOrder.mockResolvedValue(undefined);
+    contextService.resolvePricing.mockResolvedValue(pricing);
+    const quoteVersion = buildVoucherOrderQuoteVersion({
+      storeId: 11,
+      productId: 21,
+      productPrice: 8800,
+      packageVersionId: 5,
+      packageVersion: 2,
+      quantity: 2,
+      personCount: 2,
+      usePoints: false,
+      pricing,
+    });
+
+    const plan = await service.prepare(currentContext, {
+      ...dto,
+      quantity: 2,
+      paymentMethod: 'balance',
+      quoteVersion,
+    } as unknown as CreateClubVoucherOrderDto);
+
+    expect(plan.draft.personCount).toBe(2);
+    expect(plan.draft.pricingBasisSnapshot).toMatchObject({
+      usage: 'scan_ordering',
+      packageVersionId: 5,
+      packageVersion: 2,
+      packageOriginalAmountFen: 12800,
+      validDaysSnapshot: 7,
+      priceFen: 8800,
+      originalPriceFen: 12800,
+      paidAmountFen: 17600,
+      quantity: 2,
+      personCount: 2,
+    });
+  });
+
+  it('餐饮套餐库存不足（售罄）时拒绝购买', async () => {
+    const context = buildCateringContext(1);
+    context.product.stock = 0;
+    contextService.resolveContext.mockResolvedValue(context);
+    quotaService.assertAvailableForOrder.mockResolvedValue(undefined);
+    contextService.resolvePricing.mockResolvedValue(buildCateringPricing());
+
+    await expect(
+      service.prepare(currentContext, {
+        ...dto,
+        quantity: 1,
+        paymentMethod: 'balance',
+      } as unknown as CreateClubVoucherOrderDto),
+    ).rejects.toThrow('商品库存不足');
   });
 });

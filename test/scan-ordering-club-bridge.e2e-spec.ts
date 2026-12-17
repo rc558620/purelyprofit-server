@@ -28,6 +28,7 @@ import { ScanOrderingOrderRejectService } from '../src/purely-profit/operations/
 import { ScanOrderingOrderRefundWechatService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-order-refund-wechat.service';
 import { ScanOrderingRefundTransitionService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-refund-transition.service';
 import { ScanOrderingRefundRealtimeService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-refund-realtime.service';
+import { ScanOrderingVoucherRevocationService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-voucher-revocation.service';
 import { ScanOrderingOrderTransitionEngineService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-order-transition.service';
 import { ScanOrderingOrderStockService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-order-stock.service';
 import { MembershipDowngradeService } from '../src/purely-profit/member/platform-membership/membership-downgrade.service';
@@ -51,11 +52,12 @@ describe('ScanOrdering → SaleOrder bridge (e2e, real database)', () => {
   const createdStoreIds: number[] = [];
   const createdUserIds: number[] = [];
 
+  const envConfig = new ConfigService();
   const configService = {
     get: (key: string): unknown => {
       switch (key) {
         case 'database.url':
-          return process.env.DATABASE_URL;
+          return envConfig.get<string>('DATABASE_URL');
         case 'database.poolMax':
           return 5;
         case 'database.poolMin':
@@ -165,6 +167,16 @@ describe('ScanOrdering → SaleOrder bridge (e2e, real database)', () => {
         {
           provide: ScanOrderingPickupNumberService,
           useValue: pickupNumberService,
+        },
+        {
+          provide: ScanOrderingVoucherRevocationService,
+          useValue: {
+            findBoundVoucher: jest.fn().mockResolvedValue(null),
+            isExpired: jest.fn().mockReturnValue(false),
+            resolveOperator: jest.fn().mockResolvedValue(null),
+            revokeInTransaction: jest.fn(),
+            applyPostCommit: jest.fn().mockResolvedValue(undefined),
+          },
         },
         {
           provide: ClubPaymentLockService,

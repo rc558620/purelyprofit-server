@@ -14,6 +14,10 @@ import type {
 } from './club-voucher-order-context.service';
 import { buildVoucherCode } from './club-voucher-order-code.utils';
 import {
+  buildVoucherPackageOrderItemCreates,
+  type ClubVoucherPackageSnapshot,
+} from './club-voucher-order-package.helper';
+import {
   CLUB_VOUCHER_GUEST_TYPE,
   CLUB_VOUCHER_PLATFORM,
 } from './club-voucher-orders.types';
@@ -98,6 +102,10 @@ export interface BuildVoucherOrderCreateInputParams {
    * 建单即落库，支付回调携带权威商户号时会覆盖它。
    */
   collectionIdentity?: VoucherOrderCollectionIdentity | null;
+  /** 餐饮固定套餐模板快照：存在时冻结用途/版本/明细/有效期并生成订单明细快照 */
+  packageSnapshot?: ClubVoucherPackageSnapshot | null;
+  /** 餐饮固定套餐定价依据快照 */
+  pricingBasisSnapshot?: Prisma.InputJsonValue | null;
 }
 
 /** 组装 unpaid 草稿订单的落库入参 */
@@ -142,6 +150,23 @@ export function buildVoucherOrderCreateInput(
         }
       : {}),
     status: 'unpaid',
+    ...(params.packageSnapshot
+      ? {
+          usage: 'scan_ordering' as const,
+          packageVersionId: params.packageSnapshot.versionId,
+          packageVersion: params.packageSnapshot.version,
+          packageName: params.packageSnapshot.packageName,
+          rightsDescription: params.packageSnapshot.rightsDescription,
+          validDaysSnapshot: params.packageSnapshot.validDays,
+          pricingBasisSnapshot: params.pricingBasisSnapshot ?? {},
+          packageItems: {
+            create: buildVoucherPackageOrderItemCreates(
+              params.packageSnapshot,
+              params.quantity,
+            ),
+          },
+        }
+      : {}),
   };
 }
 

@@ -343,4 +343,29 @@ describe('ClubScanOrderingMenuQueryService', () => {
     expect(prisma.scanOrderingMenuProduct.findMany).not.toHaveBeenCalled();
     expect(prisma.scanOrderingSpecOption.findMany).not.toHaveBeenCalled();
   });
+
+  it('同一门店同一菜单版本第二次请求命中本地最终响应缓存', async () => {
+    const first = await service.getMenu(user, 9);
+    const getJsonCallsAfterFirst = redisService.getJson.mock.calls.length;
+    const categoryCallsAfterFirst =
+      prisma.scanOrderingMenuCategory.findMany.mock.calls.length;
+
+    const second = await service.getMenu(user, 9);
+
+    expect(second).toBe(first);
+    expect(redisService.getJson.mock.calls.length).toBe(getJsonCallsAfterFirst);
+    expect(prisma.scanOrderingMenuCategory.findMany.mock.calls.length).toBe(
+      categoryCallsAfterFirst,
+    );
+  });
+
+  it('菜单版本变化后不复用旧版本的本地最终响应缓存', async () => {
+    const first = await service.getMenu(user, 9);
+    redisService.get.mockResolvedValue('version-2');
+
+    const second = await service.getMenu(user, 9);
+
+    expect(second).not.toBe(first);
+    expect(prisma.scanOrderingMenuCategory.findMany).toHaveBeenCalledTimes(2);
+  });
 });

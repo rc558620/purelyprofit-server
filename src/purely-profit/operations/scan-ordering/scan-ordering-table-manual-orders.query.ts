@@ -10,7 +10,31 @@ export interface ManualEntryOrderRow {
   totalAmount: number;
   guestCount: number | null;
   createdAt: Date;
+  /** 手工补录来源渠道（chunlibao=纯利宝团购券核销单） */
+  sourceChannel: string | null;
+  /** 纯利宝团购券核销单关联的购券订单号 */
+  voucherOrderNo: string | null;
 }
+
+/** 从手工补录元数据读取来源渠道与购券单号（不读取券码/手机号） */
+const readVoucherMeta = (
+  metadata: unknown,
+): { sourceChannel: string | null; voucherOrderNo: string | null } => {
+  const meta =
+    metadata && typeof metadata === 'object'
+      ? (metadata as Record<string, unknown>)
+      : null;
+  const sourceChannel =
+    typeof meta?.sourceChannel === 'string' && meta.sourceChannel.trim() !== ''
+      ? meta.sourceChannel.trim()
+      : null;
+  const voucherOrderNo =
+    typeof meta?.voucherOrderNo === 'string' &&
+    meta.voucherOrderNo.trim() !== ''
+      ? meta.voucherOrderNo.trim()
+      : null;
+  return { sourceChannel, voucherOrderNo };
+};
 
 /**
  * 一次性拉取各桌手工补录单，按桌台分组返回；覆盖全部桌台（含无扫码会话的空桌，
@@ -51,6 +75,7 @@ export const loadManualEntryOrdersByTable = async (
         guestCount: true,
         createdAt: true,
         tableId: true,
+        manualEntryMetadata: true,
       },
     }),
     prisma.saleOrder.findMany({
@@ -67,12 +92,16 @@ export const loadManualEntryOrdersByTable = async (
         guestCount: true,
         createdAt: true,
         diningTableId: true,
+        sourceChannel: true,
       },
     }),
   ]);
   for (const order of newManualOrders) {
     if (order.tableId === null) continue;
     const list = grouped.get(order.tableId) ?? [];
+    const { sourceChannel, voucherOrderNo } = readVoucherMeta(
+      order.manualEntryMetadata,
+    );
     list.push({
       id: order.id,
       orderNo: order.orderNo,
@@ -81,6 +110,8 @@ export const loadManualEntryOrdersByTable = async (
       totalAmount: order.payableAmount,
       guestCount: order.guestCount,
       createdAt: order.createdAt,
+      sourceChannel,
+      voucherOrderNo,
     });
     grouped.set(order.tableId, list);
   }
@@ -101,6 +132,8 @@ export const loadManualEntryOrdersByTable = async (
       totalAmount: order.totalRevenue,
       guestCount: order.guestCount,
       createdAt: order.createdAt,
+      sourceChannel: order.sourceChannel ?? null,
+      voucherOrderNo: null,
     });
     grouped.set(order.diningTableId, list);
   }

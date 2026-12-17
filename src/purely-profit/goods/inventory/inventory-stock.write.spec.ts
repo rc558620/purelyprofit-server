@@ -198,6 +198,35 @@ describe('inventory-stock.write', () => {
     expect(logCreate).not.toHaveBeenCalled();
   });
 
+  it('executeInventoryManualAdjustment 盘点调低库存低于扫码预留量时拒绝并回滚', async () => {
+    const {
+      transaction,
+      queryRaw,
+      menuReservedFindMany,
+      productUpdate,
+      logCreate,
+    } = createTransaction();
+    queryRaw.mockResolvedValue([{ id: 101, name: '可口可乐 330ml', stock: 1 }]);
+    menuReservedFindMany.mockResolvedValue([
+      { productId: 101, reservedQuantity: 1 },
+    ]);
+
+    await expect(
+      executeInventoryManualAdjustment(transaction, {
+        storeId: 18,
+        productId: 101,
+        operatorStaffId: 8,
+        targetStock: 0,
+        mode: 'set',
+        adjustType: 'manual',
+        note: '盘点修正',
+      }),
+    ).rejects.toThrow(/扫码点餐预留量 1/);
+
+    expect(productUpdate).not.toHaveBeenCalled();
+    expect(logCreate).not.toHaveBeenCalled();
+  });
+
   it('executeInventoryManualAdjustment 调整后库存不低于客存冻结量时放行', async () => {
     const {
       transaction,
@@ -350,6 +379,59 @@ describe('inventory-stock.write', () => {
   });
 
   /** 商品被软删 / 跨门店时，进货与销售主链路跳过而非整单失败 */
+  it('商品被扫码点餐预留时普通销售不能扣走预留库存', async () => {
+    const {
+      transaction,
+      queryRaw,
+      menuReservedFindMany,
+      productUpdate,
+      logCreateMany,
+    } = createTransaction();
+    queryRaw.mockResolvedValue([{ id: 101, name: '可口可乐 330ml', stock: 1 }]);
+    menuReservedFindMany.mockResolvedValue([
+      { productId: 101, reservedQuantity: 1 },
+    ]);
+
+    await expect(
+      recordInventorySaleDeduction(transaction, {
+        storeId: 18,
+        saleOrderId: 66,
+        operatorStaffId: 8,
+        items: [{ productId: 101, quantity: 1 }],
+      }),
+    ).rejects.toThrow(/库存不足/);
+
+    expect(productUpdate).not.toHaveBeenCalled();
+    expect(logCreateMany).not.toHaveBeenCalled();
+  });
+
+  it('商品扣减扫码预留后仍有可用库存时普通销售正常扣减', async () => {
+    const {
+      transaction,
+      queryRaw,
+      menuReservedFindMany,
+      productUpdate,
+      logCreateMany,
+    } = createTransaction();
+    queryRaw.mockResolvedValue([{ id: 101, name: '可口可乐 330ml', stock: 2 }]);
+    menuReservedFindMany.mockResolvedValue([
+      { productId: 101, reservedQuantity: 1 },
+    ]);
+
+    await recordInventorySaleDeduction(transaction, {
+      storeId: 18,
+      saleOrderId: 66,
+      operatorStaffId: 8,
+      items: [{ productId: 101, quantity: 1 }],
+    });
+
+    expect(productUpdate).toHaveBeenCalledWith({
+      where: { id: 101 },
+      data: { stock: { increment: -1 } },
+    });
+    expect(logCreateMany).toHaveBeenCalledTimes(1);
+  });
+
   it('recordInventorySaleDeduction 会跳过不存在的商品', async () => {
     const { transaction, queryRaw, productUpdate, logCreateMany } =
       createTransaction();

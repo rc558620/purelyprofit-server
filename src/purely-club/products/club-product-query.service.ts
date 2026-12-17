@@ -30,8 +30,14 @@ export class ClubProductQueryService {
       return this.findActiveByStore({ ...params, keyword });
     }
 
-    const cacheKey =
-      await this.clubProductCacheService.buildListCacheKey(params);
+    const cacheKey = await this.clubProductCacheService.buildListCacheKey({
+      storeId: params.storeId,
+      categoryId: params.categoryId,
+      cursor: params.cursor,
+      take: params.take,
+      usage: params.usage,
+      type: params.type,
+    });
     const cached = await this.clubProductCacheService.readList(cacheKey);
     if (cached) {
       return cached;
@@ -53,10 +59,13 @@ export class ClubProductQueryService {
   async getActiveDetailByStore(
     storeId: number,
     productId: number,
+    scope?: { usage?: 'space' | 'scan_ordering'; type?: 'voucher' },
   ): Promise<ClubProductRecord | null> {
+    const scopeKey = `usage:${scope?.usage ?? 'all'}:type:${scope?.type ?? 'all'}`;
     const cacheKey = await this.clubProductCacheService.buildDetailCacheKey(
       storeId,
       productId,
+      scopeKey,
     );
     // undefined = 未命中；null = 负缓存命中（确认不存在），无需回源
     const cached = await this.clubProductCacheService.readDetailEntry(cacheKey);
@@ -69,6 +78,8 @@ export class ClubProductQueryService {
         id: productId,
         storeId,
         isActive: true,
+        ...(scope?.usage ? { usage: scope.usage } : {}),
+        ...(scope?.type ? { type: scope.type } : {}),
       },
       select: clubProductSelect,
     });
@@ -83,11 +94,13 @@ export class ClubProductQueryService {
   private findActiveByStore(
     params: ListActiveProductsParams,
   ): Promise<ClubProductRecord[]> {
-    const { storeId, categoryId, cursor, take, keyword } = params;
+    const { storeId, categoryId, cursor, take, keyword, usage, type } = params;
     return this.prisma.marketingProduct.findMany({
       where: {
         storeId,
         isActive: true,
+        ...(usage ? { usage } : {}),
+        ...(type ? { type } : {}),
         ...(categoryId ? { categoryId } : {}),
         // 游标分页：仅取 id 小于上一页末尾 id 的数据，保证翻页不重不漏
         ...(cursor ? { id: { lt: cursor } } : {}),

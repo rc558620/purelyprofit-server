@@ -150,6 +150,44 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
     });
   });
 
+  it('读接口不写库：顾客已确认核销但未履约且已过期的 used 单派生为 expired', async () => {
+    const overdue = buildRow(11, {
+      status: 'used',
+      verifyAt: new Date(1_700_000_000_000),
+      usedAt: null,
+      usedSessionId: null,
+      usedScanOrderId: null,
+      expiresAt: new Date(1_700_000_000_000),
+    });
+    prismaService.clubVoucherOrder.findMany.mockResolvedValue([overdue]);
+
+    const result = await service.listVoucherOrders(buildContext(), {});
+
+    expect(prismaService.clubVoucherOrder.updateMany).not.toHaveBeenCalled();
+    expect(result.items[0]).toMatchObject({
+      status: 'expired',
+      statusLabel: '已过期',
+    });
+  });
+
+  it('店员已完成履约的 used 券即使过有效期也不派生为 expired', async () => {
+    const fulfilled = buildRow(12, {
+      status: 'used',
+      verifyAt: new Date(1_700_000_000_000),
+      usedAt: new Date(1_700_000_000_000),
+      usedScanOrderId: 88,
+      expiresAt: new Date(1_700_000_000_000),
+    });
+    prismaService.clubVoucherOrder.findMany.mockResolvedValue([fulfilled]);
+
+    const result = await service.listVoucherOrders(buildContext(), {});
+
+    expect(result.items[0]).toMatchObject({
+      status: 'used',
+      statusLabel: '已使用',
+    });
+  });
+
   it('详情读同样不写库，过期券返回 expired', async () => {
     prismaService.clubVoucherOrder.findFirst.mockResolvedValue(
       buildRow(3, {
@@ -232,5 +270,103 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
       }),
     ).rejects.toThrow('cursor 格式不合法');
     expect(prismaService.clubVoucherOrder.findMany).not.toHaveBeenCalled();
+  });
+
+  it('列表返回券用途，历史/测试行缺失 usage 时兜底 space', async () => {
+    prismaService.clubVoucherOrder.findMany.mockResolvedValue([
+      buildRow(9, { usage: 'scan_ordering' }),
+      buildRow(10),
+    ]);
+
+    const result = await service.listVoucherOrders(buildContext(), {});
+
+    expect(result.items[0].usage).toBe('scan_ordering');
+    expect(result.items[1].usage).toBe('space');
+  });
+
+  it('餐饮详情返回冻结套餐明细、原价合计、绑定结果与核销经办人', async () => {
+    prismaService.clubVoucherOrder.findFirst.mockResolvedValue(
+      buildRow(8, {
+        usage: 'scan_ordering',
+        packageVersion: 2,
+        packageName: '双人套餐',
+        rightsDescription: '到店出示券码由店员核销',
+        validDaysSnapshot: 7,
+        usedScanOrderId: 18,
+        usedScanOrder: { orderNo: 'SO20261215143000001' },
+        usedByStaffName: '店长小李',
+        paymentChannel: 'balance',
+        usedStoreId: 11,
+        refundAmountFen: null,
+        pointsDeductFen: 0,
+        pointsUsed: 0,
+        remark: null,
+        breakdownItems: null,
+        packageItems: [
+          {
+            menuProductId: 12,
+            menuProductNameSnapshot: '招牌牛肉面',
+            categoryNameSnapshot: '主食',
+            imageUrlSnapshot: null,
+            quantityPerPack: 2,
+            purchaseQuantity: 2,
+            totalQuantity: 4,
+            unitOriginalPriceFen: 2400,
+            lineOriginalAmountFen: 9600,
+            sortOrder: 0,
+            specs: [
+              {
+                specOptionId: 11,
+                specGroupNameSnapshot: '份量',
+                specOptionNameSnapshot: '大份',
+                extraPriceFen: 200,
+                sortOrder: 0,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    prismaService.store.findMany.mockResolvedValue([
+      { id: 11, name: '望京店' },
+    ]);
+
+    const detail = await service.getVoucherOrderDetail(buildContext(), 'VO8');
+
+    expect(detail).toMatchObject({
+      usage: 'scan_ordering',
+      usedStoreName: '望京店',
+      usedScanOrderNo: 'SO20261215143000001',
+      packageVersion: 2,
+      packageName: '双人套餐',
+      rightsDescription: '到店出示券码由店员核销',
+      validDaysSnapshot: 7,
+      usedScanOrderId: 18,
+      usedByStaffName: '店长小李',
+      packageOriginalAmountFen: 9600,
+      packageItems: [
+        {
+          menuProductId: '12',
+          menuProductName: '招牌牛肉面',
+          categoryName: '主食',
+          quantityPerPack: 2,
+          purchaseQuantity: 2,
+          totalQuantity: 4,
+          unitPriceFen: 2400,
+          lineAmountFen: 9600,
+          sortOrder: 0,
+          specs: [
+            {
+              specOptionId: '11',
+              name: '大份',
+              groupName: '份量',
+              extraPriceFen: 200,
+              sortOrder: 0,
+            },
+          ],
+        },
+      ],
+    });
   });
 });

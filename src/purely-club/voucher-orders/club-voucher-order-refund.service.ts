@@ -9,6 +9,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import type { ClubVoucherOrder, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClubWechatRefundService } from '../payments/club-wechat-refund.service';
+import { isBalancePaymentChannel } from '../payments/club-payment-channels.constants';
 import { ScanOrderingRealtimeService } from '../scan-ordering/scan-ordering-realtime.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
 import {
@@ -18,20 +19,24 @@ import {
 import {
   CLUB_VOUCHER_ORDER_NOT_FOUND_MESSAGE,
   CLUB_VOUCHER_REFUND_NOT_ALLOWED_MESSAGE,
+  CLUB_VOUCHER_REFUND_PROCESSING_MESSAGE,
   CLUB_VOUCHER_REFUND_USED_SESSION_MESSAGE,
 } from './club-voucher-orders.constants';
 import { publishVoucherRefunded } from './club-voucher-refund-realtime.helper';
 import { runRefundSettlement } from './club-voucher-order-refund-orchestrator.helper';
+import { settleRefundTerminal } from './club-voucher-order-refund-settlement.helper';
 import {
   reloadSettledSnapshot,
   toRejectResult,
   toRefundResult,
   toSettledSnapshot,
 } from './club-voucher-order-refund-result.helper';
+import { startWechatRefundWithClaimedSlot } from './club-voucher-order-wechat-refund.helper';
 import type {
   ClubVoucherMerchantRejectResult,
   ClubVoucherRefundResult,
   RefundOrchestrationDeps,
+  RefundRun,
 } from './club-voucher-order-refund.types';
 
 @Injectable()
@@ -103,9 +108,75 @@ export class ClubVoucherOrderRefundService {
         name: params.rejectedByStaffName,
         role: params.rejectedByStaffRole,
       },
+      // 用户端核销后不再提供退款入口，允许商家在团购订单页继续拒绝退款
+      allowUserVerifiedUsed: true,
     });
 
     return toRejectResult(await reloadSettledSnapshot(this.prisma, order.id));
+  }
+
+  /**
+   * 核销撤销且原券已过期时的原路退款续跑：
+   * 关单事务已原子解绑并写入 refundNo 占位（状态回 pending），此处按原支付渠道
+   * （余额当场落终态 / 微信发起并分派结果）继续，绝不重新占位或重复发起。
+   * 失败时保留占位交由中断退款补偿任务收敛。
+   */
+  async continueRevokedExpiredRefund(params: {
+    orderId: number;
+    refundNo: string;
+    reason: string;
+    logLabel: string;
+  }): Promise<void> {
+    const order = await this.prisma.clubVoucherOrder.findUnique({
+      where: { id: params.orderId },
+    });
+    if (
+      !order ||
+      order.refundNo !== params.refundNo ||
+      (order.status !== 'pending' && order.status !== 'used')
+    ) {
+      return;
+    }
+
+    const conflict = clubVoucherError(
+      CLUB_VOUCHER_ERROR_CODE.STATUS_ORDER_PROCESSING,
+      CLUB_VOUCHER_REFUND_PROCESSING_MESSAGE,
+    );
+
+    // 余额渠道或实付 0 元订单无需调用微信退款，直接本地落终态回补积分/库存
+    if (
+      isBalancePaymentChannel(order.paymentChannel) ||
+      order.paidAmountFen <= 0
+    ) {
+      const channel = isBalancePaymentChannel(order.paymentChannel)
+        ? 'balance'
+        : 'wechat';
+      await settleRefundTerminal(this.prisma, order, {
+        orderId: order.id,
+        orderNo: order.orderNo,
+        paidAmountFen: order.paidAmountFen,
+        channel,
+        refundNo: params.refundNo,
+        slotClaimed: true,
+        conflict,
+      });
+      const latest = await reloadSettledSnapshot(this.prisma, order.id);
+      publishVoucherRefunded(this.realtimeService, order.storeId, latest);
+      return;
+    }
+
+    const run: RefundRun = {
+      order,
+      refundNo: params.refundNo,
+      options: {
+        reason: params.reason,
+        logLabel: params.logLabel,
+        conflict,
+      },
+    };
+    await startWechatRefundWithClaimedSlot(this.orchestrationDeps(), run);
+    const latest = await reloadSettledSnapshot(this.prisma, order.id);
+    publishVoucherRefunded(this.realtimeService, order.storeId, latest);
   }
 
   /** 取单：找不到统一抛「订单不存在」，避免把「不属于自己」与「状态不允许」混报 */

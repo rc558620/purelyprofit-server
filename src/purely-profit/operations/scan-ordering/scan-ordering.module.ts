@@ -35,6 +35,7 @@ import { ScanOrderingRefundRealtimeService } from './scan-ordering-refund-realti
 import { ScanOrderingRefundNotifyHandler } from './scan-ordering-refund-notify.handler';
 import { ScanOrderingAcceptanceExpirationService } from './scan-ordering-acceptance-expiration.service';
 import { ScanOrderingOrderRefundBalanceService } from './scan-ordering-order-refund-balance.service';
+import { ScanOrderingVoucherRevocationService } from './scan-ordering-voucher-revocation.service';
 import { ScanOrderingRefundStockRestoreService } from './scan-ordering-refund-stock-restore.service';
 import { ScanOrderingOrderStateMachineService } from './scan-ordering-order-machine.service';
 import { ScanOrderingOrderStockService } from './scan-ordering-order-stock.service';
@@ -47,6 +48,7 @@ import { ScanOrderingMenuSpecService } from './scan-ordering-menu-spec.service';
 import { ScanOrderingMenuStockService } from './scan-ordering-menu-stock.service';
 import { ScanOrderingMenuQueryService } from './scan-ordering-menu-query.service';
 import { ScanOrderingSessionArchiveService } from './scan-ordering-session-archive.service';
+import { ScanOrderingManualRoundArchiveService } from './scan-ordering-manual-round-archive.service';
 import { ConfigService } from '@nestjs/config';
 import { ScanOrderingPrintSettingsService } from './scan-ordering-print-settings.service';
 import { ScanOrderingTableQrPosterService } from './scan-ordering-table-qr-poster.service';
@@ -107,6 +109,7 @@ import { ScanOrderingPrintDispatchService } from './scan-ordering-print-dispatch
     ScanOrderingRefundNotifyHandler,
     ScanOrderingAcceptanceExpirationService,
     ScanOrderingOrderRefundBalanceService,
+    ScanOrderingVoucherRevocationService,
     ScanOrderingRefundStockRestoreService,
     ScanOrderingOrderTransitionEngineService,
     ScanOrderingOrderStockService,
@@ -120,6 +123,7 @@ import { ScanOrderingPrintDispatchService } from './scan-ordering-print-dispatch
     ScanOrderingMenuQueryService,
     ScanOrderingMenuService,
     ScanOrderingSessionArchiveService,
+    ScanOrderingManualRoundArchiveService,
     ScanOrderingPrintSettingsService,
     ScanOrderingTableQrPosterService,
     ScanOrderingPrintDataService,
@@ -146,6 +150,7 @@ import { ScanOrderingPrintDispatchService } from './scan-ordering-print-dispatch
   exports: [
     ScanOrderingPricingService,
     ScanOrderingSessionArchiveService,
+    ScanOrderingManualRoundArchiveService,
     // 打印通道基础设施（云/USB/代理/ESC-POS）：供空间管理（general 业态）打印域复用
     FeiePrintService,
     UsbPrintService,

@@ -6,6 +6,7 @@ import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { ScanOrderingRealtimeService } from '../../../purely-club/scan-ordering/scan-ordering-realtime.service';
 import { ClubVoucherOrderRefundService } from '../../../purely-club/voucher-orders/club-voucher-order-refund.service';
 import { VoucherOrdersService } from './voucher-orders.service';
+import { VoucherOrderAccessService } from './voucher-order-access.service';
 
 /** 列表查询用到的 Prisma 委托 mock */
 export interface VoucherOrderPrismaMock {
@@ -25,6 +26,8 @@ export interface VoucherOrdersTestHarness {
   realtime: { publishVoucherOrderConfirmed: jest.Mock };
   /** 退款核心链路：拒单入口只做前置守卫，真正的幂等返回由它决定 */
   refund: { rejectVoucherOrderByMerchant: jest.Mock };
+  /** 门店业态访问裁决（默认非餐饮空间券） */
+  access: { resolve: jest.Mock };
 }
 
 /** 当前登录用户：服务内只透传给权限服务，用空对象即可 */
@@ -50,6 +53,11 @@ export const createVoucherOrdersTestService =
       resolveSingleStoreId: jest.fn().mockResolvedValue(1),
       findOperatorStaffIdForStore: jest.fn().mockResolvedValue(null),
     };
+    const access = {
+      resolve: jest
+        .fn()
+        .mockResolvedValue({ storeId: 1, usage: 'space' as const }),
+    };
     const refund = { rejectVoucherOrderByMerchant: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -64,6 +72,7 @@ export const createVoucherOrdersTestService =
           },
         },
         { provide: CommerceAccessService, useValue: commerceAccess },
+        { provide: VoucherOrderAccessService, useValue: access },
         { provide: ScanOrderingRealtimeService, useValue: realtime },
         {
           provide: ClubVoucherOrderRefundService,
@@ -77,6 +86,7 @@ export const createVoucherOrdersTestService =
       prisma,
       realtime,
       refund,
+      access,
     };
   };
 
@@ -92,9 +102,36 @@ export interface FakeListRow {
   quantity: number;
   remark: string | null;
   paidAmountFen: number;
+  usage: 'space' | 'scan_ordering';
+  packageName: string | null;
+  packageItems: Array<{
+    id: number;
+    menuProductNameSnapshot: string;
+    categoryNameSnapshot: string | null;
+    imageUrlSnapshot: string | null;
+    quantityPerPack: number;
+    purchaseQuantity: number;
+    totalQuantity: number;
+    unitOriginalPriceFen: number;
+    lineOriginalAmountFen: number;
+    sortOrder: number;
+    specs: Array<{
+      specOptionId: number;
+      specGroupNameSnapshot: string | null;
+      specOptionNameSnapshot: string;
+      extraPriceFen: number;
+      sortOrder: number;
+    }>;
+  }>;
   status: string;
   usedSessionId: number | null;
+  usedScanOrderId: number | null;
+  usedAt: Date | null;
+  usedByStaffName: string | null;
+  usedScanOrder: { orderNo: string } | null;
   createdAt: Date;
+  /** 有效期截止时间（无有效期为空） */
+  expiresAt: Date | null;
   confirmedAt: Date | null;
   verifyAt: Date | null;
   confirmedByStaffName: string | null;
@@ -121,9 +158,17 @@ export const buildVoucherOrderListRow = (
   quantity: 1,
   remark: null,
   paidAmountFen: 1000,
+  usage: 'space',
+  packageName: null,
+  packageItems: [],
   status: 'pending',
   usedSessionId: null,
+  usedScanOrderId: null,
+  usedAt: null,
+  usedByStaffName: null,
+  usedScanOrder: null,
   createdAt,
+  expiresAt: null,
   confirmedAt: null,
   verifyAt: null,
   confirmedByStaffName: null,

@@ -4,6 +4,7 @@ import type {
   MarketingPointsChangeTypeValue,
   MarketingProductSortValue,
   MarketingPromotionStatus,
+  VoucherUsageValue,
 } from './marketing.utils';
 
 export interface MarketingCustomerRow {
@@ -100,6 +101,27 @@ export interface MarketingProductCategoryRow {
   updatedAt: Date;
 }
 
+export interface MarketingProductPackageItemSpecRow {
+  specOptionId: number;
+  specGroupName: string | null;
+  specOptionName: string;
+  extraPriceFen: number;
+  sortOrder: number;
+}
+
+export interface MarketingProductPackageItemRow {
+  menuProductId: number;
+  menuProductName: string;
+  categoryName: string | null;
+  specOptionIds: number[];
+  specNames: string[];
+  specs: MarketingProductPackageItemSpecRow[];
+  quantity: number;
+  unitPriceFen: number;
+  lineAmountFen: number;
+  sortOrder: number;
+}
+
 export interface MarketingProductRow {
   id: number;
   storeId: number;
@@ -119,6 +141,14 @@ export interface MarketingProductRow {
   unit: string | null;
   /** 商品类型：service=服务商品 voucher=团购券商品 */
   type: 'service' | 'voucher';
+  /** 券用途：space=空间/非餐饮团购券，scan_ordering=餐饮固定套餐券 */
+  usage: VoucherUsageValue;
+  /** 当前套餐模板版本（0=未配置固定套餐） */
+  packageVersion: number;
+  /** 当前套餐每份菜品原价合计（分） */
+  packageOriginalAmountFen: number;
+  /** 当前套餐模板明细快照（金额：分） */
+  packageItems: MarketingProductPackageItemRow[];
   /** 团购券有效天数（type=voucher 时生效） */
   validDays: number | null;
   /** 开台计费方式（type=voucher 时生效）：items=纯消费 timed=纯计时 mixed=混合 countdown=倒计时 */
@@ -198,4 +228,5 @@ export interface MarketingProductListQueryInput {
   storeId: number;
   categoryId?: number;
   sortBy?: MarketingProductSortValue;
+  usage?: VoucherUsageValue;
 }

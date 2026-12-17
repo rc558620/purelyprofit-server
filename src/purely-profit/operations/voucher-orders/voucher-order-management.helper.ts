@@ -16,6 +16,7 @@ import {
 import type {
   QueryVoucherOrdersDto,
   VoucherOrderListItemDto,
+  VoucherOrderPackageItemDto,
 } from './dto/voucher-order-management.dto';
 import {
   VoucherOrderStatusFilter,
@@ -172,12 +173,45 @@ export const VOUCHER_ORDER_MANAGE_LIST_SELECT = {
   guestPhone: true,
   categoryName: true,
   productName: true,
+  usage: true,
+  packageName: true,
   quantity: true,
+  personCount: true,
   remark: true,
   paidAmountFen: true,
   status: true,
   usedSessionId: true,
+  usedScanOrderId: true,
+  usedAt: true,
+  usedByStaffName: true,
+  usedScanOrder: { select: { orderNo: true } },
+  packageItems: {
+    select: {
+      id: true,
+      menuProductNameSnapshot: true,
+      categoryNameSnapshot: true,
+      imageUrlSnapshot: true,
+      quantityPerPack: true,
+      purchaseQuantity: true,
+      totalQuantity: true,
+      unitOriginalPriceFen: true,
+      lineOriginalAmountFen: true,
+      sortOrder: true,
+      specs: {
+        select: {
+          specOptionId: true,
+          specGroupNameSnapshot: true,
+          specOptionNameSnapshot: true,
+          extraPriceFen: true,
+          sortOrder: true,
+        },
+        orderBy: { sortOrder: 'asc' },
+      },
+    },
+    orderBy: { sortOrder: 'asc' },
+  },
   createdAt: true,
+  expiresAt: true,
   confirmedAt: true,
   verifyAt: true,
   confirmedByStaffName: true,
@@ -270,23 +304,26 @@ export const buildTimeRange = (
 export const buildVoucherOrderListWhere = (
   storeId: number,
   query: QueryVoucherOrdersDto,
+  usage: 'space' | 'scan_ordering',
 ): Prisma.ClubVoucherOrderWhereInput => {
   const timeRange = buildTimeRange(query);
   return {
     storeId,
+    usage,
     // 未支付草稿单（用户弃付）不进商家端列表：与用户端列表口径一致
     status: { in: [...MERCHANT_VISIBLE_STATUSES] },
     ...(query.status && query.status !== VoucherOrderStatusFilter.ALL
       ? { status: query.status }
       : {}),
     ...(timeRange ? { createdAt: timeRange } : {}),
-    // 关键词搜索：匹配订单号、买家姓名、券码（与前端搜索框契约一致）。
+    // 关键词搜索：匹配订单号、买家姓名、买家电话、券码（与前端搜索框契约一致）。
     // 这里的 OR 与游标条件的 OR 不同层：游标条件由调用方包进 AND，避免互相覆盖。
     ...(query.keyword
       ? {
           OR: [
             { orderNo: { contains: query.keyword, mode: 'insensitive' } },
             { guestName: { contains: query.keyword, mode: 'insensitive' } },
+            { guestPhone: { contains: query.keyword, mode: 'insensitive' } },
             { voucherCode: { contains: query.keyword, mode: 'insensitive' } },
           ],
         }
@@ -295,6 +332,26 @@ export const buildVoucherOrderListWhere = (
 };
 
 /** 订单实体 → 列表项（时间为 ISO 字符串，金额保持分单位） */
+const toPackageItemDto = (
+  item: VoucherOrderManageListRow['packageItems'][number],
+): VoucherOrderPackageItemDto => ({
+  id: item.id,
+  menuProductName: item.menuProductNameSnapshot,
+  categoryName: item.categoryNameSnapshot,
+  imageUrl: item.imageUrlSnapshot,
+  quantityPerPack: item.quantityPerPack,
+  purchaseQuantity: item.purchaseQuantity,
+  totalQuantity: item.totalQuantity,
+  unitOriginalPriceFen: item.unitOriginalPriceFen,
+  lineOriginalAmountFen: item.lineOriginalAmountFen,
+  specs: item.specs.map((spec) => ({
+    specOptionId: spec.specOptionId,
+    specGroupName: spec.specGroupNameSnapshot,
+    specOptionName: spec.specOptionNameSnapshot,
+    extraPriceFen: spec.extraPriceFen,
+  })),
+});
+
 export const toListItem = (
   row: VoucherOrderManageListRow,
 ): VoucherOrderListItemDto => {
@@ -307,12 +364,20 @@ export const toListItem = (
     categoryName: row.categoryName,
     productName: row.productName,
     productImage: row.product.image,
+    usage: row.usage,
+    packageName: row.packageName,
+    packageItems: row.packageItems.map(toPackageItemDto),
     quantity: row.quantity,
     remark: row.remark,
     paidAmountFen: row.paidAmountFen,
     status: row.status as VoucherOrderListItemDto['status'],
     usedSessionId: row.usedSessionId,
+    usedScanOrderId: row.usedScanOrderId,
+    usedScanOrderNo: row.usedScanOrder?.orderNo ?? null,
+    usedAt: row.usedAt?.toISOString() ?? null,
+    usedByStaffName: row.usedByStaffName,
     createdAt: row.createdAt.toISOString(),
+    expiresAt: row.expiresAt?.toISOString() ?? null,
     confirmedAt: row.confirmedAt?.toISOString() ?? null,
     verifyAt: row.verifyAt?.toISOString() ?? null,
     confirmedByStaffName: row.confirmedByStaffName,

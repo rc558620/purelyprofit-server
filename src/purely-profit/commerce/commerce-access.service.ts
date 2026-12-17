@@ -47,6 +47,35 @@ export class CommerceAccessService {
     return requestedStoreId ?? manageableStoreId;
   }
 
+  /**
+   * 解析当前登录态所属门店并校验同时具备全部指定权限（AND 语义）。
+   *
+   * 用于按业态动态决定权限组合的场景（例如餐饮团购订单写操作需同时满足查看与操作权限）。
+   */
+  resolveSingleStoreIdWithAllPermissions(
+    user: AuthenticatedUser,
+    requiredPermissions: readonly PermissionCode[],
+    forbiddenMessage: string,
+    businessMode?: 'catering' | 'general',
+  ): number {
+    const currentMembership = user.currentMembership;
+    if (!currentMembership?.isActive) {
+      throw new ForbiddenException(forbiddenMessage);
+    }
+    const effectivePermissions =
+      this.accessControlService.getEffectivePermissions(
+        currentMembership,
+        businessMode ?? currentMembership.businessMode,
+      );
+    const allowed = requiredPermissions.every((permission) =>
+      this.accessControlService.hasPermission(effectivePermissions, permission),
+    );
+    if (!allowed) {
+      throw new ForbiddenException(forbiddenMessage);
+    }
+    return currentMembership.storeId;
+  }
+
   async resolveSingleStoreId(
     user: AuthenticatedUser,
     requestedStoreId: number | undefined,

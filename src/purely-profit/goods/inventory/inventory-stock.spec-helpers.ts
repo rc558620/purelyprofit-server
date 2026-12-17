@@ -9,7 +9,8 @@ import type { InventoryTransactionClient } from './inventory.types';
  */
 export function createInventoryTransactionMock(): {
   transaction: InventoryTransactionClient;
-  /** 批量读商品行（库存写路径统一入口） */
+  /** 扫码点餐预留量查询（商品库 ID → 未接单预留） */
+  menuReservedFindMany: jest.Mock;
   productFindMany: jest.Mock;
   productUpdate: jest.Mock;
   logCreate: jest.Mock;
@@ -22,6 +23,7 @@ export function createInventoryTransactionMock(): {
   /** 批量库存 UPDATE（N 个商品合并为一条 SQL） */
   executeRaw: jest.Mock;
 } {
+  const menuReservedFindMany = jest.fn().mockResolvedValue([]);
   const productFindMany = jest.fn().mockResolvedValue([]);
   const productUpdate = jest.fn();
   const logCreate = jest.fn();
@@ -41,6 +43,9 @@ export function createInventoryTransactionMock(): {
         findMany: productFindMany,
         update: productUpdate,
       },
+      scanOrderingMenuProduct: {
+        findMany: menuReservedFindMany,
+      },
       inventoryAdjustmentLog: {
         create: logCreate,
         createMany: logCreateMany,
@@ -53,6 +58,7 @@ export function createInventoryTransactionMock(): {
       $queryRaw: queryRaw,
       $executeRaw: executeRaw,
     } as unknown as InventoryTransactionClient,
+    menuReservedFindMany,
     productFindMany,
     productUpdate,
     logCreate,

@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { SalesRecordRefundService } from '../sales-record/sales-record-refund.service';
 import { ScanOrderingSaleOrderBridgeService } from '../../../purely-club/scan-ordering/scan-ordering-sale-order-bridge.service';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
@@ -19,10 +19,11 @@ export class ScanOrderingRefundStockRestoreService {
   ) {}
 
   /**
-   * 退款/拒单时释放预留库存：
-   * - 新订单（未接单被拒）：仅释放 reservedQuantity（下单时未扣减实际库存）；
-   * - 已接单订单或历史订单：恢复已扣减的菜单商品库存、共用 Product.stock 与规格库存。
-   * 由预留量是否充足自动区分两种路径，保证不重复释放/恢复。
+   * 退款/拒单时按订单实际阶段释放库存：
+   * - 未接单（acceptedAt/servedAt/completedAt 均为空）：仅释放本单预留量
+   *   （reservedQuantity 递减），不触碰实际库存/销量/共用商品库存；
+   * - 已接单（接单时已把预留转为实扣）：恢复本单已扣减的菜单商品库存、销量、
+   *   共用 Product.stock 与规格库存，绝不再走预留释放路径（避免误释放别单预留）。
    */
   async restoreReservedStock(
     tx: Prisma.TransactionClient,
@@ -30,7 +31,12 @@ export class ScanOrderingRefundStockRestoreService {
   ): Promise<void> {
     const order = await tx.scanOrders.findUniqueOrThrow({
       where: { id: orderId },
-      select: { storeId: true },
+      select: {
+        storeId: true,
+        acceptedAt: true,
+        servedAt: true,
+        completedAt: true,
+      },
     });
     const items = await tx.scanOrderItem.findMany({
       where: { orderId },
@@ -43,46 +49,27 @@ export class ScanOrderingRefundStockRestoreService {
         specs: { select: { specOptionId: true } },
       },
     });
+    const wasAccepted = Boolean(
+      order.acceptedAt || order.servedAt || order.completedAt,
+    );
+    // 已接单恢复实扣时与建单预留/接单保持「先锁商品行→再更新菜单行」的锁序，
+    // 避免超时关单恢复库存与新订单建单预留并发死锁。
+    if (wasAccepted) {
+      const linkedProductIds = Array.from(
+        new Set(
+          items
+            .map((item) => item.menuProduct.productId)
+            .filter((id): id is number => id !== null),
+        ),
+      );
+      await this.lockLinkedProductRows(tx, order.storeId, linkedProductIds);
+    }
     await Promise.all(
-      items.map(async (item) => {
-        // 新订单：仅释放预留量（下单时未扣减 stockQuantity/salesCount）
-        const released = await tx.scanOrderingMenuProduct.updateMany({
-          where: {
-            id: item.menuProductId,
-            storeId: order.storeId,
-            reservedQuantity: { gte: item.quantity },
-          },
-          data: {
-            reservedQuantity: { decrement: item.quantity },
-            version: { increment: 1 },
-          },
-        });
-        if (released.count !== 0) return;
-
-        // 已接单/历史订单：恢复已扣减库存
-        await tx.scanOrderingMenuProduct.updateMany({
-          where: {
-            id: item.menuProductId,
-            storeId: order.storeId,
-            stockMode: 'finite',
-          },
-          data: {
-            stockQuantity: { increment: item.quantity },
-            salesCount: { decrement: item.quantity },
-            version: { increment: 1 },
-          },
-        });
-        if (item.menuProduct.productId !== null) {
-          await tx.product.updateMany({
-            where: {
-              id: item.menuProduct.productId,
-              storeId: order.storeId,
-              deletedAt: null,
-            },
-            data: { stock: { increment: item.quantity } },
-          });
-        }
-      }),
+      items.map((item) =>
+        wasAccepted
+          ? this.restoreDeductedMenuProduct(tx, order.storeId, item)
+          : this.releaseReservedMenuProduct(tx, order.storeId, item),
+      ),
     );
     const specQuantities = new Map<number, number>();
     for (const item of items) {
@@ -94,26 +81,119 @@ export class ScanOrderingRefundStockRestoreService {
       }
     }
     await Promise.all(
-      Array.from(specQuantities.entries()).map(async ([id, quantity]) => {
-        // 新订单：释放规格预留量
-        const released = await tx.scanOrderingSpecOption.updateMany({
-          where: { id, reservedQuantity: { gte: quantity } },
-          data: {
-            reservedQuantity: { decrement: quantity },
-            version: { increment: 1 },
-          },
-        });
-        if (released.count !== 0) return;
-        // 已接单/历史订单：恢复已扣减规格库存
-        await tx.scanOrderingSpecOption.updateMany({
-          where: { id, stockQuantity: { not: null } },
-          data: {
-            stockQuantity: { increment: quantity },
-            version: { increment: 1 },
-          },
-        });
-      }),
+      Array.from(specQuantities.entries()).map(([id, quantity]) =>
+        wasAccepted
+          ? this.restoreDeductedSpecOption(tx, id, quantity)
+          : this.releaseReservedSpecOption(tx, id, quantity),
+      ),
     );
+  }
+
+  /** 按商品 ID 升序锁定关联商品库行（与建单预留/接单保持同一锁序） */
+  private async lockLinkedProductRows(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    productIds: number[],
+  ): Promise<void> {
+    if (productIds.length === 0) {
+      return;
+    }
+    if (typeof tx.$queryRaw !== 'function') {
+      return;
+    }
+    const sortedIds = [...productIds].sort((left, right) => left - right);
+    await tx.$queryRaw`
+      SELECT "id"
+      FROM "products"
+      WHERE "store_id" = ${storeId}
+        AND "deleted_at" IS NULL
+        AND "id" IN (${Prisma.join(sortedIds)})
+      ORDER BY "id"
+      FOR UPDATE
+    `;
+  }
+
+  /** 未接单：仅释放本单预留（菜单商品） */
+  private async releaseReservedMenuProduct(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    item: {
+      menuProductId: number;
+      quantity: number;
+    },
+  ): Promise<void> {
+    await tx.scanOrderingMenuProduct.updateMany({
+      where: {
+        id: item.menuProductId,
+        storeId,
+        reservedQuantity: { gte: item.quantity },
+      },
+      data: {
+        reservedQuantity: { decrement: item.quantity },
+        version: { increment: 1 },
+      },
+    });
+  }
+
+  /** 已接单：恢复接单时实扣的菜单商品库存、销量与共用商品库存 */
+  private async restoreDeductedMenuProduct(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    item: {
+      menuProductId: number;
+      quantity: number;
+      menuProduct: { productId: number | null; stockMode: string };
+    },
+  ): Promise<void> {
+    const finite = item.menuProduct.stockMode === 'finite';
+    await tx.scanOrderingMenuProduct.updateMany({
+      where: { id: item.menuProductId, storeId },
+      data: {
+        ...(finite ? { stockQuantity: { increment: item.quantity } } : {}),
+        salesCount: { decrement: item.quantity },
+        version: { increment: 1 },
+      },
+    });
+    if (item.menuProduct.productId !== null) {
+      await tx.product.updateMany({
+        where: {
+          id: item.menuProduct.productId,
+          storeId,
+          deletedAt: null,
+        },
+        data: { stock: { increment: item.quantity } },
+      });
+    }
+  }
+
+  /** 未接单：仅释放本单规格预留 */
+  private async releaseReservedSpecOption(
+    tx: Prisma.TransactionClient,
+    specOptionId: number,
+    quantity: number,
+  ): Promise<void> {
+    await tx.scanOrderingSpecOption.updateMany({
+      where: { id: specOptionId, reservedQuantity: { gte: quantity } },
+      data: {
+        reservedQuantity: { decrement: quantity },
+        version: { increment: 1 },
+      },
+    });
+  }
+
+  /** 已接单：恢复接单时实扣的规格库存 */
+  private async restoreDeductedSpecOption(
+    tx: Prisma.TransactionClient,
+    specOptionId: number,
+    quantity: number,
+  ): Promise<void> {
+    await tx.scanOrderingSpecOption.updateMany({
+      where: { id: specOptionId, stockQuantity: { not: null } },
+      data: {
+        stockQuantity: { increment: quantity },
+        version: { increment: 1 },
+      },
+    });
   }
 
   /** 退款时冲销标准销售单（销售退款记录与财务流水）。

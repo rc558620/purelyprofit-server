@@ -279,16 +279,32 @@ const pruneOrphanGroups = async (
   }
 };
 
-/** 查历史订单是否仍引用这些选项（该表无外键，只能主动比对） */
+/** 查历史订单、套餐模板、未履约/历史券快照是否仍引用这些选项（部分表无外键，必须主动比对） */
 const findReferencedOptionIds = async (
   client: ScanOrderingDbClient,
   optionIds: number[],
 ): Promise<Set<number>> => {
   if (optionIds.length === 0) return new Set<number>();
-  const rows = await client.scanOrderItemSpec.findMany({
-    where: { specOptionId: { in: optionIds } },
-    select: { specOptionId: true },
-    distinct: ['specOptionId'],
-  });
-  return new Set(rows.map((row) => row.specOptionId));
+  const [orderRows, templateRows, voucherSnapshotRows] = await Promise.all([
+    client.scanOrderItemSpec.findMany({
+      where: { specOptionId: { in: optionIds } },
+      select: { specOptionId: true },
+      distinct: ['specOptionId'],
+    }),
+    client.marketingProductPackageItemSpec.findMany({
+      where: { specOptionId: { in: optionIds } },
+      select: { specOptionId: true },
+      distinct: ['specOptionId'],
+    }),
+    client.clubVoucherOrderPackageItemSpec.findMany({
+      where: { specOptionId: { in: optionIds } },
+      select: { specOptionId: true },
+      distinct: ['specOptionId'],
+    }),
+  ]);
+  return new Set(
+    [...orderRows, ...templateRows, ...voucherSnapshotRows].map(
+      (row) => row.specOptionId,
+    ),
+  );
 };

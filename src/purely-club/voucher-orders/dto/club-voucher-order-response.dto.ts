@@ -1,5 +1,6 @@
 // 纯利宝团购券订单：响应 DTO
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsOptional, IsString } from 'class-validator';
 import { type ClubVoucherOrderStatusValue } from '../club-voucher-orders.types';
 
 /** 优惠拆解展示行（与服务详情页口径一致） */
@@ -82,6 +83,13 @@ export class ClubVoucherOrderPreviewResponseDto {
     description: '优惠拆解展示行（前端直接渲染）',
   })
   breakdownItems: ClubVoucherOrderBreakdownItem[];
+
+  @ApiProperty({
+    example: 'v1:9f2c0d...',
+    description:
+      '报价凭证：绑定套餐版本、购买份数、到店人数、积分开关与实付金额，下单时原样回传供服务端校验报价是否变化',
+  })
+  quoteVersion: string;
 }
 
 /** 微信支付参数（前端 wx.requestPayment 入参） */
@@ -102,6 +110,69 @@ export class ClubVoucherWechatPaymentParamsDto {
   paySign: string;
 }
 
+/** 团购券套餐明细规格快照 */
+export class ClubVoucherOrderPackageItemSpecDto {
+  @ApiProperty({ example: '11', description: '规格选项 ID 快照' })
+  specOptionId: string;
+
+  @ApiProperty({ example: '大份', description: '规格选项名称快照' })
+  name: string;
+
+  @ApiPropertyOptional({ example: '份量', description: '规格组名称快照' })
+  @IsOptional()
+  @IsString()
+  groupName?: string;
+
+  @ApiProperty({ example: 200, description: '规格加价快照（分）' })
+  extraPriceFen: number;
+
+  @ApiProperty({ example: 0, description: '排序值' })
+  sortOrder: number;
+}
+
+/** 团购券套餐明细行快照（单份数量与购买展开总量分列） */
+export class ClubVoucherOrderPackageItemDto {
+  @ApiProperty({ example: '12', description: '菜单菜品 ID 快照' })
+  menuProductId: string;
+
+  @ApiProperty({ example: '招牌牛肉面', description: '菜品名称快照' })
+  menuProductName: string;
+
+  @ApiPropertyOptional({ example: '主食', description: '分类名称快照' })
+  @IsOptional()
+  @IsString()
+  categoryName?: string;
+
+  @ApiPropertyOptional({ description: '菜品图片快照' })
+  @IsOptional()
+  @IsString()
+  imageUrl?: string;
+
+  @ApiProperty({ example: 2, description: '每份套餐中该菜品数量（单份口径）' })
+  quantityPerPack: number;
+
+  @ApiProperty({ example: 3, description: '购买份数（与订单 quantity 一致）' })
+  purchaseQuantity: number;
+
+  @ApiProperty({ example: 6, description: '展开总量 = 单份数量 × 购买份数' })
+  totalQuantity: number;
+
+  @ApiProperty({ example: 2400, description: '单份菜品原价快照（分）' })
+  unitPriceFen: number;
+
+  @ApiProperty({ example: 14400, description: '展开总原价快照（分）' })
+  lineAmountFen: number;
+
+  @ApiProperty({ example: 0, description: '排序值' })
+  sortOrder: number;
+
+  @ApiProperty({
+    type: [ClubVoucherOrderPackageItemSpecDto],
+    description: '规格明细快照',
+  })
+  specs: ClubVoucherOrderPackageItemSpecDto[];
+}
+
 /** 团购券订单条目（列表/详情共用基础字段） */
 export class ClubVoucherOrderItemDto {
   @ApiProperty({ example: 'VC20260810143000001', description: '业务订单号' })
@@ -115,6 +186,15 @@ export class ClubVoucherOrderItemDto {
 
   @ApiProperty({ example: '小包套餐', description: '商品名称' })
   productName: string;
+
+  @ApiProperty({
+    example: 'space',
+    enum: ['space', 'scan_ordering'],
+    description:
+      '券用途：space=空间/非餐饮团购券，scan_ordering=餐饮固定套餐券',
+  })
+  @IsString()
+  usage: 'space' | 'scan_ordering';
 
   @ApiProperty({ example: 1, description: '购买数量' })
   quantity: number;
@@ -182,6 +262,47 @@ export class ClubVoucherOrderDetailDto extends ClubVoucherOrderItemDto {
     description: '实际扣减积分个数（退款时原路返还）',
   })
   pointsUsed?: number;
+
+  @ApiPropertyOptional({
+    example: 2,
+    description: '购券时引用的套餐模板版本号',
+  })
+  packageVersion?: number;
+
+  @ApiPropertyOptional({ example: '双人套餐', description: '套餐名称快照' })
+  @IsOptional()
+  @IsString()
+  packageName?: string;
+
+  @ApiPropertyOptional({ description: '套餐权益说明快照' })
+  rightsDescription?: string;
+
+  @ApiPropertyOptional({ example: 7, description: '购券时冻结的有效期天数' })
+  validDaysSnapshot?: number;
+
+  @ApiPropertyOptional({
+    example: 12800,
+    description: '每份套餐菜品原价合计快照（分，按当前购券冻结明细汇总）',
+  })
+  packageOriginalAmountFen?: number;
+
+  @ApiPropertyOptional({
+    type: [ClubVoucherOrderPackageItemDto],
+    description: '购券时冻结的套餐明细快照（餐饮固定套餐返回）',
+  })
+  packageItems?: ClubVoucherOrderPackageItemDto[];
+
+  @ApiPropertyOptional({ example: 18, description: '绑定的扫码点餐单 ID' })
+  usedScanOrderId?: number;
+
+  @ApiPropertyOptional({
+    example: 'SO20261215143000001',
+    description: '绑定的扫码点餐单号（餐饮券核销后返回）',
+  })
+  usedScanOrderNo?: string;
+
+  @ApiPropertyOptional({ description: '核销经办员工姓名快照' })
+  usedByStaffName?: string;
 
   @ApiProperty({ example: '微信支付', description: '支付方式文案' })
   paymentMethodLabel: string;

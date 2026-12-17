@@ -48,6 +48,7 @@ describe('ScanOrderingSaleOrderBridgeService', () => {
     remark: null,
     paidAt: new Date('2026-08-03T10:00:00.000Z'),
     payableAmount: 2250,
+    itemOriginalAmount: 2250,
     items: [
       {
         productNameSnapshot: '红烧肉',
@@ -280,6 +281,151 @@ describe('ScanOrderingSaleOrderBridgeService', () => {
       for (const item of dto.items) {
         expect(item.profit).toBe(0);
       }
+    });
+  });
+
+  describe('第三方平台结算手工补录单（美团团购等）', () => {
+    it('券面全额抵扣（应付 0）时仍按商品合计记营业额', async () => {
+      transactionClient.saleOrder.findUnique.mockResolvedValue(null);
+      transactionClient.scanOrders.findUniqueOrThrow.mockResolvedValue(
+        buildOrder({
+          payableAmount: 0,
+          itemOriginalAmount: 3400,
+          manualEntry: true,
+          manualEntryMetadata: {
+            diningMode: 'dineIn',
+            paymentMethod: 'platform',
+            sourceChannel: 'meituanVoucher',
+            grouponCode: '2131212',
+          },
+        }),
+      );
+
+      await service.createForPaidOrder(
+        asTransactionClient(transactionClient),
+        1001,
+        'platform',
+      );
+
+      const [, dto] = salesRecordService.create.mock.calls[0];
+      const totalFen = (dto.items as Array<{ salePrice: number }>).reduce(
+        (sum, item) => sum + Math.round(item.salePrice * 100),
+        0,
+      );
+      expect(totalFen).toBe(3400);
+      expect(dto.paymentMethod).toBe('platform');
+    });
+  });
+
+  describe('纯利宝核销单（manualEntry + chunlibao）', () => {
+    const buildVoucherOrder = (): Record<string, unknown> =>
+      buildOrder({
+        remark: '少辣',
+        tableId: 301,
+        payableAmount: 8800,
+        manualEntry: true,
+        manualEntryMetadata: {
+          diningMode: 'dineIn',
+          paymentMethod: 'platform',
+          sourceChannel: 'chunlibao',
+          grouponCode: '123456789012',
+          voucherOrderId: 501,
+          voucherOrderNo: 'VO202612150001',
+          voucherVersion: 'v1:501:9:2',
+          packageName: '双人套餐',
+          packageVersionId: 9,
+          packageVersion: 2,
+          purchaseQuantity: 2,
+          packageOriginalAmountFen: 12800,
+          packageDiscountAmountFen: 4000,
+          voucherPaidAmountFen: 8800,
+          fulfillmentSalesFen: 8800,
+          inStoreReceivableFen: 0,
+          guestCount: 2,
+        },
+        items: [
+          {
+            productNameSnapshot: '招牌牛肉面',
+            categoryNameSnapshot: '主食',
+            quantity: 4,
+            payableLineAmount: 8800,
+            menuProduct: { productId: 901 },
+          },
+          {
+            productNameSnapshot: '柠檬茶',
+            categoryNameSnapshot: '饮品',
+            quantity: 4,
+            payableLineAmount: 4000,
+            menuProduct: { productId: null },
+          },
+        ],
+      });
+
+    it('出餐销售传递团购来源/购券单号/关联点餐单/操作人/桌台，履约销售额取券实付 88 元', async () => {
+      transactionClient.saleOrder.findUnique.mockResolvedValue(null);
+      transactionClient.scanOrders.findUniqueOrThrow.mockResolvedValue(
+        buildVoucherOrder(),
+      );
+      const operator = { id: 9, name: '店长小李' } as never;
+
+      await service.createForPaidOrder(
+        asTransactionClient(transactionClient),
+        1001,
+        'platform',
+        operator,
+      );
+
+      const [passedOperator, dto, options] =
+        salesRecordService.create.mock.calls[0];
+      expect(passedOperator).toBe(operator);
+      expect(dto).toMatchObject({
+        storeId: 11,
+        paymentMethod: 'platform',
+        calcMode: 'business',
+        grouponCode: '123456789012',
+        grouponPlatform: 'chunlibao',
+        customerPaymentMethod: 'groupon_voucher',
+      });
+      expect(options).toMatchObject({
+        skipAccessCheck: true,
+        skipInventoryValidationAndDeduction: true,
+        preserveCallerSalePrices: true,
+        scanOrderId: 1001,
+        voucherOrderId: 501,
+        voucherOrderNo: 'VO202612150001',
+        manualEntry: {
+          diningMode: 'dineIn',
+          sourceChannel: 'chunlibao',
+          guestCount: 2,
+          diningTableId: 301,
+        },
+      });
+      const totalFen = (dto.items as Array<{ salePrice: number }>).reduce(
+        (sum, item) => sum + Math.round(item.salePrice * 100),
+        0,
+      );
+      // 菜品原价 128 元、套餐优惠 40 元：履约销售只记券实付 88 元（不记 0 或 176 元）
+      expect(totalFen).toBe(8800);
+      expect(dto.items).toHaveLength(8);
+      expect(dto.note).toContain('SO20260803001');
+      expect(dto.note).toContain('少辣');
+    });
+
+    it('纯利宝核销单不采用手填手机号，也不在备注/元数据中附加券码', async () => {
+      transactionClient.saleOrder.findUnique.mockResolvedValue(null);
+      transactionClient.scanOrders.findUniqueOrThrow.mockResolvedValue(
+        buildVoucherOrder(),
+      );
+
+      await service.createForPaidOrder(
+        asTransactionClient(transactionClient),
+        1001,
+        'platform',
+      );
+
+      const [, dto, options] = salesRecordService.create.mock.calls[0];
+      expect(options.manualEntry).not.toHaveProperty('customerPhone');
+      expect(dto.note).not.toContain('123456789012');
     });
   });
 });

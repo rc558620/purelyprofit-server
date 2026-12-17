@@ -349,12 +349,11 @@ export {
 
 /**
  * 构建 JWT validate 链路中 membership rows 的缓存 key。
- * 包含 userId/email/phone 以确保查询条件的唯一性。
+ *
+ * 结果只由 userId 决定（回源 SQL 仅按 user_id 查询），因此 key 只需要 userId；
+ * 不含 email/phone 后可直接并入鉴权首拍 pipeline 的 MGET，省掉一次串行 Redis 往返。
+ * 末尾的 `:rows` 段保持 `auth:membership-rows:${userId}:*` 失效 pattern 仍可命中。
  */
-export function buildMembershipRowsCacheKey(
-  userId: number,
-  email: string,
-  phone: string,
-): string {
-  return `${AUTH_MEMBERSHIP_ROWS_CACHE_KEY_PREFIX}${userId}:${normalizeLoginEmail(email)}:${phone}`;
+export function buildMembershipRowsCacheKey(userId: number): string {
+  return `${AUTH_MEMBERSHIP_ROWS_CACHE_KEY_PREFIX}${userId}:rows`;
 }

@@ -6,8 +6,9 @@
 //
 // 核心不变式：
 //   - 只有渠道确认 SUCCESS 才允许落终态；
-//   - PROCESSING / ABNORMAL / UNKNOWN / 请求异常一律保留占位（宁可券不可用，不能钱券两失）；
-//   - 只有渠道明确未出款（CLOSED / NOT_FOUND）才释放占位。
+//   - PROCESSING / NOT_FOUND / ABNORMAL / UNKNOWN / 请求异常一律保留占位
+//     （宁可券不可用，不能钱券两失）；
+//   - 只有渠道明确 CLOSED 且券仍在有效期内才释放占位。
 import {
   BadRequestException,
   InternalServerErrorException,
@@ -24,6 +25,7 @@ import {
   CLUB_VOUCHER_REFUND_UNKNOWN_MESSAGE,
 } from './club-voucher-orders.constants';
 import {
+  canReleaseRefundSlotAfterChannelClosed,
   claimRefundSlot,
   releaseRefundSlot,
   settleRefundTerminal,
@@ -52,6 +54,17 @@ export async function startWechatRefund(
   run: RefundRun,
 ): Promise<void> {
   await claimRefundSlotOrThrow(deps, run);
+  await startWechatRefundWithClaimedSlot(deps, run);
+}
+
+/**
+ * 已占位后的微信退款继续执行：用于核销撤销过期券的回流退款
+ * （关单事务已原子写入 refundNo 占位，对账条件与开台/核销互斥）。
+ */
+export async function startWechatRefundWithClaimedSlot(
+  deps: RefundOrchestrationDeps,
+  run: RefundRun,
+): Promise<void> {
   // 占位即广播：商家端/顾客端据此立即把订单切到「退款处理中」并禁用操作，
   // 不能等渠道返回终态——微信可能几分钟才 SUCCESS，这段窗口是真实可操作风险。
   publishVoucherRefundStateChanged(
@@ -122,7 +135,7 @@ async function applyWechatResult(
     await settleWechatSuccess(deps, run, result);
     return;
   }
-  if (result.status === 'PROCESSING') {
+  if (result.status === 'PROCESSING' || result.status === 'NOT_FOUND') {
     holdForProcessing(run, result);
   }
   // ABNORMAL / UNKNOWN 一律保留占位：
@@ -132,7 +145,7 @@ async function applyWechatResult(
   if (result.status === 'ABNORMAL' || result.status === 'UNKNOWN') {
     holdForManualCheck(run, result);
   }
-  // CLOSED / NOT_FOUND：微信明确未出款，可以安全释放占位并清掉拒单归因
+  // 只有 CLOSED 才是渠道明确未出款（NOT_FOUND 可能是受理后尚未可查，不能释放占位）
   await releaseAndFail(deps, run, result);
 }
 
@@ -189,6 +202,20 @@ async function releaseAndFail(
   run: RefundRun,
   result: WechatRefundResult,
 ): Promise<never> {
+  // 过期券（尤其过期撤销退款任务）释放占位后只会变成「已过期且未退款」，
+  // 必须保留占位交给补偿/人工继续核对。
+  if (!canReleaseRefundSlotAfterChannelClosed(run.order)) {
+    logger.error(
+      `团购券退款已关闭但券已过期，保留占位待人工核对: orderNo=${run.order.orderNo}, refundNo=${run.refundNo}, 渠道状态=${result.status}`,
+    );
+    throw new BadRequestException(
+      clubVoucherError(
+        CLUB_VOUCHER_ERROR_CODE.STATUS_ORDER_PROCESSING,
+        CLUB_VOUCHER_REFUND_UNKNOWN_MESSAGE,
+      ),
+    );
+  }
+
   await releaseRefundSlot(deps.prisma, run.order.id, run.refundNo);
   // 占位释放＝券恢复可用：广播回退状态，否则页面会一直停在「退款处理中」
   publishVoucherRefundStateChanged(deps.realtimeService, run.order, 'pending');
@@ -225,11 +252,17 @@ async function pollRefundUntilSettled(
       setTimeout(resolve, REFUND_PROCESSING_POLL_DELAY_MS);
     });
     try {
-      result = await deps.wechatRefundService.queryRefund({
+      const next = await deps.wechatRefundService.queryRefund({
         storeId: run.order.storeId,
         orderNo: run.order.orderNo,
         refundNo: run.refundNo,
       });
+      // 已受理 PROCESSING 后短时间查不到（NOT_FOUND）属于渠道状态尚未可查，
+      // 不能当成未出款释放占位；保持处理中继续轮询/交给补偿任务。
+      result =
+        next.status === 'NOT_FOUND'
+          ? { ...result, status: 'PROCESSING' }
+          : next;
     } catch (error) {
       logger.warn(
         `退款补查失败，保持占位交给补偿任务: orderNo=${run.order.orderNo}, refundNo=${run.refundNo}, reason=${

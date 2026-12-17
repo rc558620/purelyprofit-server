@@ -4,7 +4,7 @@
  * 数据库订单金额统一以「分」存储；商家端查询接口统一以「元」输出。
  * 计算器/格式化器由调用方注入，保证映射层无副作用、可独立测试。
  */
-import type { ScanOrderStatus } from '@prisma/client';
+import type { ScanOrderPaymentStatus, ScanOrderStatus } from '@prisma/client';
 import {
   fenToYuan,
   pointsDeductAmountFen,
@@ -48,6 +48,7 @@ export interface ScanOrderListItemSource extends ScanOrderingAmountSummarySource
   orderNo: string;
   version: number;
   status: ScanOrderStatus;
+  paymentStatus?: ScanOrderPaymentStatus;
   createdAt: Date;
   clubUserId: number | null;
   diningRoundId: string;
@@ -75,10 +76,13 @@ export interface ScanOrderDetailSource extends ScanOrderingAmountSummarySource {
   orderNo: string;
   version: number;
   status: ScanOrderStatus;
+  paymentStatus?: ScanOrderPaymentStatus;
   createdAt: Date;
   pickupNumber: number | null;
   /** 顾客下单备注；无备注为 null（前端浏览器打印小票需要）。 */
   remark: string | null;
+  manualEntry?: boolean;
+  manualEntryMetadata?: unknown;
   table: { name: string; tableCode: string } | null;
   items: Array<{
     productNameSnapshot: string;
@@ -97,6 +101,35 @@ export interface ScanOrderDetailSource extends ScanOrderingAmountSummarySource {
     createdAt: Date;
   }>;
 }
+
+/** 读取手工补录元数据中的展示字段（缺失按 null 返回，不泄露券码/手机号） */
+const readManualEntryDisplayMeta = (
+  manualEntry: boolean,
+  metadata: unknown,
+): {
+  diningMode: string | null;
+  sourceChannel: string | null;
+  voucherOrderNo: string | null;
+} => {
+  const meta =
+    manualEntry && metadata && typeof metadata === 'object'
+      ? (metadata as Record<string, unknown>)
+      : null;
+  const sourceChannel =
+    typeof meta?.sourceChannel === 'string' && meta.sourceChannel.trim() !== ''
+      ? meta.sourceChannel.trim()
+      : null;
+  const voucherOrderNo =
+    typeof meta?.voucherOrderNo === 'string' &&
+    meta.voucherOrderNo.trim() !== ''
+      ? meta.voucherOrderNo.trim()
+      : null;
+  const diningMode =
+    typeof meta?.diningMode === 'string' && meta.diningMode.trim() !== ''
+      ? meta.diningMode.trim()
+      : null;
+  return { diningMode, sourceChannel, voucherOrderNo };
+};
 
 /**
  * 组装订单金额汇总输出（元）。
@@ -175,10 +208,8 @@ export const toOrderListItem = (input: {
     formatPickupNumber,
   } = input;
   const itemSummaries = toItemSummaries(order.items);
-  const manualEntryMeta = order.manualEntry
-    ? (order.manualEntryMetadata as Record<string, unknown> | null)
-    : null;
-  const diningMode = manualEntryMeta?.diningMode as string | undefined;
+  const { diningMode, sourceChannel, voucherOrderNo } =
+    readManualEntryDisplayMeta(order.manualEntry, order.manualEntryMetadata);
   return {
     id: order.id,
     orderNo: order.orderNo,
@@ -194,6 +225,10 @@ export const toOrderListItem = (input: {
           ? '外卖'
           : '-'),
     status: order.status,
+    paymentStatus: order.paymentStatus,
+    manualEntry: order.manualEntry,
+    sourceChannel,
+    voucherOrderNo,
     createdAt: order.createdAt.toISOString(),
     amountSummary: toAmountSummary(order, calculateSummary),
     guestName,
@@ -247,10 +282,18 @@ export const toOrderDetailPayload = (input: {
   formatPickupNumber: PickupNumberFormatter;
 }): ScanOrderingOrderDetailPayload => {
   const { order, calculateSummary, formatPickupNumber } = input;
+  const { sourceChannel, voucherOrderNo } = readManualEntryDisplayMeta(
+    Boolean(order.manualEntry),
+    order.manualEntryMetadata,
+  );
   return {
     id: order.id,
     orderNo: order.orderNo,
     status: order.status,
+    paymentStatus: order.paymentStatus,
+    manualEntry: Boolean(order.manualEntry),
+    sourceChannel,
+    voucherOrderNo,
     version: order.version,
     table: order.table ?? { name: '-', tableCode: '-' },
     createdAt: order.createdAt.toISOString(),

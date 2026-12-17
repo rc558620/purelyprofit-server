@@ -45,6 +45,14 @@ export class ClubProductViewService {
     pricingContext: ClubProductPricingContext,
   ): ClubProductDto {
     const isHot = hotProductIds.has(product.id);
+    const packageVersion =
+      product.usage === 'scan_ordering'
+        ? product.packageVersions?.[0]
+        : undefined;
+    const validDays =
+      product.usage === 'scan_ordering'
+        ? (packageVersion?.validDays ?? product.validDays)
+        : product.validDays;
     const categoryTag = this.getCategoryName(product);
     const stock = this.getProductStock(product);
     const validityDesc = this.buildValidityDesc(product);
@@ -120,8 +128,56 @@ export class ClubProductViewService {
         : {}),
       ...(product.personCount ? { personCount: product.personCount } : {}),
       ...(validityDesc ? { validityDesc } : {}),
+      ...(product.usage ? { usage: product.usage } : {}),
+      ...(validDays ? { validDays } : {}),
+      ...(packageVersion ? this.buildPackageFields(packageVersion) : {}),
       createdAt: product.createdAt.getTime(),
       updatedAt: product.updatedAt.getTime(),
+    };
+  }
+
+  /** 组装餐饮固定套餐模板快照字段（金额元展示，与商品 DTO 口径一致） */
+  private buildPackageFields(
+    version: NonNullable<ClubProductRecord['packageVersions']>[number],
+  ): Pick<
+    ClubProductDto,
+    | 'packageVersion'
+    | 'packageName'
+    | 'rightsDescription'
+    | 'packageOriginalAmount'
+    | 'packageItems'
+  > {
+    return {
+      packageVersion: version.version,
+      packageName: version.packageName,
+      ...(version.rightsDescription?.trim()
+        ? { rightsDescription: version.rightsDescription.trim() }
+        : {}),
+      packageOriginalAmount: Money.fromDbCents(
+        version.originalAmountFen,
+      ).toOutputYuan(),
+      packageItems: version.items.map((item) => ({
+        menuProductId: String(item.menuProductId),
+        menuProductName: item.menuProductNameSnapshot,
+        ...(item.categoryNameSnapshot
+          ? { categoryName: item.categoryNameSnapshot }
+          : {}),
+        specOptionIds: item.specs.map((spec) => String(spec.specOptionId)),
+        specNames: item.specs.map((spec) => spec.specOptionNameSnapshot),
+        specs: item.specs.map((spec) => ({
+          specOptionId: String(spec.specOptionId),
+          name: spec.specOptionNameSnapshot,
+          ...(spec.specGroupNameSnapshot
+            ? { groupName: spec.specGroupNameSnapshot }
+            : {}),
+          extraPrice: Money.fromDbCents(spec.extraPriceFen).toOutputYuan(),
+          sortOrder: spec.sortOrder,
+        })),
+        quantity: item.quantity,
+        unitPrice: Money.fromDbCents(item.unitPriceFen).toOutputYuan(),
+        lineAmount: Money.fromDbCents(item.lineAmountFen).toOutputYuan(),
+        sortOrder: item.sortOrder,
+      })),
     };
   }
 

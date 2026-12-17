@@ -296,7 +296,7 @@ export class ClubVoucherOrderSettlementService {
           ),
         );
       }
-      return product.validDays;
+      return order.validDaysSnapshot ?? product.validDays;
     }
 
     if (product.stock < order.quantity) {
@@ -320,7 +320,7 @@ export class ClubVoucherOrderSettlementService {
         ),
       );
     }
-    return product.validDays;
+    return order.validDaysSnapshot ?? product.validDays;
   }
 
   /** 余额支付扣款与积分抵扣扣减：两者都以「顾客档案」为归属，缺失时跳过 */

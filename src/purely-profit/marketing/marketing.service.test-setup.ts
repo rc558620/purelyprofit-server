@@ -23,7 +23,9 @@ import { MarketingMemberLevelSettingsStoreService } from './marketing-member-lev
 import { MarketingOverviewService } from './marketing-overview.service';
 import { MarketingPointsRecordsService } from './marketing-points-records.service';
 import { MarketingProductCategoriesService } from './marketing-product-categories.service';
+import { MarketingProductsCateringService } from './marketing-products-catering.service';
 import { MarketingProductsService } from './marketing-products.service';
+import { StoreBusinessCapabilityService } from '../stores/store-business-capability.service';
 import { MarketingPromotionsService } from './marketing-promotions.service';
 import { MarketingRechargesService } from './marketing-recharges.service';
 import {
@@ -375,6 +377,31 @@ export async function createMarketingServiceTestingContext(): Promise<MarketingS
       {
         provide: ClubMemberLevelsService,
         useValue: clubMemberLevelsService,
+      },
+      {
+        // 既有通用营销用例基于非餐饮门店：业态能力固定返回 general
+        provide: StoreBusinessCapabilityService,
+        useValue: {
+          getCapabilitiesByStoreId: jest.fn().mockResolvedValue({
+            businessMode: 'general',
+            isCateringStore: false,
+            isGeneralStore: true,
+            canUseScanOrdering: false,
+            canManageScanOrderingMenu: false,
+            canUseSpaceManagement: true,
+            canUseMarketingProductListing: true,
+            canUseSelfOrdering: true,
+            canUseMemberCare: false,
+          }),
+        },
+      },
+      {
+        provide: MarketingProductsCateringService,
+        useValue: {
+          createCateringProduct: jest.fn(),
+          updateCateringProduct: jest.fn(),
+          assertCateringProductListable: jest.fn().mockResolvedValue(undefined),
+        },
       },
       {
         provide: ConfigService,

@@ -28,6 +28,14 @@ export interface ScanOrderingPrintOrder {
   pointsDeductAmount: number;
   /** 优惠清单明细（后端从营销快照组装，负数为减免）。 */
   discountItems: OrderDiscountItem[];
+  /** 来源渠道（chunlibao=纯利宝团购券核销单） */
+  sourceChannel: string | null;
+  /** 支付状态（券核销单为 paid，收银票展示「已支付」） */
+  paymentStatus: string;
+  /** 关联购券订单号（非敏感标识，不打印完整券码/手机号） */
+  voucherOrderNo: string | null;
+  /** 是否到店无需再收款（纯利宝团购券已线上实付） */
+  noFurtherPayment: boolean;
   items: Array<{
     name: string;
     quantity: number;
@@ -63,6 +71,20 @@ export class ScanOrderingPrintDataService {
     });
     if (!order) throw new NotFoundException('扫码点餐订单不存在');
     const cents = (value: number): string => (value / 100).toFixed(2);
+    const meta =
+      order.manualEntry && order.manualEntryMetadata
+        ? (order.manualEntryMetadata as Record<string, unknown>)
+        : null;
+    const sourceChannel =
+      typeof meta?.sourceChannel === 'string' &&
+      meta.sourceChannel.trim() !== ''
+        ? meta.sourceChannel.trim()
+        : null;
+    const voucherOrderNo =
+      typeof meta?.voucherOrderNo === 'string' &&
+      meta.voucherOrderNo.trim() !== ''
+        ? meta.voucherOrderNo.trim()
+        : null;
     return {
       orderNo: order.orderNo,
       createdAtLabel: this.formatOrderTime(order.createdAt),
@@ -79,6 +101,10 @@ export class ScanOrderingPrintDataService {
         pointsDeductAmountFen(order.marketingSnapshot),
       ),
       discountItems: toDiscountItems(order.marketingSnapshot),
+      sourceChannel,
+      paymentStatus: order.paymentStatus,
+      voucherOrderNo,
+      noFurtherPayment: sourceChannel === 'chunlibao',
       items: order.items.map((item) => ({
         name: item.productNameSnapshot,
         quantity: item.quantity,

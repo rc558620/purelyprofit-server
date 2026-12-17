@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsDefined,
   IsIn,
@@ -14,7 +16,10 @@ import {
   Min,
   MinLength,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
+import { MARKETING_PACKAGE_MAX_ITEMS } from '../marketing-package.constants';
+import { MarketingProductPackageItemInputDto } from './marketing-product-package.dto';
 import {
   MARKETING_PRODUCT_BILLING_MODE_VALUES,
   MARKETING_PRODUCT_MAX_DURATION_MINUTES,
@@ -229,4 +234,18 @@ export class CreateMarketingProductDto {
   @ValidateIf((o: CreateMarketingProductDto) => o.showGroupBuyTag !== undefined)
   @IsBoolean({ message: '限时团购标签开关必须是布尔值（true / false）' })
   showGroupBuyTag?: boolean;
+
+  @ApiPropertyOptional({
+    type: [MarketingProductPackageItemInputDto],
+    description:
+      '固定套餐内容（餐饮团购券必填；每行对应菜品 + 规格组合，同菜同规格自动合并、不同规格分行）',
+  })
+  @IsOptional()
+  @IsArray({ message: '套餐内容必须是数组' })
+  @ArrayMaxSize(MARKETING_PACKAGE_MAX_ITEMS, {
+    message: `套餐明细最多 ${MARKETING_PACKAGE_MAX_ITEMS} 行`,
+  })
+  @ValidateNested({ each: true })
+  @Type(() => MarketingProductPackageItemInputDto)
+  packageItems?: MarketingProductPackageItemInputDto[];
 }

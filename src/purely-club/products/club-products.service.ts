@@ -11,6 +11,7 @@ import type {
   ListClubProductsQueryDto,
 } from './dto/club-product.dto';
 import { ClubProductPromotionService } from './club-product-promotion.service';
+import { resolveClubProductCatalogScope } from './club-product-scope';
 import { ClubProductQueryService } from './club-product-query.service';
 import { ClubProductViewService } from './club-product-view.service';
 import {
@@ -37,6 +38,7 @@ export class ClubProductsService {
     query: ListClubProductsQueryDto,
     levelSettings?: MarketingMemberLevelConfigValue[],
   ): Promise<ClubProductsResponseDto> {
+    const catalogScope = resolveClubProductCatalogScope(currentContext.store);
     // 定价上下文（会员折扣/首单优惠/满减）与列表查询并行发起
     const pricingContextPromise =
       this.clubProductPromotionService.resolvePricingContext(
@@ -60,6 +62,8 @@ export class ClubProductsService {
           cursor: query.cursor,
           take: probeTake,
           keyword: query.keyword,
+          usage: catalogScope.usage,
+          ...(catalogScope.type ? { type: catalogScope.type } : {}),
         }),
         pricingContextPromise,
       ]);
@@ -89,6 +93,8 @@ export class ClubProductsService {
         storeId: currentContext.store.id,
         categoryId: query.categoryId,
         take: resolvedLimit,
+        usage: catalogScope.usage,
+        ...(catalogScope.type ? { type: catalogScope.type } : {}),
       }),
       pricingContextPromise,
     ]);
@@ -119,11 +125,13 @@ export class ClubProductsService {
     currentContext: ClubCurrentContext,
     productId: number,
   ): Promise<ClubProductDto> {
+    const catalogScope = resolveClubProductCatalogScope(currentContext.store);
     // 商品记录与用户定价上下文互不依赖，并行发起省一次串行 RTT
     const [product, pricingContext] = await Promise.all([
       this.clubProductQueryService.getActiveDetailByStore(
         currentContext.store.id,
         productId,
+        catalogScope,
       ),
       this.clubProductPromotionService.resolvePricingContext(
         currentContext.store.id,

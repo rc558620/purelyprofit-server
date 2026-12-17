@@ -11,9 +11,16 @@ import { resolvePointsDeduction } from '../orders/club-order-points.utils';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import {
   CLUB_VOUCHER_CUSTOMER_NOT_FOUND_MESSAGE,
+  CLUB_VOUCHER_PACKAGE_NOT_AVAILABLE_MESSAGE,
   CLUB_VOUCHER_PRODUCT_NOT_FOUND_MESSAGE,
   CLUB_VOUCHER_PRODUCT_NOT_VOUCHER_MESSAGE,
 } from './club-voucher-orders.constants';
+import {
+  assertVoucherPackageFeasible,
+  loadCurrentVoucherPackageSnapshot,
+  type ClubVoucherPackageSnapshot,
+} from './club-voucher-order-package.helper';
+import { resolveClubProductCatalogScope } from '../products/club-product-scope';
 import {
   CLUB_VOUCHER_ERROR_CODE,
   clubVoucherError,
@@ -41,13 +48,19 @@ export interface ClubVoucherOrderContext {
     stock: number;
     personCount: number | null;
     validDays: number | null;
+    /** 券用途：与当前门店业态目录一致 */
+    usage: 'space' | 'scan_ordering';
+    /** 当前套餐模板版本号（非套餐券为 0） */
+    packageVersion: number;
+    /** 餐饮固定套餐模板快照（非套餐券为 null） */
+    packageSnapshot: ClubVoucherPackageSnapshot | null;
   };
 }
 
 /** 团购券下单上下文解析入参（controller 传入完整 ClubCurrentContext，兼容子集结构） */
 export interface ClubVoucherOrderContextInput {
   user: AuthenticatedUser;
-  store: { id: number; name: string };
+  store: { id: number; name: string; businessMode?: string | null };
 }
 
 /** 团购券订单金额拆解（全部后端计算） */
@@ -149,6 +162,9 @@ export class ClubVoucherOrderContextService {
       );
     }
 
+    const catalogScope = resolveClubProductCatalogScope({
+      businessMode: currentContext.store.businessMode,
+    });
     const [customer, product] = await Promise.all([
       this.resolveOwnCustomer({
         storeId: currentContext.store.id,
@@ -172,6 +188,8 @@ export class ClubVoucherOrderContextService {
           personCount: true,
           validDays: true,
           type: true,
+          usage: true,
+          packageVersion: true,
           // 分类名快照：商家端查看订单页展示“类型（如小包/中包）”
           category: { select: { name: true } },
         },
@@ -202,6 +220,38 @@ export class ClubVoucherOrderContextService {
         ),
       );
     }
+    // 用途必须与当前门店业态目录一致：餐饮固定套餐与非餐饮/空间券互不可见
+    if (product.usage !== catalogScope.usage) {
+      throw new NotFoundException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.RESOURCE_PRODUCT_NOT_FOUND,
+          CLUB_VOUCHER_PRODUCT_NOT_FOUND_MESSAGE,
+        ),
+      );
+    }
+
+    let packageSnapshot: ClubVoucherPackageSnapshot | null = null;
+    if (catalogScope.isCatering) {
+      const snapshot = await loadCurrentVoucherPackageSnapshot(
+        this.prisma,
+        product.id,
+        product.packageVersion,
+      );
+      if (!snapshot || snapshot.items.length === 0) {
+        throw new BadRequestException(
+          clubVoucherError(
+            CLUB_VOUCHER_ERROR_CODE.RULE_PACKAGE_NOT_AVAILABLE,
+            CLUB_VOUCHER_PACKAGE_NOT_AVAILABLE_MESSAGE,
+          ),
+        );
+      }
+      await assertVoucherPackageFeasible(
+        this.prisma,
+        currentContext.store.id,
+        snapshot,
+      );
+      packageSnapshot = snapshot;
+    }
 
     return {
       store: {
@@ -220,8 +270,11 @@ export class ClubVoucherOrderContextService {
         costPrice: product.costPrice,
         image: product.image,
         stock: product.stock,
-        personCount: product.personCount,
-        validDays: product.validDays,
+        personCount: packageSnapshot?.personCount ?? product.personCount,
+        validDays: packageSnapshot?.validDays ?? product.validDays,
+        usage: product.usage,
+        packageVersion: product.packageVersion,
+        packageSnapshot,
       },
     };
   }

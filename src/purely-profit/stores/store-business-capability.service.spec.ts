@@ -67,7 +67,7 @@ describe('StoreBusinessCapabilityService', () => {
       expect(result.canUseScanOrdering).toBe(true);
       expect(result.canManageScanOrderingMenu).toBe(true);
       expect(result.canUseSpaceManagement).toBe(false);
-      expect(result.canUseMarketingProductListing).toBe(false);
+      expect(result.canUseMarketingProductListing).toBe(true);
     });
 
     it('getCapabilitiesByStoreId 也能正确返回餐饮能力', async () => {
@@ -373,14 +373,22 @@ describe('StoreBusinessCapabilityService', () => {
       ).resolves.not.toThrow();
     });
 
-    it('ensureMarketingProductListingAccess - 餐饮门店抛 ForbiddenException', async () => {
+    it('ensureMarketingProductListingAccess - 餐饮门店不抛异常（餐饮套餐按服务端规则区分）', async () => {
       prismaService.store.findUnique.mockResolvedValue({
         businessMode: 'catering',
       });
 
       await expect(
         service.ensureMarketingProductListingAccess(buildUser()),
-      ).rejects.toThrow('营销产品上架功能仅适用于非餐饮门店');
+      ).resolves.not.toThrow();
+    });
+
+    it('ensureMarketingProductListingAccess - 门店业态未知仍抛 ForbiddenException', async () => {
+      prismaService.store.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.ensureMarketingProductListingAccess(buildUser()),
+      ).rejects.toThrow('当前门店业态暂不支持营销商品上架');
     });
   });
 });

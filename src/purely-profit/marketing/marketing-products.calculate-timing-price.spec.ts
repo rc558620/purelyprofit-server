@@ -1,12 +1,16 @@
 // 营销产品费率自动计算单测：金额计算权在后端（per_hour 按小时折算；per_session 整次=售价）
 import { MarketingProductsService } from './marketing-products.service';
 import type { PrismaService } from '../../prisma/prisma.service';
+import type { StoreBusinessCapabilityService } from '../stores/store-business-capability.service';
 import type { MarketingSharedService } from './marketing-shared.service';
+import type { MarketingProductsCateringService } from './marketing-products-catering.service';
 
 const buildService = (): MarketingProductsService =>
   new MarketingProductsService(
     {} as PrismaService,
     {} as MarketingSharedService,
+    {} as unknown as StoreBusinessCapabilityService,
+    {} as unknown as MarketingProductsCateringService,
   );
 
 describe('MarketingProductsService.calculateTimingPrice', () => {

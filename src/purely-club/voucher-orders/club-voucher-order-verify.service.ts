@@ -11,9 +11,11 @@ import type { ClubCurrentContext } from '../stores/club-stores.types';
 import {
   CLUB_VOUCHER_ORDER_NOT_FOUND_MESSAGE,
   CLUB_VOUCHER_REFUND_PROCESSING_MESSAGE,
+  CLUB_VOUCHER_SELF_VERIFY_FORBIDDEN_MESSAGE,
   CLUB_VOUCHER_VERIFY_EXPIRED_MESSAGE,
   CLUB_VOUCHER_VERIFY_NOT_ALLOWED_MESSAGE,
 } from './club-voucher-orders.constants';
+import { isUnfulfilledUserVerified } from './club-voucher-order-expiry.helper';
 
 /** 核销结果 */
 export interface ClubVoucherVerifyResult {
@@ -45,7 +47,11 @@ export class ClubVoucherOrderVerifyService {
         voucherCode: true,
         status: true,
         verifyAt: true,
+        usedAt: true,
+        usedSessionId: true,
+        usedScanOrderId: true,
         expiresAt: true,
+        usage: true,
         // 退款占位：退款已发起但尚未落终态时，券绝不能被核销
         refundNo: true,
       },
@@ -59,12 +65,36 @@ export class ClubVoucherOrderVerifyService {
       );
     }
 
-    // 已核销（used）幂等返回；开台使用后的 used 也视为已核销
+    // 餐饮固定套餐券只能由店员在录入订单页核销，禁止用户端自助核销
+    if (order.usage === 'scan_ordering') {
+      throw new BadRequestException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.RULE_SELF_VERIFY_NOT_ALLOWED,
+          CLUB_VOUCHER_SELF_VERIFY_FORBIDDEN_MESSAGE,
+        ),
+      );
+    }
+
+    // 已核销（used）幂等返回；开台/录单履约后的 used 也视为已核销。
+    // 但仅顾客确认未履约且已过期的 used 券不能继续返回成功，必须按过期拦截。
     if (order.status === 'used') {
+      const now = new Date();
+      if (
+        isUnfulfilledUserVerified(order) &&
+        order.expiresAt !== null &&
+        order.expiresAt < now
+      ) {
+        throw new BadRequestException(
+          clubVoucherError(
+            CLUB_VOUCHER_ERROR_CODE.RULE_VERIFY_EXPIRED,
+            CLUB_VOUCHER_VERIFY_EXPIRED_MESSAGE,
+          ),
+        );
+      }
       return {
         orderNo: order.orderNo,
         status: 'used',
-        verifyAt: this.formatDateTime(order.verifyAt ?? new Date()),
+        verifyAt: this.formatDateTime(order.verifyAt ?? now),
       };
     }
     if (order.status !== 'pending') {
@@ -99,9 +129,15 @@ export class ClubVoucherOrderVerifyService {
 
     const now = new Date();
     const updated = await this.prisma.clubVoucherOrder.updateMany({
-      // 条件更新同时带 refundNo=null：与退款占位在数据库层互斥，
-      // 即使与退款并发也不会出现「已核销又退款」
-      where: { id: order.id, status: 'pending', refundNo: null },
+      // 条件更新同时带 refundNo=null 与未绑定扫码单：
+      // 与退款占位、商家核销绑定在数据库层互斥，即使并发也不会出现「已核销又退款/串用」。
+      // 餐饮与非餐饮统一允许用户端自核销（verifyAt），商家端通过 voucher-order:status_changed 实时刷新。
+      where: {
+        id: order.id,
+        status: 'pending',
+        refundNo: null,
+        usedScanOrderId: null,
+      },
       data: { status: 'used', verifyAt: now },
     });
     if (updated.count !== 1) {

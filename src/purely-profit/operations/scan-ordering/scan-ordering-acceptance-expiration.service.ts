@@ -29,7 +29,7 @@ interface TimeoutOrderCandidate {
   id: number;
   storeId: number;
   version: number;
-  /** 是否为手工补录单：超时后仅置拒绝并记账，不触发真实退款 */
+  /** 是否为手工补录单：超时后仅置拒绝并释放库存，不写销售记录、不触发真实退款 */
   manualEntry: boolean;
 }
 
@@ -39,8 +39,8 @@ interface TimeoutOrderCandidate {
  * 扫描规则：
  * - 待接单超时：status=pending_acceptance 且 paidAt ≤ now - 30min（商家超时未接单）；
  * - 制作中超时：status=preparing 且 acceptedAt ≤ now - 2h（商家超时未出餐）。
- * 扫码单与手工录入单均参与扫描；手工单超时仅走「置拒绝 + 记账」链路
- * （真实退款由商家线下处理），扫码单走完整自动退款链路。
+ * 扫码单与手工录入单均参与扫描；手工单超时仅走「置拒绝 + 释放库存」链路
+ * （不写销售记录，真实退款由商家线下处理），扫码单走完整自动退款链路。
  *
  * 通过 Redis 分布式锁保证多实例部署下仅一个实例执行扫描；
  * 逐单委托 ScanOrderingOrderRefundHandlingService 处理。
@@ -275,7 +275,7 @@ export class ScanOrderingAcceptanceExpirationService
     });
   }
 
-  /** 逐单处理超时订单：手工单仅置拒绝并记账，扫码单走完整自动退款；
+  /** 逐单处理超时订单：手工单仅置拒绝并释放库存（不写销售记录），扫码单走完整自动退款；
    * 乐观锁冲突（商家恰好已接单/已出餐）视为已处理，不中断批次。 */
   private async refundCandidate(
     candidate: TimeoutOrderCandidate,

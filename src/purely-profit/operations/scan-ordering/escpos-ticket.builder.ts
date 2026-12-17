@@ -60,6 +60,11 @@ export class EscPosTicketBuilder {
     if (ticket.createdAtLabel) {
       this.line(out, `下单时间：${ticket.createdAtLabel}`);
     }
+    if (!kitchen && ticket.noFurtherPayment) {
+      this.line(out, '来源：纯利宝团购');
+      this.line(out, '支付状态：已支付');
+      this.line(out, '到店无需再收款');
+    }
     this.line(out, DIVIDER);
 
     // 商品明细：不加粗，商品行展示数量与金额

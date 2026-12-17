@@ -149,8 +149,30 @@ describe('ClubVoucherRefundNotifyService', () => {
       expect.objectContaining({
         level: 'error',
         suppressKey: 'club-voucher-refund-manual:RFVC221',
+        content: expect.stringContaining('状态=ABNORMAL'),
       }),
     );
+  });
+
+  it('REFUND.CLOSED 进入人工处置时告警展示 CLOSED，不误报 ABNORMAL', async () => {
+    const payload = buildPayload('REFUND.CLOSED', 'CLOSED');
+    const { service, alertService } = buildService(payload, 'manual');
+
+    const result = await service.handle(payload, headers, '{}');
+
+    expect(result.status).toBe('manual');
+    expect(alertService.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'error',
+        title: expect.stringContaining('已关闭'),
+        content: expect.stringContaining('状态=CLOSED'),
+        suppressKey: 'club-voucher-refund-manual:RFVC221',
+      }),
+    );
+    const alert = alertService.send.mock.calls[0][0] as {
+      content: string;
+    };
+    expect(alert.content).not.toContain('ABNORMAL');
   });
 
   it('非退款终态事件直接忽略，不解密也不落库', async () => {

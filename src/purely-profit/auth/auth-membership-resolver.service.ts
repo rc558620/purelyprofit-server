@@ -86,10 +86,11 @@ export class AuthMembershipResolverService {
   async resolveAuthenticatedMembership(
     payload: JwtPayload,
     userEmail: string,
+    prefetchedMembershipRowsRaw?: string | null,
   ): Promise<AuthenticatedMembership | null> {
     let rows = await this.membershipQueryService.findMembershipRows(
       payload,
-      userEmail,
+      prefetchedMembershipRowsRaw,
     );
 
     if (rows.length === 0) {
@@ -99,10 +100,8 @@ export class AuthMembershipResolverService {
           userEmail,
         );
       if (repaired) {
-        rows = await this.membershipQueryService.findMembershipRows(
-          payload,
-          userEmail,
-        );
+        // 补齐后必须回源最新 membership 行，不能复用预取的旧空结果
+        rows = await this.membershipQueryService.findMembershipRows(payload);
       }
     }
 

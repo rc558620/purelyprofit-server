@@ -201,19 +201,28 @@ export function buildClubProductsVersionCacheKey(storeId: number): string {
 export function buildClubProductListCacheKey(
   storeId: number,
   version: string,
-  params: { categoryId?: number; cursor?: number; take?: number },
+  params: {
+    categoryId?: number;
+    cursor?: number;
+    take?: number;
+    usage?: string;
+    type?: string;
+  },
 ): string {
   const category = params.categoryId ?? 0;
   const cursor = params.cursor ?? 0;
   const take = params.take ?? 0;
-  return `club:products:store:${storeId}:v:${version}:cat:${category}:cursor:${cursor}:take:${take}`;
+  const usage = params.usage ?? 'all';
+  const type = params.type ?? 'all';
+  return `club:products:store:${storeId}:v:${version}:cat:${category}:cursor:${cursor}:take:${take}:usage:${usage}:type:${type}`;
 }
 
-/** 商品详情缓存 key：门店 + 版本 + 商品 ID。 */
+/** 商品详情缓存 key：门店 + 版本 + 商品 ID + 业态目录作用域。 */
 export function buildClubProductDetailCacheKey(
   storeId: number,
   version: string,
   productId: number,
+  scope?: string,
 ): string {
-  return `club:products:store:${storeId}:v:${version}:detail:${productId}`;
+  return `club:products:store:${storeId}:v:${version}:detail:${productId}:scope:${scope ?? 'all'}`;
 }

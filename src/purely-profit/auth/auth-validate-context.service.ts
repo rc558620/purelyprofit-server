@@ -6,16 +6,23 @@ import { AuthUserCacheService } from './auth-user-cache.service';
 import type { ResolvedAuthUserRecord } from './auth-user-cache.service';
 import type { JwtPayload } from './strategies/jwt.strategy';
 import {
+  buildMembershipRowsCacheKey,
   buildTokenVersionKey,
   buildUserCacheKey,
   buildUserRelatedStoreIdsCacheKey,
 } from './auth.utils';
 
-/** JwtStrategy.validate 判定所需的鉴权上下文（membership 依赖 user.email，天然是第二跳，不在此合并） */
+/**
+ * JwtStrategy.validate 判定所需的鉴权上下文。
+ * membershipRowsRaw 随首拍 pipeline 一并预取（未命中为 null），
+ * 解析逻辑仍由 AuthMembershipQueryService / Resolver 负责。
+ */
 export interface AuthValidateContext {
   user: ResolvedAuthUserRecord | null;
   currentTokenVersion: number;
   sessionActive: boolean;
+  /** 首拍 pipeline 已取的 membership rows 原始缓存值；降级路径不预取时为 undefined */
+  membershipRowsRaw?: string | null;
 }
 
 /** 批量读取回填的原始值；null 表示该 key 未命中（或该请求不需要该命令，例如无 sid） */
@@ -24,6 +31,7 @@ interface AuthBatchRawValues {
   tokenVersionRaw: string | null;
   sessionScoreRaw: string | number | null;
   relatedStoreIdsRaw: string | null;
+  membershipRowsRaw: string | null;
 }
 
 /**
@@ -80,11 +88,12 @@ export class AuthValidateContextService {
       ),
       // 无 sid 的旧 token 不发起 ZSCORE，也不再判会话（与合并前一致）
       sessionActive: payload.sid ? batch.sessionScoreRaw !== null : true,
+      membershipRowsRaw: batch.membershipRowsRaw,
     };
   }
 
   /**
-   * 第 1 次往返：把 3 个字符串缓存合并成一条 MGET，
+   * 第 1 次往返：把 4 个字符串缓存合并成一条 MGET（含 membership rows），
    * 会话活性单独一条 ZSCORE（sorted set 命令塞不进 MGET），同一 pipeline 发出。
    */
   private async readBatched(
@@ -96,6 +105,7 @@ export class AuthValidateContextService {
         buildUserCacheKey(payload.sub),
         buildTokenVersionKey(payload.sub),
         buildUserRelatedStoreIdsCacheKey(payload.sub),
+        buildMembershipRowsCacheKey(payload.sub),
       );
       if (payload.sid) {
         pipeline.zscore(
@@ -111,16 +121,18 @@ export class AuthValidateContextService {
     }
 
     const cachedValues = outcome.replies[0];
-    if (!Array.isArray(cachedValues) || cachedValues.length !== 3) {
+    if (!Array.isArray(cachedValues) || cachedValues.length !== 4) {
       return null;
     }
 
-    const [userRaw, tokenVersionRaw, relatedStoreIdsRaw] = cachedValues;
+    const [userRaw, tokenVersionRaw, relatedStoreIdsRaw, membershipRowsRaw] =
+      cachedValues;
     const sessionScore = hasSid ? outcome.replies[1] : null;
     return {
       userRaw,
       tokenVersionRaw,
       relatedStoreIdsRaw,
+      membershipRowsRaw,
       sessionScoreRaw:
         typeof sessionScore === 'string' || typeof sessionScore === 'number'
           ? sessionScore

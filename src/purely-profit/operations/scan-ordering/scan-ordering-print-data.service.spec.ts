@@ -104,4 +104,70 @@ describe('ScanOrderingPrintDataService', () => {
     prismaService.scanOrders.findFirst.mockResolvedValue(null);
     await expect(service.loadOrder(11, 999)).rejects.toThrow(NotFoundException);
   });
+
+  it('纯利宝团购券核销单：输出来源/已支付/到店无需再收款与真实菜品规格，不含完整券码和手机号', async () => {
+    prismaService.scanOrders.findFirst.mockResolvedValue({
+      orderNo: '#M-20261215-001',
+      paymentStatus: 'paid',
+      createdAt: new Date('2026-12-15T04:00:00.000Z'),
+      pickupNumber: 3,
+      remark: '少辣',
+      manualEntry: true,
+      manualEntryMetadata: {
+        diningMode: 'dineIn',
+        paymentMethod: 'platform',
+        sourceChannel: 'chunlibao',
+        grouponCode: '123456789012',
+        voucherOrderNo: 'VO202612150001',
+        customerPhone: '13800138000',
+      },
+      itemOriginalAmount: 12800,
+      specificationExtraAmount: 0,
+      productDiscountAmount: 0,
+      orderDiscountAmount: 4000,
+      serviceFeeAmount: 0,
+      taxAmount: 0,
+      payableAmount: 8800,
+      marketingSnapshot: null,
+      table: { name: 'A01' },
+      items: [
+        {
+          productNameSnapshot: '招牌牛肉面',
+          quantity: 4,
+          unitPriceAmount: 2200,
+          lineTotalAmount: 8800,
+          payableLineAmount: 8800,
+          specs: [{ specOptionNameSnapshot: '大份' }],
+        },
+        {
+          productNameSnapshot: '柠檬茶',
+          quantity: 4,
+          unitPriceAmount: 1000,
+          lineTotalAmount: 4000,
+          payableLineAmount: 4000,
+          specs: [{ specOptionNameSnapshot: '冰' }],
+        },
+      ],
+    });
+
+    const order = await service.loadOrder(11, 1);
+
+    expect(order).toMatchObject({
+      sourceChannel: 'chunlibao',
+      paymentStatus: 'paid',
+      voucherOrderNo: 'VO202612150001',
+      noFurtherPayment: true,
+      payableAmount: '88.00',
+      discountAmount: 40,
+    });
+    expect(order.items).toHaveLength(2);
+    expect(order.items[0]).toMatchObject({
+      name: '招牌牛肉面',
+      quantity: 4,
+      specs: [{ name: '大份' }],
+    });
+    const serialized = JSON.stringify(order);
+    expect(serialized).not.toContain('123456789012');
+    expect(serialized).not.toContain('13800138000');
+  });
 });

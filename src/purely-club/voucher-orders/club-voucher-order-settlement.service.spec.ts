@@ -309,4 +309,42 @@ describe('ClubVoucherOrderSettlementService 落账券码', () => {
         .invocationCallOrder[0];
     expect(createdAt).toBeLessThan(invalidatedAt);
   });
+
+  it('餐饮套餐落账按订单冻结的 validDaysSnapshot 起算有效期，不读取现售商品改后的 validDays', async () => {
+    const cateringOrder = {
+      ...order,
+      usage: 'scan_ordering' as const,
+      packageVersion: 2,
+      validDaysSnapshot: 3,
+      stockReservedQuantity: 1,
+    };
+    const tx = buildTx();
+    tx.clubVoucherOrder.findUnique.mockResolvedValue(cateringOrder);
+    tx.clubVoucherOrder.update.mockImplementation(
+      (args: { data: { voucherCode: string; expiresAt: Date } }) => ({
+        ...cateringOrder,
+        status: 'pending',
+        voucherCode: args.data.voucherCode,
+        expiresAt: args.data.expiresAt,
+      }),
+    );
+    const prisma = {
+      clubVoucherOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+    const paidAtMs = Date.parse('2026-12-01T00:00:00.000Z');
+
+    await buildService(prisma).completePayment(order.id, 9900, { paidAtMs });
+
+    expect(tx.marketingProduct.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ select: { stock: true, validDays: true } }),
+    );
+    expect(tx.clubVoucherOrder.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          expiresAt: new Date(paidAtMs + 3 * 24 * 60 * 60 * 1000),
+        }),
+      }),
+    );
+  });
 });

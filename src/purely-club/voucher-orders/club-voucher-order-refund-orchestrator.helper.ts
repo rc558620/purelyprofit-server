@@ -22,12 +22,16 @@ import {
   CLUB_VOUCHER_REFUND_UNKNOWN_MESSAGE,
 } from './club-voucher-orders.constants';
 import {
+  canReleaseRefundSlotAfterChannelClosed,
   releaseRefundSlot,
   settleRefundTerminal,
 } from './club-voucher-order-refund-settlement.helper';
 import { assertVoucherRefundable } from './club-voucher-order-refund-eligibility.helper';
 import { buildRefundNo } from './club-voucher-order-refund-result.helper';
-import { startWechatRefund } from './club-voucher-order-wechat-refund.helper';
+import {
+  startWechatRefund,
+  startWechatRefundWithClaimedSlot,
+} from './club-voucher-order-wechat-refund.helper';
 import { publishVoucherRefundStateChanged } from './club-voucher-refund-realtime.helper';
 import type {
   RefundOrchestrationDeps,
@@ -61,34 +65,52 @@ export async function runRefundSettlement(
     return;
   }
 
-  assertVoucherRefundable(order);
+  assertVoucherRefundable(order, {
+    allowUserVerifiedUsed: options.allowUserVerifiedUsed === true,
+  });
 
-  // 余额支付没有远程出款，占位与终态可以合并在一个事务里，失败即整体回滚
-  if (isBalancePaymentChannel(order.paymentChannel)) {
-    await settleBalanceRefund(deps, run);
+  // 余额支付与实付 0 元订单没有远程出款，占位与终态可以合并在一个事务里，
+  // 失败即整体回滚（0 元微信订单绝不能向微信发 0 分退款请求）
+  if (isLocalRefundOrder(order)) {
+    await settleLocalRefund(deps, run);
     return;
   }
 
   await startWechatRefund(deps, run);
 }
 
-/** 余额渠道：占位与终态合成一个事务 */
-async function settleBalanceRefund(
+/** 无外部渠道出款的退款：余额渠道或实付 0 元订单 */
+function isLocalRefundOrder(order: ClubVoucherOrder): boolean {
+  return (
+    isBalancePaymentChannel(order.paymentChannel) || order.paidAmountFen <= 0
+  );
+}
+
+/** 本地落终态渠道：余额渠道记 balance，零元微信订单保留微信支付方式口径 */
+function resolveLocalRefundChannel(
+  order: ClubVoucherOrder,
+): 'balance' | 'wechat' {
+  return isBalancePaymentChannel(order.paymentChannel) ? 'balance' : 'wechat';
+}
+
+/** 本地渠道：占位与终态合成一个事务（余额 / 零元订单） */
+async function settleLocalRefund(
   deps: RefundOrchestrationDeps,
   run: RefundRun,
 ): Promise<void> {
+  const channel = resolveLocalRefundChannel(run.order);
   await settleRefundTerminal(deps.prisma, run.order, {
     orderId: run.order.id,
     orderNo: run.order.orderNo,
     paidAmountFen: run.order.paidAmountFen,
-    channel: 'balance',
+    channel,
     refundNo: run.refundNo,
     rejectBy: run.options.rejectBy,
     slotClaimed: false,
     conflict: run.options.conflict,
   });
   logger.log(
-    `${run.options.logLabel}: orderNo=${run.order.orderNo}, refundNo=${run.refundNo}, 金额=${run.order.paidAmountFen}分, 渠道=balance`,
+    `${run.options.logLabel}: orderNo=${run.order.orderNo}, refundNo=${run.refundNo}, 金额=${run.order.paidAmountFen}分, 渠道=${channel}`,
   );
 }
 
@@ -104,13 +126,15 @@ async function resumeRefund(
     'refunding',
   );
 
-  // 余额渠道无外部出款，占位残留只会来自历史数据，直接补齐终态即可
-  const channel = isBalancePaymentChannel(run.order.paymentChannel)
-    ? 'balance'
-    : 'wechat';
+  // 余额 / 零元订单无外部出款，占位残留直接补齐终态即可；无需查微信/补发
+  const channel = resolveLocalRefundChannel(run.order);
+  const localRefund = isLocalRefundOrder(run.order);
 
-  if (channel === 'wechat') {
-    await assertInterruptedRefundSettled(deps, run);
+  if (!localRefund) {
+    const settledByWechat = await resolveInterruptedWechatRefund(deps, run);
+    if (settledByWechat) {
+      return;
+    }
   }
 
   await settleRefundTerminal(deps.prisma, run.order, {
@@ -131,13 +155,16 @@ async function resumeRefund(
 /**
  * 中断退款查单裁决。
  *
- * 异常/未知状态保留占位：与收敛服务一致，释放占位会让券重新可核销，
- * 而渠道侧的钱可能已经在异常流程或已出款，必须留给人工或下一次收敛。
+ * - ABNORMAL / UNKNOWN 保留占位：释放占位会让券重新可核销，钱可能已出款；
+ * - NOT_FOUND 是上次请求未到达微信：必须用原 refundNo 补发退款，绝不释放占位
+ *   （否则过期撤销退款的占位会被清掉，补偿任务跳过，最终券过期且款未退）；
+ * - CLOSED 明确未出款，才释放占位并清掉拒单归因；
+ * - SUCCESS 由调用方继续落终态；补发成功已落终态时返回 true 避免二次落账。
  */
-async function assertInterruptedRefundSettled(
+async function resolveInterruptedWechatRefund(
   deps: RefundOrchestrationDeps,
   run: RefundRun,
-): Promise<void> {
+): Promise<boolean> {
   const current = await deps.wechatRefundService.queryRefund({
     storeId: run.order.storeId,
     orderNo: run.order.orderNo,
@@ -156,8 +183,30 @@ async function assertInterruptedRefundSettled(
     );
   }
 
-  // CLOSED / NOT_FOUND：渠道明确未出款，释放占位并清掉拒单归因
-  if (current.status === 'CLOSED' || current.status === 'NOT_FOUND') {
+  if (current.status === 'NOT_FOUND') {
+    logger.warn(
+      `中断退款查无退款单，使用原退款单号补发: orderNo=${run.order.orderNo}, refundNo=${run.refundNo}`,
+    );
+    // startWechatRefundWithClaimedSlot 成功会直接落终态（并保留 rejectBy 归因），
+    // PROCESSING/UNKNOWN/CLOSED 会抛错或释放占位，行为与首次退款一致。
+    await startWechatRefundWithClaimedSlot(deps, run);
+    return true;
+  }
+
+  // CLOSED：渠道明确未出款，但过期券释放占位只会变成「已过期且未退款」，
+  // 必须保留占位交人工/补偿继续核对；仅有效期内券释放占位并清掉拒单归因。
+  if (current.status === 'CLOSED') {
+    if (!canReleaseRefundSlotAfterChannelClosed(run.order)) {
+      logger.error(
+        `中断退款已关闭但券已过期，保留占位待人工核对: orderNo=${run.order.orderNo}, refundNo=${run.refundNo}`,
+      );
+      throw new BadRequestException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.STATUS_ORDER_PROCESSING,
+          CLUB_VOUCHER_REFUND_UNKNOWN_MESSAGE,
+        ),
+      );
+    }
     await releaseRefundSlot(deps.prisma, run.order.id, run.refundNo);
     publishVoucherRefundStateChanged(
       deps.realtimeService,
@@ -183,4 +232,6 @@ async function assertInterruptedRefundSettled(
       ),
     );
   }
+
+  return false;
 }

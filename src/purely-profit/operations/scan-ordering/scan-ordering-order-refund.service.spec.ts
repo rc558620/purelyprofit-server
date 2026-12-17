@@ -18,6 +18,7 @@ import { ScanOrderingOrderRefundWechatSettlementService } from './scan-ordering-
 import { ScanOrderingOrderRefundWechatRetryService } from './scan-ordering-order-refund-wechat-retry.service';
 import { ScanOrderingRefundTransitionService } from './scan-ordering-refund-transition.service';
 import { ScanOrderingRefundRealtimeService } from './scan-ordering-refund-realtime.service';
+import { ScanOrderingVoucherRevocationService } from './scan-ordering-voucher-revocation.service';
 import { ClubWechatRefundService } from '../../../purely-club/payments/club-wechat-refund.service';
 import { AlertService } from '../../../shared/alert/alert.service';
 
@@ -189,6 +190,16 @@ describe('ScanOrderingOrderRefundHandlingService.completeRefund', () => {
         {
           provide: ScanOrderingUnpaidOrderClosureService,
           useValue: unpaidOrderClosureService,
+        },
+        {
+          provide: ScanOrderingVoucherRevocationService,
+          useValue: {
+            findBoundVoucher: jest.fn().mockResolvedValue(null),
+            isExpired: jest.fn().mockReturnValue(false),
+            resolveOperator: jest.fn().mockResolvedValue(null),
+            revokeInTransaction: jest.fn(),
+            applyPostCommit: jest.fn().mockResolvedValue(undefined),
+          },
         },
         { provide: AlertService, useValue: alertService },
       ],
@@ -958,7 +969,7 @@ describe('ScanOrderingOrderRefundHandlingService.completeRefund', () => {
 
   // ─── autoCloseManualEntryByTimeout：手工单超时关闭 ──────────
 
-  it('手工单待接单超时：置拒绝并记账，不触发任何真实退款', async () => {
+  it('手工单待接单超时：置拒绝并释放预留库存，不创建销售单/退款记录且不触发真实退款', async () => {
     prismaService.scanOrders.findFirst.mockResolvedValue({ id: 1001 });
     prismaService.scanOrders.updateMany.mockResolvedValue({ count: 1 });
 
@@ -980,7 +991,7 @@ describe('ScanOrderingOrderRefundHandlingService.completeRefund', () => {
       },
       select: { id: true },
     });
-    // 状态置拒绝 + 释放库存 + 记账
+    // 状态置拒绝 + 释放库存，不创建 SaleOrder / 退款记录
     expect(prismaService.scanOrders.updateMany).toHaveBeenCalledWith({
       where: {
         id: 1001,
@@ -996,7 +1007,8 @@ describe('ScanOrderingOrderRefundHandlingService.completeRefund', () => {
       },
     });
     expect(stockRestoreService.restoreReservedStock).toHaveBeenCalledTimes(1);
-    expect(stockRestoreService.refundSaleOrder).toHaveBeenCalledTimes(1);
+    // 不再写销售记录退款冲销，sales-record 不再出现「已退款」记录
+    expect(stockRestoreService.refundSaleOrder).not.toHaveBeenCalled();
     // 不触发真实退款
     expect(balanceRefundService.refund).not.toHaveBeenCalled();
     expect(refundService.createRefundTask).not.toHaveBeenCalled();

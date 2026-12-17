@@ -134,6 +134,10 @@ export const MARKETING_PRODUCT_BILLING_MODE_VALUES = [
 export type MarketingProductBillingModeValue =
   (typeof MARKETING_PRODUCT_BILLING_MODE_VALUES)[number];
 
+/** 券用途：space=空间/非餐饮团购券（历史语义），scan_ordering=餐饮扫码点餐固定套餐券 */
+export const VOUCHER_USAGE_VALUES = ['space', 'scan_ordering'] as const;
+export type VoucherUsageValue = (typeof VOUCHER_USAGE_VALUES)[number];
+
 /**
  * 服务时长上限（分钟）：此前只在前端限制，接口直调可写任意值，
  * 这里抽常量供 Create/Update DTO 共用，与前端录入页 max 对齐。

@@ -77,10 +77,17 @@ describe('ProductsScanOrderingSyncService.syncSpecifications', () => {
       delete: jest.fn(),
     },
     scanOrderItemSpec: { findMany: jest.fn() },
+    marketingProductPackageItemSpec: { findMany: jest.fn() },
+    clubVoucherOrderPackageItemSpec: { findMany: jest.fn() },
   };
 
   const prisma = {
-    scanOrderingMenuProduct: { findFirst: jest.fn() },
+    scanOrderingMenuProduct: {
+      findFirst: jest.fn(),
+      findMany: jest.fn(),
+    },
+    marketingProductPackageItem: { count: jest.fn() },
+    clubVoucherOrderPackageItem: { count: jest.fn() },
     $transaction: jest.fn(),
   };
 
@@ -102,10 +109,15 @@ describe('ProductsScanOrderingSyncService.syncSpecifications', () => {
     prisma.scanOrderingMenuProduct.findFirst.mockResolvedValue({
       id: MENU_PRODUCT_ID,
     });
+    prisma.scanOrderingMenuProduct.findMany.mockResolvedValue([]);
+    prisma.marketingProductPackageItem.count.mockResolvedValue(0);
+    prisma.clubVoucherOrderPackageItem.count.mockResolvedValue(0);
     prisma.$transaction.mockImplementation(
       (callback: (client: unknown) => Promise<unknown>) => callback(tx),
     );
     tx.scanOrderItemSpec.findMany.mockResolvedValue([]);
+    tx.marketingProductPackageItemSpec.findMany.mockResolvedValue([]);
+    tx.clubVoucherOrderPackageItemSpec.findMany.mockResolvedValue([]);
     redis.del.mockResolvedValue(1);
     redis.delByPattern.mockResolvedValue(1);
   });
@@ -201,6 +213,8 @@ describe('ProductsScanOrderingSyncService.syncSpecifications', () => {
       },
     ]);
     tx.scanOrderItemSpec.findMany.mockResolvedValue([]);
+    tx.marketingProductPackageItemSpec.findMany.mockResolvedValue([]);
+    tx.clubVoucherOrderPackageItemSpec.findMany.mockResolvedValue([]);
 
     await sync(buildGroups(2));
 
@@ -277,5 +291,84 @@ describe('ProductsScanOrderingSyncService.syncSpecifications', () => {
     });
     // 宿主本身保留（仅作规格容器，删除宿主由 cleanup() 负责）
     expect(tx.scanOrderingMenuProduct.create).not.toHaveBeenCalled();
+  });
+
+  it('固定套餐模板仍引用旧选项时：停用保留而不是物理删除', async () => {
+    tx.scanOrderingSpecGroup.findMany.mockResolvedValueOnce([
+      ...buildCurrentGroups(200),
+      {
+        id: 202,
+        name: '温度',
+        selectionType: 'single',
+        minSelections: 1,
+        maxSelections: 1,
+        sortOrder: 1,
+        options: [
+          {
+            id: 2002,
+            name: '热',
+            extraPrice: 0,
+            isDefault: false,
+            isActive: true,
+            sortOrder: 0,
+          },
+        ],
+      },
+    ]);
+    tx.marketingProductPackageItemSpec.findMany.mockResolvedValue([
+      { specOptionId: 2002 },
+    ]);
+
+    await sync(buildGroups(2));
+
+    expect(tx.scanOrderingSpecOption.delete).not.toHaveBeenCalled();
+    expect(tx.scanOrderingSpecOption.update).toHaveBeenCalledWith({
+      where: { id: 2002 },
+      data: { isActive: false, isDefault: false },
+    });
+    expect(tx.scanOrderingSpecGroup.delete).not.toHaveBeenCalled();
+  });
+
+  describe('assertProductCanBeRemoved · 商品库删除前保护', () => {
+    it('没有宿主菜单商品时直接放行', async () => {
+      await expect(
+        service.assertProductCanBeRemoved(18, 297),
+      ).resolves.toBeUndefined();
+      expect(prisma.scanOrderingMenuProduct.findMany).toHaveBeenCalledWith({
+        where: { storeId: 18, productId: 297, deletedAt: null },
+        select: { id: true },
+      });
+    });
+
+    it('被固定套餐模板引用时拒绝删除商品', async () => {
+      prisma.scanOrderingMenuProduct.findMany.mockResolvedValue([
+        { id: MENU_PRODUCT_ID },
+      ]);
+      prisma.marketingProductPackageItem.count.mockResolvedValue(1);
+
+      await expect(service.assertProductCanBeRemoved(18, 297)).rejects.toThrow(
+        '该商品已被团购套餐或未履约团购券引用，无法删除',
+      );
+    });
+
+    it('被未履约餐饮团购券快照引用时拒绝删除商品', async () => {
+      prisma.scanOrderingMenuProduct.findMany.mockResolvedValue([
+        { id: MENU_PRODUCT_ID },
+      ]);
+      prisma.clubVoucherOrderPackageItem.count.mockResolvedValue(1);
+
+      await expect(service.assertProductCanBeRemoved(18, 297)).rejects.toThrow(
+        '该商品已被团购套餐或未履约团购券引用，无法删除',
+      );
+      expect(prisma.clubVoucherOrderPackageItem.count).toHaveBeenCalledWith({
+        where: {
+          menuProductId: MENU_PRODUCT_ID,
+          voucherOrder: {
+            usage: 'scan_ordering',
+            status: { in: ['unpaid', 'pending'] },
+          },
+        },
+      });
+    });
   });
 });

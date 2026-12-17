@@ -38,6 +38,7 @@ function createTx() {
     product: {
       findMany: jest.fn().mockResolvedValue([{ id: 101, stock: 20 }]),
     },
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 101 }]),
     $executeRaw: jest.fn().mockResolvedValue(2),
   };
 }

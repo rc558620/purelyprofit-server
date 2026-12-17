@@ -45,9 +45,14 @@ describe('ProductsService - 扫码点餐状态', () => {
     },
     scanOrderingMenuProduct: {
       findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
+    },
+    marketingProductPackageItem: { count: jest.fn().mockResolvedValue(0) },
+    clubVoucherOrderPackageItem: {
+      count: jest.fn().mockResolvedValue(0),
     },
     scanOrderingMenuCategory: {
       findFirst: jest.fn(),

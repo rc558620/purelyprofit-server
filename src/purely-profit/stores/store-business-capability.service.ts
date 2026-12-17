@@ -21,7 +21,7 @@ export interface StoreBusinessCapability {
   canManageScanOrderingMenu: boolean;
   /** 是否可使用空间管理（仅非餐饮） */
   canUseSpaceManagement: boolean;
-  /** 是否可使用营销商品上架（仅非餐饮） */
+  /** 是否可使用营销商品上架（餐饮/非餐饮均可，具体商品能力由服务端按业态区分） */
   canUseMarketingProductListing: boolean;
   /** 是否可使用自助下单（仅非餐饮） */
   canUseSelfOrdering: boolean;
@@ -169,7 +169,7 @@ export class StoreBusinessCapabilityService {
   ): Promise<void> {
     const capabilities = await this.getCapabilities(user);
     if (!capabilities.canUseMarketingProductListing) {
-      throw new ForbiddenException('营销产品上架功能仅适用于非餐饮门店');
+      throw new ForbiddenException('当前门店业态暂不支持营销商品上架');
     }
   }
 
@@ -224,7 +224,7 @@ export class StoreBusinessCapabilityService {
       canUseScanOrdering: isCatering,
       canManageScanOrderingMenu: isCatering,
       canUseSpaceManagement: isGeneral,
-      canUseMarketingProductListing: isGeneral,
+      canUseMarketingProductListing: isBusinessModeKnown,
       // 自助下单面向非餐饮业态（空间场景）
       canUseSelfOrdering: isGeneral,
       // 会员护理档案：仅注册时选择「SPA/养生/美容」模式的门店可用

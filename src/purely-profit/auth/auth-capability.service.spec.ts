@@ -68,7 +68,7 @@ describe('AuthCapabilityService', () => {
     canUseScanOrdering: true,
     canManageScanOrderingMenu: true,
     canUseSpaceManagement: false,
-    canUseMarketingProductListing: false,
+    canUseMarketingProductListing: true,
     canUseSelfOrdering: false,
     canUseMemberCare: false,
   };
@@ -220,6 +220,31 @@ describe('AuthCapabilityService', () => {
     expect(result.isGeneralStore).toBe(false);
     expect(result.canUseSpaceManagement).toBe(false);
     expect(result.canUseMarketingProductListing).toBe(false);
+  });
+
+  it('餐饮门店具备营销权限时允许使用营销商品上架能力（按餐饮套餐能力受限）', async () => {
+    storeBusinessCapabilityService.getCapabilities.mockResolvedValue(
+      cateringStoreCapabilities,
+    );
+    subjectCapabilityService.buildSnapshot.mockReturnValue({
+      identityType: 'sub_account',
+      subAccountRole: 'manager',
+      subAccountQuota: 3,
+      subAccountEnabled: true,
+      allowedHomeModules: ['additional', 'marketing-center'],
+      hiddenHomeModules: ['finance-center'],
+      canViewFinance: false,
+      canViewMarketing: true,
+      canUseGoodsManagement: false,
+      canUseHandoverManagement: true,
+      canUseSpaceManagement: false,
+      canAccessStoreSettings: false,
+    });
+
+    const result = await service.getCapability(user);
+
+    expect(result.isCateringStore).toBe(true);
+    expect(result.canUseMarketingProductListing).toBe(true);
   });
 
   it('数据库失败时所有业态受限能力均为 false', async () => {

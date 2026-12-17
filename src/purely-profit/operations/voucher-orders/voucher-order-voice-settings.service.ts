@@ -1,8 +1,8 @@
 // 团购券新订单语音播报门店配置服务：商家端读写 stores.voucher_order_voice_enabled（服务端为最终事实源）
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
+import { VoucherOrderAccessService } from './voucher-order-access.service';
 
 /** 团购券新订单语音播报门店配置。 */
 export interface VoucherOrderVoiceSettings {
@@ -20,7 +20,7 @@ export interface VoucherOrderVoiceSettings {
 export class VoucherOrderVoiceSettingsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly commerceAccessService: CommerceAccessService,
+    private readonly voucherOrderAccessService: VoucherOrderAccessService,
   ) {}
 
   /** 按门店 ID 读取配置。 */
@@ -39,7 +39,10 @@ export class VoucherOrderVoiceSettingsService {
   async getForMerchant(
     user: AuthenticatedUser,
   ): Promise<VoucherOrderVoiceSettings> {
-    const storeId = await this.resolveMerchantStoreId(user);
+    const { storeId } = await this.voucherOrderAccessService.resolve(
+      user,
+      'voice-read',
+    );
     return this.getByStoreId(storeId);
   }
 
@@ -48,7 +51,10 @@ export class VoucherOrderVoiceSettingsService {
     user: AuthenticatedUser,
     updates: Partial<VoucherOrderVoiceSettings>,
   ): Promise<VoucherOrderVoiceSettings> {
-    const storeId = await this.resolveMerchantStoreId(user);
+    const { storeId } = await this.voucherOrderAccessService.resolve(
+      user,
+      'voice-write',
+    );
     // 直接用 update 返回值构造响应，省掉更新后的二次 findUnique 读回
     const store = await this.prisma.store.update({
       where: { id: storeId },
@@ -61,16 +67,5 @@ export class VoucherOrderVoiceSettingsService {
     return {
       voucherOrderVoiceEnabled: store.voucherOrderVoiceEnabled,
     };
-  }
-
-  private async resolveMerchantStoreId(
-    user: AuthenticatedUser,
-  ): Promise<number> {
-    return this.commerceAccessService.resolveSingleStoreId(
-      user,
-      undefined,
-      'space:view',
-      '无权查看团购券订单门店配置',
-    );
   }
 }

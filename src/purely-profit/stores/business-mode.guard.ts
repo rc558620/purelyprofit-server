@@ -59,6 +59,14 @@ export class BusinessModeGuard implements CanActivate {
       throw new ForbiddenException('该功能仅适用于非餐饮门店');
     }
 
+    if (
+      requirement === 'any' &&
+      !capabilities.isCateringStore &&
+      !capabilities.isGeneralStore
+    ) {
+      throw new ForbiddenException('当前门店业态未知，暂不可使用该功能');
+    }
+
     return true;
   }
 }

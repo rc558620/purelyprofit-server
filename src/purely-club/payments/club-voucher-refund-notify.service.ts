@@ -112,13 +112,16 @@ export class ClubVoucherRefundNotifyService {
       `微信退款通知处理完成: refundNo=${refundNo}, event=${payload.event_type}, 渠道状态=${channelStatus}, 结果=${outcome}`,
     );
 
-    if (outcome === 'manual') {
+    if (outcome === 'manual' || outcome === 'manual_closed') {
+      const isClosed = channelStatus === 'CLOSED';
       await this.alertService.send({
         level: 'error',
-        title: '微信退款回调异常，需人工处理',
+        title: isClosed
+          ? '微信退款已关闭且券已过期，需人工处理'
+          : '微信退款回调异常，需人工处理',
         content:
           `refundNo=${refundNo} outTradeNo=${decrypted.out_trade_no ?? 'unknown'} ` +
-          `金额=${decrypted.amount?.refund ?? 'unknown'} 分 状态=ABNORMAL，` +
+          `金额=${decrypted.amount?.refund ?? 'unknown'} 分 状态=${channelStatus}，` +
           '占位已保留（券仍不可用），请到商户平台核对退款',
         suppressKey: `club-voucher-refund-manual:${refundNo}`,
       });

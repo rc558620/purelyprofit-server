@@ -18,6 +18,21 @@ const logger = new Logger('ClubVoucherOrderRefundSettlement');
 /** 可退款状态：pending（待使用）与 used-未开台 */
 export const REFUNDABLE_STATUSES = ['pending', 'used'] as const;
 
+/**
+ * 退款渠道明确 CLOSED 后是否可以释放占位。
+ *
+ * 券仍在有效期内时可安全释放（券恢复可用）；但过期券（尤其过期撤销退款任务）
+ * 释放后只会停在已过期且款未退，必须保留占位等待人工或后续核对。
+ */
+export function canReleaseRefundSlotAfterChannelClosed(
+  order: {
+    expiresAt?: Date | null;
+  },
+  now: Date = new Date(),
+): boolean {
+  return order.expiresAt == null || order.expiresAt.getTime() > now.getTime();
+}
+
 /** 拒绝经办人快照 */
 export interface RefundOperator {
   name: string | null;
@@ -49,6 +64,8 @@ function buildRefundWhere(
     id: orderId,
     status: { in: [...REFUNDABLE_STATUSES] },
     usedSessionId: null,
+    // 已绑定餐饮扫码点餐单的券不可退款：与扫码核销绑定在数据库写条件层互斥
+    usedScanOrderId: null,
     // 未占位时必须仍是「无退款单」；已占位时必须仍是本次退款单，避免并发覆盖
     refundNo: slotClaimed ? refundNo : null,
   };

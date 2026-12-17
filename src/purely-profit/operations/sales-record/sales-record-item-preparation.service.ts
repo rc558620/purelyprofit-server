@@ -49,6 +49,8 @@ export interface CatalogProductRecord {
   stock: number;
   isActive: boolean;
   image: string | null;
+  /** 关联扫码菜单商品上的未接单预留量（普通销售不可占用） */
+  reservedQuantity?: number;
 }
 
 export interface PreparedSalesItem {
@@ -94,6 +96,10 @@ export interface CreateSalesRecordOptions {
   totalProfitOverride?: number;
   /** 扫码点餐订单的唯一来源关联，用于支付回调幂等。 */
   scanOrderId?: number;
+  /** 纯利宝团购券核销单关联的购券订单 ID（仅券核销履约单传入） */
+  voucherOrderId?: number;
+  /** 纯利宝团购券核销单关联的购券订单号快照 */
+  voucherOrderNo?: string;
   /**
    * 建单幂等键（`Idempotency-Key` 请求头）。
    *
@@ -114,7 +120,8 @@ export interface CreateSalesRecordOptions {
       | 'meituanVoucher'
       | 'douyin'
       | 'dianping'
-      | 'other';
+      | 'other'
+      | 'chunlibao';
     externalOrderNo?: string | null;
     guestCount?: number | null;
     customerPhone?: string | null;
@@ -147,29 +154,40 @@ export class SalesRecordItemPreparationService {
       return new Map();
     }
 
-    const products: CatalogProductRecord[] = await this.prisma.product.findMany(
-      {
-        where: {
-          storeId,
-          deletedAt: null,
-          id: { in: numericProductIds },
-        },
-        select: {
-          id: true,
-          name: true,
-          category: true,
-          code: true,
-          price: true,
-          profit: true,
-          costPrice: true,
-          stock: true,
-          isActive: true,
-          image: true,
+    const products = await this.prisma.product.findMany({
+      where: {
+        storeId,
+        deletedAt: null,
+        id: { in: numericProductIds },
+      },
+      select: {
+        id: true,
+        name: true,
+        category: true,
+        code: true,
+        price: true,
+        profit: true,
+        costPrice: true,
+        stock: true,
+        isActive: true,
+        image: true,
+        scanOrderingMenuProducts: {
+          where: { reservedQuantity: { gt: 0 } },
+          select: { reservedQuantity: true },
         },
       },
-    );
+    });
 
-    return new Map(products.map((item) => [item.id, item]));
+    return new Map(
+      products.map((item) => {
+        const { scanOrderingMenuProducts, ...product } = item;
+        const reservedQuantity = (scanOrderingMenuProducts ?? []).reduce(
+          (sum, row) => sum + row.reservedQuantity,
+          0,
+        );
+        return [product.id, { ...product, reservedQuantity }] as const;
+      }),
+    );
   }
 
   /**
@@ -251,7 +269,8 @@ export class SalesRecordItemPreparationService {
          */
         if (
           !options.skipInventoryValidationAndDeduction &&
-          matchedProduct.stock < quantity
+          matchedProduct.stock - (matchedProduct.reservedQuantity ?? 0) <
+            quantity
         ) {
           throw new BadRequestException(
             `商品【${matchedProduct.name}】库存不足`,

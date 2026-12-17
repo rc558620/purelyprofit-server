@@ -1,3 +1,5 @@
+import type { Prisma } from '@prisma/client';
+
 /** 门店上架商品查询参数（收敛为对象，避免位置参数膨胀） */
 export interface ListActiveProductsParams {
   storeId: number;
@@ -7,6 +9,10 @@ export interface ListActiveProductsParams {
   /** 不传表示不限条数；调用方应尽量下推条数，避免全量读取 */
   take?: number;
   keyword?: string;
+  /** 商品用途过滤（餐饮 scan_ordering / 非餐饮 space） */
+  usage?: 'space' | 'scan_ordering';
+  /** 商品类型过滤（餐饮仅团购券） */
+  type?: 'voucher';
 }
 
 /** 精选商品展示数量上限 */
@@ -14,6 +20,42 @@ export const CLUB_FEATURED_PRODUCT_LIMIT = 6;
 /** 列表接口默认返回上限，防止全量加载 */
 export const CLUB_PRODUCT_DEFAULT_LIST_LIMIT = 50;
 export { CLUB_PRODUCT_NOT_FOUND_MESSAGE } from '../club-errors.constants';
+
+/** 当前套餐模板版本及明细/规格快照读取口径（C 端详情与列表共用） */
+export const clubProductPackageVersionSelect = {
+  id: true,
+  version: true,
+  usage: true,
+  packageName: true,
+  rightsDescription: true,
+  personCount: true,
+  validDays: true,
+  originalAmountFen: true,
+  items: {
+    orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+    select: {
+      menuProductId: true,
+      menuProductNameSnapshot: true,
+      categoryNameSnapshot: true,
+      quantity: true,
+      basePriceFen: true,
+      specExtraAmountFen: true,
+      unitPriceFen: true,
+      lineAmountFen: true,
+      sortOrder: true,
+      specs: {
+        orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+        select: {
+          specOptionId: true,
+          specGroupNameSnapshot: true,
+          specOptionNameSnapshot: true,
+          extraPriceFen: true,
+          sortOrder: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.MarketingProductPackageVersionSelect;
 
 export const clubProductSelect = {
   id: true,
@@ -29,6 +71,8 @@ export const clubProductSelect = {
   personCount: true,
   validDays: true,
   type: true,
+  usage: true,
+  packageVersion: true,
   showGroupBuyTag: true,
   isActive: true,
   createdAt: true,
@@ -38,7 +82,45 @@ export const clubProductSelect = {
       name: true,
     },
   },
-} as const;
+  packageVersions: {
+    orderBy: [{ version: 'desc' as const }],
+    take: 1,
+    select: clubProductPackageVersionSelect,
+  },
+} satisfies Prisma.MarketingProductSelect;
+
+export interface ClubProductPackageItemSpecRecord {
+  specOptionId: number;
+  specGroupNameSnapshot: string | null;
+  specOptionNameSnapshot: string;
+  extraPriceFen: number;
+  sortOrder: number;
+}
+
+export interface ClubProductPackageItemRecord {
+  menuProductId: number;
+  menuProductNameSnapshot: string;
+  categoryNameSnapshot: string | null;
+  quantity: number;
+  basePriceFen: number;
+  specExtraAmountFen: number;
+  unitPriceFen: number;
+  lineAmountFen: number;
+  sortOrder: number;
+  specs: ClubProductPackageItemSpecRecord[];
+}
+
+export interface ClubProductPackageVersionRecord {
+  id: number;
+  version: number;
+  usage: string;
+  packageName: string;
+  rightsDescription: string | null;
+  personCount: number | null;
+  validDays: number | null;
+  originalAmountFen: number;
+  items: ClubProductPackageItemRecord[];
+}
 
 export interface ClubProductRecord {
   id: number;
@@ -56,6 +138,12 @@ export interface ClubProductRecord {
   validDays: number | null;
   /** 商品类型：service=服务商品 voucher=团购券商品 */
   type: 'service' | 'voucher';
+  /** 券用途（历史测试构造可能缺省，读取侧按 space 兜底） */
+  usage?: 'space' | 'scan_ordering';
+  /** 当前套餐模板版本号 */
+  packageVersion?: number;
+  /** 当前套餐模板版本快照（仅餐饮固定套餐） */
+  packageVersions?: ClubProductPackageVersionRecord[];
   /** 是否展示「限时团购」标签（商家开关，默认展示） */
   showGroupBuyTag: boolean;
   isActive: boolean;

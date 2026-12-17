@@ -28,6 +28,7 @@ import {
   queryPurchaseAdjustmentLogs,
   querySaleAdjustmentLogs,
   resolveFrozenQty,
+  resolveMenuReservedQtyMap,
   updateInventoryProductStock,
   updateInventoryProductStocks,
 } from './inventory-stock.query';
@@ -61,15 +62,24 @@ export async function executeInventoryManualAdjustment(
   const plan = buildInventoryManualAdjustmentPlan({ product, command });
 
   /*
-   * 客存冻结兜底：物理库存不允许被改到低于「在存冻结量」。
-   * 否则会出现「冻结量 > 物理库存」的脏数据，可用库存被静默截断为 0、商品无法销售，
+   * 客存冻结与扫码点餐预留兜底：物理库存不允许被改到低于「在存冻结量 + 未接单预留量」。
+   * 否则会出现「冻结/预留 > 物理库存」的脏数据，可用库存被静默截断为 0、点餐单接单时缺货，
    * 且没有任何日志或告警可追溯。delta 模式（报损 / 盘点减量）同样按调整后的库存校验。
+   * 盘点与预留都先锁 products 行，再读/改预留量，顺序一致不会死锁。
    */
-  const frozenQty = await resolveFrozenQty(
-    transaction,
-    command.storeId,
-    command.productId,
-  );
+  const [frozenQty, reservedQtyMap] = await Promise.all([
+    resolveFrozenQty(transaction, command.storeId, command.productId),
+    resolveMenuReservedQtyMap(transaction, command.storeId, [
+      command.productId,
+    ]),
+  ]);
+  const reservedQty = reservedQtyMap.get(command.productId) ?? 0;
+  if (reservedQty > 0 && plan.afterStock < reservedQty + frozenQty) {
+    const frozenPart = frozenQty > 0 ? `、客存冻结量 ${frozenQty}` : '';
+    throw new BadRequestException(
+      `调整后库存 ${plan.afterStock} 低于该商品的扫码点餐预留量 ${reservedQty}${frozenPart}，请先处理未接单的扫码点餐订单`,
+    );
+  }
   if (plan.afterStock < frozenQty) {
     throw new BadRequestException(
       `调整后库存 ${plan.afterStock} 低于该商品的客存冻结量 ${frozenQty}，请先处理在存的客存单`,
@@ -202,6 +212,7 @@ async function recordInventoryStockChanges(
         relatedSpaceSessionId: params.relatedSpaceSessionId,
       },
       frozenQty: context.frozenQty.get(item.productId) ?? 0,
+      reservedQty: context.reservedQty.get(item.productId) ?? 0,
     });
 
     /*
@@ -329,7 +340,8 @@ function buildPurchaseRevertChanges(
     }
 
     const frozenQty = context.frozenQty.get(log.productId) ?? 0;
-    const availableStock = Math.max(0, product.stock - frozenQty);
+    const reservedQty = context.reservedQty.get(log.productId) ?? 0;
+    const availableStock = Math.max(0, product.stock - frozenQty - reservedQty);
 
     if (availableStock < log.delta) {
       throw new ConflictException(

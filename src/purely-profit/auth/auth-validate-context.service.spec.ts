@@ -6,6 +6,7 @@ import { AuthUserCacheService } from './auth-user-cache.service';
 import { AuthValidateContextService } from './auth-validate-context.service';
 import { AUTH_SESSION_SET_KEY_PREFIX } from './auth.constants';
 import {
+  buildMembershipRowsCacheKey,
   buildTokenVersionKey,
   buildUserCacheKey,
   buildUserRelatedStoreIdsCacheKey,
@@ -196,12 +197,13 @@ describe('AuthValidateContextService', () => {
     );
   });
 
-  /** 全部缓存命中的热路径：user / token 版本 / 活跃会话 / 关联门店 都在 Redis 里 */
+  /** 全部缓存命中的热路径：user / token 版本 / 活跃会话 / 关联门店 / membership rows 都在 Redis 里 */
   const seedWarmCache = (): void => {
     redis.seedJson(userCacheKey, userRecord);
     redis.seedString(tokenVersionKey, '0');
     redis.seedSession(sessionSetKey, 'sid-1');
     redis.seedJson(relatedStoreIdsKey, [STORE_ID]);
+    redis.seedJson(buildMembershipRowsCacheKey(USER_ID), []);
   };
 
   /** 让库内封禁状态与用例预期一致：热路径复核与登录闸门都以库为事实源 */
@@ -220,6 +222,8 @@ describe('AuthValidateContextService', () => {
     expect(context.user?.id).toBe(USER_ID);
     expect(context.currentTokenVersion).toBe(0);
     expect(context.sessionActive).toBe(true);
+    // membership rows 随首拍 pipeline 一并取回，不再单独 GET
+    expect(context.membershipRowsRaw).toBe('[]');
     expect(redis.commands).toEqual([`PIPELINE`, `MGETJSON 1`]);
     expect(prisma.user.findUnique).not.toHaveBeenCalled();
     expect(prisma.store.findMany).not.toHaveBeenCalled();

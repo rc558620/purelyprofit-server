@@ -30,6 +30,10 @@ describe('InventoryService', () => {
       findMany: jest.fn(),
       count: jest.fn(),
     },
+    // 扫码点餐预留量查询：默认无预留
+    scanOrderingMenuProduct: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     // 客存冻结聚合：默认无冻结量，未开启 frozen 的门店行为不变
     custodyOrder: {
       groupBy: jest.fn().mockResolvedValue([]),

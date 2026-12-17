@@ -76,6 +76,7 @@ export class ClubProductBootstrapService {
       product,
       account,
       storeId,
+      storeName: currentContext.store.name ?? '',
       pointsRatio,
       servicePreview,
       voucherPreview,

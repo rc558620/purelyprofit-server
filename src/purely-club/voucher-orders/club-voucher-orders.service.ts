@@ -9,6 +9,7 @@ import { ClubVoucherOrderQueryService } from './club-voucher-order-query.service
 import { ClubVoucherOrderRefundService } from './club-voucher-order-refund.service';
 import { ClubVoucherOrderVerifyService } from './club-voucher-order-verify.service';
 import { ClubVoucherOrderWechatVerifyService } from './club-voucher-order-wechat-verify.service';
+import { buildVoucherOrderQuoteVersion } from './club-voucher-order-quote.helper';
 import type {
   ClubVoucherOrderDetailDto,
   ClubVoucherOrderListResponseDto,
@@ -69,6 +70,17 @@ export class ClubVoucherOrdersService {
     const insufficientBalanceMessage = balanceEnough
       ? null
       : `当前余额 ¥${Money.fromDbCents(context.customer.balance).toFixedOutputYuan()}，本次需支付 ¥${Money.fromDbCents(pricing.paidAmountFen).toFixedOutputYuan()}，请先充值`;
+    const quoteVersion = buildVoucherOrderQuoteVersion({
+      storeId: context.store.id,
+      productId: context.product.id,
+      productPrice: context.product.price,
+      packageVersionId: context.product.packageSnapshot?.versionId ?? null,
+      packageVersion: context.product.packageVersion,
+      quantity,
+      personCount,
+      usePoints: dto.usePoints === true,
+      pricing,
+    });
     return {
       originalAmountFen: pricing.originalAmountFen,
       discountAmountFen: pricing.discountAmountFen,
@@ -87,6 +99,7 @@ export class ClubVoucherOrdersService {
       discountRate: pricing.discountRate,
       memberDiscountRate: pricing.memberDiscountRate,
       breakdownItems,
+      quoteVersion,
     };
   }
 

@@ -217,7 +217,7 @@ describe('ClubHomeService', () => {
 
   // ─── 3-B-4 等级配置只解析一次（种子用例见 club-home.seed.spec.ts） ────
 
-  it('getHome 在餐饮门店下跳过商品查询', async () => {
+  it('getHome 在餐饮门店下同样查询商品（由商品服务按业态收敛为固定套餐）', async () => {
     const cateringContext: ClubCurrentContext = {
       ...currentContext,
       store: { ...currentContext.store, businessMode: 'catering' as const },
@@ -226,11 +226,16 @@ describe('ClubHomeService', () => {
     clubMemberService.getAccount.mockResolvedValue(mockAccount);
     clubMemberService.getLevels.mockResolvedValue(mockLevelConfigs);
     clubPromotionsService.list.mockResolvedValue(mockPromotions);
+    clubProductsService.list.mockResolvedValue(mockProducts);
 
     const result = await service.getHome(cateringContext);
 
-    expect(result.featuredProducts).toEqual([]);
-    expect(clubProductsService.list).not.toHaveBeenCalled();
+    expect(result.featuredProducts).toEqual(mockProducts.items);
+    expect(clubProductsService.list).toHaveBeenCalledWith(
+      cateringContext,
+      { featured: false, limit: 6 },
+      mockLevelSettings,
+    );
   });
 
   // ─── 防御性校验 ──────────────────────────────────────────────────────────

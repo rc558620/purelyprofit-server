@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -24,6 +24,10 @@ import type {
  */
 @Injectable()
 export class ScanOrderingOrderRefundHandlingService {
+  private readonly logger = new Logger(
+    ScanOrderingOrderRefundHandlingService.name,
+  );
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly commerceAccessService: CommerceAccessService,
@@ -73,7 +77,16 @@ export class ScanOrderingOrderRefundHandlingService {
     // 销售单已在上述事务内被冲销（SaleOrderRefund）：该事务由此处开启，
     // 写链路因传入 transactionClient 不会自清缓存，故在提交后立即失效
     // 销售衍生缓存（sales stats/report），避免 TTL 内展示未回退的营业额。
-    await this.cacheInvalidatorService.invalidateSalesDerived(storeId);
+    // 缓存异常不能把已提交的退款完成报成失败。
+    try {
+      await this.cacheInvalidatorService.invalidateSalesDerived(storeId);
+    } catch (error) {
+      this.logger.warn(
+        `退款完成后销售缓存失效失败 storeId=${storeId}, orderId=${orderId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
     if (updated) this.realtimeService.publishRefundCompleted(updated);
   }
 
@@ -125,9 +138,9 @@ export class ScanOrderingOrderRefundHandlingService {
   }
 
   /**
-   * 系统超时关闭手工补录单：与商家拒单同链路（置拒绝 + 释放预留库存 +
-   * 创建退款记账记录），但**不触发任何真实退款**——手工单已收款，
-   * 真实退款由商家线下自行处理，系统仅保证交班/销售记录账务展示一致。
+   * 系统超时关闭手工补录单：与商家拒单同链路（置拒绝 + 释放预留库存 + 撤销绑定券），
+   * 不创建 SaleOrder、不写退款记录，也**不触发任何真实退款**——手工单已收款，
+   * 真实退款由商家线下自行处理（纯利宝团购过期券的撤销退款由券撤销链路处理）。
    */
   async autoCloseManualEntryByTimeout(
     input: SystemTimeoutRefundInput,

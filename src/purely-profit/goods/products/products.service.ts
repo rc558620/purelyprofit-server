@@ -379,6 +379,10 @@ export class ProductsService {
       '无权删除该门店商品',
     );
 
+    await this.scanOrderingSyncService.assertProductCanBeRemoved(
+      product.storeId,
+      product.id,
+    );
     await deleteProductRecord(this.prisma, product.id);
 
     // 商品删除时清理扫码菜单关联

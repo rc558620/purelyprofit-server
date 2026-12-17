@@ -13,6 +13,7 @@ import { AuthMembershipQueryService } from './auth-membership-query.service';
 import { AuthLegacyOwnerRepairService } from './auth-legacy-owner-repair.service';
 import { AuthStaffActivationService } from './auth-staff-activation.service';
 import { AuthUserCacheService } from './auth-user-cache.service';
+import { AuthLastActiveService } from './auth-last-active.service';
 import { AuthValidateContextService } from './auth-validate-context.service';
 import { AuthAccountService } from './auth-account.service';
 import { AuthAuthenticationService } from './auth-authentication.service';
@@ -75,6 +76,7 @@ import { JwtStrategy } from './strategies/jwt.strategy';
     AuthLegacyOwnerRepairService,
     AuthStaffActivationService,
     AuthUserCacheService,
+    AuthLastActiveService,
     AuthValidateContextService,
     AuthAuthenticationService,
     AuthCapabilityService,

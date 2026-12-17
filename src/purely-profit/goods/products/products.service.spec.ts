@@ -40,6 +40,7 @@ const syncServiceMock = {
   enable: jest.fn().mockResolvedValue(undefined),
   disable: jest.fn().mockResolvedValue(undefined),
   cleanup: jest.fn().mockResolvedValue(undefined),
+  assertProductCanBeRemoved: jest.fn().mockResolvedValue(undefined),
   syncProduct: jest.fn().mockResolvedValue(undefined),
   resolveCategory: jest.fn().mockResolvedValue({ id: 1 }),
   invalidateCache: jest.fn().mockResolvedValue(undefined),

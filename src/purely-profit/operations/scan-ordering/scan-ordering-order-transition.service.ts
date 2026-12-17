@@ -1,6 +1,7 @@
 import {
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
@@ -47,6 +48,10 @@ interface OrderTransitionInput {
  */
 @Injectable()
 export class ScanOrderingOrderTransitionEngineService {
+  private readonly logger = new Logger(
+    ScanOrderingOrderTransitionEngineService.name,
+  );
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly commerceAccessService: CommerceAccessService,
@@ -153,7 +158,16 @@ export class ScanOrderingOrderTransitionEngineService {
     // 上述事务内已由 Bridge 创建销售单（SaleOrder）：写链路因传入 transactionClient
     // 不会自清缓存；此处是该链路唯一的销售单创建点，不在事务提交后失效的话，
     // 销售列表/报表要多留一个缓存 TTL 才看得到这笔订单。
-    await this.cacheInvalidatorService.invalidateSalesDerived(storeId);
+    // 缓存异常不能把已提交的出餐报成失败。
+    try {
+      await this.cacheInvalidatorService.invalidateSalesDerived(storeId);
+    } catch (error) {
+      this.logger.warn(
+        `出餐后销售缓存失效失败 storeId=${storeId}, orderId=${orderId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
     this.publishStatusChanged(updatedOrder, pickupVoiceEnabled);
   }
 

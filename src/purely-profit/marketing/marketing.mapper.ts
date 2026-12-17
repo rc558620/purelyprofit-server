@@ -15,10 +15,15 @@ import type {
   MarketingProductDto,
 } from './dto/marketing-product.response.dto';
 import type {
+  MarketingProductPackageItemDto,
+  MarketingProductPackageItemSpecDto,
+} from './dto/marketing-product-package.dto';
+import type {
   MarketingConsumptionRow,
   MarketingCustomerRow,
   MarketingPointsRecordRow,
   MarketingProductCategoryRow,
+  MarketingProductPackageItemRow,
   MarketingProductRow,
   MarketingPromotionRow,
   MarketingRechargeRow,
@@ -325,6 +330,12 @@ export function mapProductRow(row: MarketingProductRow): MarketingProductDto {
     personCount: row.personCount ?? undefined,
     unit: row.unit ?? undefined,
     type: row.type,
+    usage: row.usage,
+    packageVersion: row.packageVersion,
+    packageOriginalAmount: Money.fromDbCents(
+      row.packageOriginalAmountFen,
+    ).toOutputYuan(),
+    packageItems: row.packageItems.map(mapProductPackageItemRow),
     validDays: row.validDays ?? undefined,
     billingMode: safeEnumCoerce(
       row.billingMode,
@@ -346,5 +357,34 @@ export function mapProductRow(row: MarketingProductRow): MarketingProductDto {
     isActive: row.isActive,
     createdAt: row.createdAt.getTime(),
     updatedAt: row.updatedAt.getTime(),
+  };
+}
+
+function mapProductPackageItemRow(
+  row: MarketingProductPackageItemRow,
+): MarketingProductPackageItemDto {
+  return {
+    menuProductId: String(row.menuProductId),
+    menuProductName: row.menuProductName,
+    ...(row.categoryName ? { categoryName: row.categoryName } : {}),
+    specOptionIds: row.specOptionIds.map(String),
+    specNames: row.specNames,
+    specs: row.specs.map(mapProductPackageItemSpecRow),
+    quantity: row.quantity,
+    unitPrice: Money.fromDbCents(row.unitPriceFen).toOutputYuan(),
+    lineAmount: Money.fromDbCents(row.lineAmountFen).toOutputYuan(),
+    sortOrder: row.sortOrder,
+  };
+}
+
+function mapProductPackageItemSpecRow(
+  row: MarketingProductPackageItemRow['specs'][number],
+): MarketingProductPackageItemSpecDto {
+  return {
+    specOptionId: String(row.specOptionId),
+    name: row.specOptionName,
+    ...(row.specGroupName ? { groupName: row.specGroupName } : {}),
+    extraPrice: Money.fromDbCents(row.extraPriceFen).toOutputYuan(),
+    sortOrder: row.sortOrder,
   };
 }

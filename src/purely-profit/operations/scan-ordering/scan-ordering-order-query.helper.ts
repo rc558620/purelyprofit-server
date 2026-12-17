@@ -165,6 +165,7 @@ const fetchOrdersOfStatuses = (
       id: true,
       orderNo: true,
       status: true,
+      paymentStatus: true,
       createdAt: true,
       version: true,
       clubUserId: true,

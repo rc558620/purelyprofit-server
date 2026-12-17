@@ -1,8 +1,9 @@
-import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
-import { PrismaService } from '../../../prisma/prisma.service';
+import { AuthLastActiveService } from '../auth-last-active.service';
+import { AUTH_LAST_ACTIVE_THROTTLE_MS } from '../auth.constants';
 import { AuthMembershipResolverService } from '../auth-membership-resolver.service';
 import { AuthValidateContextService } from '../auth-validate-context.service';
 import type {
@@ -48,13 +49,12 @@ export interface JwtPayload {
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  private static readonly logger = new Logger(JwtStrategy.name);
   private readonly pulseDevAccountEmails: Set<string>;
   private readonly adminLoginPhone: string;
 
   constructor(
     configService: ConfigService,
-    private readonly prisma: PrismaService,
+    private readonly authLastActiveService: AuthLastActiveService,
     private readonly authMembershipResolverService: AuthMembershipResolverService,
     private readonly authValidateContextService: AuthValidateContextService,
   ) {
@@ -84,7 +84,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     // user / tokenVersion / 会话活性 / 封禁检查合并为 2 次 Redis 往返
     // （1 次 pipeline + 1 次封禁 MGET），判定条件、抛错顺序与异常文案由
     // AuthValidateContextService 原样保留；membership 依赖 user.email，仍是第二拍。
-    const { user, currentTokenVersion, sessionActive } =
+    const { user, currentTokenVersion, sessionActive, membershipRowsRaw } =
       await this.authValidateContextService.load(payload);
 
     if (!user) {
@@ -112,30 +112,19 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       await this.authMembershipResolverService.resolveAuthenticatedMembership(
         payload,
         user.email,
+        membershipRowsRaw,
       );
 
-    // 异步更新 lastActiveAt，不阻塞鉴权流程
-    // 使用 5 分钟节流避免每次请求都写库
+    // 记录活跃时间：请求热路径只做内存节流入队，由 AuthLastActiveService
+    // 定时批量 updateMany 落库，不在鉴权链路上占用数据库连接。
     // 当触发更新时，返回值使用本次 now，确保下游拿到的 lastActiveAt 语义为"本次活跃时间"
     const now = new Date();
-    const throttleMs = 5 * 60 * 1000;
     const shouldUpdateLastActiveAt =
       !user.lastActiveAt ||
-      now.getTime() - user.lastActiveAt.getTime() > throttleMs;
+      now.getTime() - user.lastActiveAt.getTime() >
+        AUTH_LAST_ACTIVE_THROTTLE_MS;
     if (shouldUpdateLastActiveAt) {
-      // 非关键路径：fire-and-forget 更新 lastActiveAt，不阻塞鉴权流程
-      void (async () => {
-        try {
-          await this.prisma.user.update({
-            where: { id: user.id },
-            data: { lastActiveAt: now },
-          });
-        } catch (error: unknown) {
-          JwtStrategy.logger.warn(
-            `更新 lastActiveAt 失败 (userId=${user.id}): ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      })();
+      this.authLastActiveService.touch(user.id, now);
     }
 
     return {

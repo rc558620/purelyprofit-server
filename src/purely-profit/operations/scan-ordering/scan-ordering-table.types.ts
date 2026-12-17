@@ -43,6 +43,10 @@ export interface ScanOrderingTableResponse {
     createdAt: string;
     /** 是否为手工补录单（录入订单补账，无扫码订单详情，需跳销售记录查看） */
     manualEntry?: boolean;
+    /** 手工补录来源渠道（chunlibao=纯利宝团购券核销单） */
+    sourceChannel?: string | null;
+    /** 纯利宝团购券核销单关联的购券订单号（不输出完整券码/手机号） */
+    voucherOrderNo?: string | null;
   }>;
   /** 清桌校验结果。 */
   clearability: {

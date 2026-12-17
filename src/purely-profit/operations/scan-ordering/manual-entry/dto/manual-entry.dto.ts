@@ -1,7 +1,7 @@
 // 录入订单入参 DTO：明细行、价格预览与建单表单（金额入参仅券面金额，其余金额一律服务端计算）
 
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayMinSize,
@@ -32,6 +32,7 @@ export const MANUAL_ENTRY_SOURCE_CHANNEL_VALUES = [
   'douyin',
   'dianping',
   'other',
+  'chunlibao',
 ] as const;
 export type ManualEntrySourceChannelValue =
   (typeof MANUAL_ENTRY_SOURCE_CHANNEL_VALUES)[number];
@@ -46,6 +47,20 @@ export const MANUAL_ENTRY_PAYMENT_METHOD_VALUES = [
 ] as const;
 export type ManualEntryPaymentMethodValue =
   (typeof MANUAL_ENTRY_PAYMENT_METHOD_VALUES)[number];
+
+/** 纯利宝餐饮团购券读券入参（只读查券；券码按字符串处理，仅规范化允许的空白，不截断超长值） */
+export class ReadManualEntryVoucherDto {
+  @ApiProperty({
+    example: '123456789012',
+    description: '纯利宝团购券码（12 位数字，可包含分组空白）',
+  })
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.replace(/\s+/g, '') : value,
+  )
+  @IsString({ message: '团购券码必须是字符串' })
+  @Matches(/^\d{12}$/, { message: '团购券码须为 12 位数字' })
+  grouponCode: string;
+}
 
 /** 券面金额上限（元）：防止异常大额输入 */
 const VOUCHER_AMOUNT_MAX = 99999.99;
@@ -109,6 +124,42 @@ export class ManualEntryPreviewDto {
   @Min(0, { message: '券面金额不能为负数' })
   @Max(VOUCHER_AMOUNT_MAX, { message: '券面金额超出允许范围' })
   voucherAmount?: number;
+
+  @ApiPropertyOptional({
+    example: 'dineIn',
+    enum: MANUAL_ENTRY_DINING_MODE_VALUES,
+    description: '就餐方式（纯利宝团购券仅支持 dineIn）',
+  })
+  @IsOptional()
+  @IsIn(MANUAL_ENTRY_DINING_MODE_VALUES, { message: '就餐方式不合法' })
+  diningMode?: ManualEntryDiningModeValue;
+
+  @ApiPropertyOptional({
+    example: 'chunlibao',
+    enum: MANUAL_ENTRY_SOURCE_CHANNEL_VALUES,
+    description: '来源渠道（chunlibao=纯利宝团购券）',
+  })
+  @IsOptional()
+  @IsIn(MANUAL_ENTRY_SOURCE_CHANNEL_VALUES, { message: '来源渠道不合法' })
+  sourceChannel?: ManualEntrySourceChannelValue;
+
+  @ApiPropertyOptional({
+    example: '123456789012',
+    description: '纯利宝团购券码（sourceChannel=chunlibao 时必填）',
+  })
+  @IsOptional()
+  @IsString({ message: '团购券码必须是字符串' })
+  @MaxLength(64, { message: '团购券码最长 64 个字符' })
+  grouponCode?: string;
+
+  @ApiPropertyOptional({
+    example: 'MT20260815001',
+    description: '第三方平台结算单号（纯利宝团购券不接受该字段覆盖）',
+  })
+  @IsOptional()
+  @IsString({ message: '平台单号必须是字符串' })
+  @MaxLength(64, { message: '平台单号最长 64 个字符' })
+  externalOrderNo?: string;
 }
 
 export class CreateManualEntryOrderDto {
@@ -171,7 +222,7 @@ export class CreateManualEntryOrderDto {
   customerPhone?: string;
 
   @ApiPropertyOptional({
-    example: 'meituanVoucher',
+    example: 'chunlibao',
     enum: MANUAL_ENTRY_SOURCE_CHANNEL_VALUES,
     description: '来源渠道；第三方外卖与平台结算时必填',
   })
@@ -219,6 +270,16 @@ export class CreateManualEntryOrderDto {
   })
   @IsIn(MANUAL_ENTRY_PAYMENT_METHOD_VALUES, { message: '支付方式不合法' })
   paymentMethod: ManualEntryPaymentMethodValue;
+
+  @ApiPropertyOptional({
+    example: 'v1:9f2c0d...',
+    description:
+      '纯利宝团购券报价版本（来自预览响应 voucherQuote.quoteVersion）',
+  })
+  @IsOptional()
+  @IsString({ message: '报价版本必须是字符串' })
+  @MaxLength(128, { message: '报价版本最长 128 个字符' })
+  quoteVersion?: string;
 
   @ApiPropertyOptional({ example: '少冰，放门口', description: '整单备注' })
   @IsOptional()

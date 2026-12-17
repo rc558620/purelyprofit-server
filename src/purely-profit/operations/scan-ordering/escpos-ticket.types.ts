@@ -38,6 +38,14 @@ export interface EscPosTicket {
   pickupNumberLabel?: string | null;
   tableName?: string | null;
   items: EscPosTicketItem[];
+  /** 来源渠道（chunlibao=纯利宝团购，收银票展示来源与支付状态用） */
+  sourceChannel?: string | null;
+  /** 支付状态（如 paid） */
+  paymentStatus?: string | null;
+  /** 关联购券订单号（非敏感标识，不打印完整券码/手机号） */
+  voucherOrderNo?: string | null;
+  /** 是否到店无需再收款（纯利宝团购券已线上实付） */
+  noFurtherPayment?: boolean;
   /** 应付金额（收银台顾客票传入，后厨制作单可省略）。 */
   payableAmount?: string | null;
   /** 已优惠总额（元，后厨制作单可省略）。 */

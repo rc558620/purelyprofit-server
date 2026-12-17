@@ -15,17 +15,38 @@ import type {
   CreateMarketingProductDto,
   UpdateMarketingProductDto,
 } from './dto/marketing-product.dto';
-import type { MarketingProductRow } from './marketing.types';
+import type {
+  MarketingProductPackageItemRow,
+  MarketingProductRow,
+} from './marketing.types';
+import type {
+  MarketingProductTypeValue,
+  VoucherUsageValue,
+} from './marketing.utils';
 import type { NormalizedProductBilling } from './marketing-products.billing';
 
-/** 产品行统一 include：带上分类名，标量字段全保留 */
+/** 产品行统一 include：分类名 + 当前最新套餐版本（含明细与规格快照） */
 export const MARKETING_PRODUCT_ROW_INCLUDE = {
   category: {
     select: {
       name: true,
     },
   },
-} as const;
+  packageVersions: {
+    orderBy: { version: 'desc' as const },
+    take: 1,
+    include: {
+      items: {
+        orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+        include: {
+          specs: {
+            orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.MarketingProductInclude;
 
 /** 带分类名的产品记录（findMany / create / update 的返回类型） */
 export type MarketingProductRecord = Prisma.MarketingProductGetPayload<{
@@ -35,6 +56,12 @@ export type MarketingProductRecord = Prisma.MarketingProductGetPayload<{
 export function toProductRow(
   row: Exclude<MarketingProductRecord, null>,
 ): MarketingProductRow {
+  const currentVersion =
+    row.packageVersion > 0
+      ? row.packageVersions?.find(
+          (version) => version.version === row.packageVersion,
+        )
+      : undefined;
   return {
     id: row.id,
     storeId: row.storeId,
@@ -52,6 +79,10 @@ export function toProductRow(
     personCount: row.personCount,
     unit: row.unit,
     type: row.type,
+    usage: row.usage === 'scan_ordering' ? 'scan_ordering' : 'space',
+    packageVersion: row.packageVersion ?? 0,
+    packageOriginalAmountFen: currentVersion?.originalAmountFen ?? 0,
+    packageItems: mapPackageItemRows(currentVersion?.items ?? []),
     validDays: row.validDays,
     billingMode: row.billingMode,
     hourlyRate: row.hourlyRate,
@@ -66,11 +97,42 @@ export function toProductRow(
   };
 }
 
+function mapPackageItemRows(
+  items: MarketingProductRecord['packageVersions'][number]['items'],
+): MarketingProductPackageItemRow[] {
+  return items.map((item) => {
+    const specs = [...item.specs]
+      .sort((left, right) => left.specOptionId - right.specOptionId)
+      .map((spec) => ({
+        specOptionId: spec.specOptionId,
+        specGroupName: spec.specGroupNameSnapshot,
+        specOptionName: spec.specOptionNameSnapshot,
+        extraPriceFen: spec.extraPriceFen,
+        sortOrder: spec.sortOrder,
+      }));
+    return {
+      menuProductId: item.menuProductId,
+      menuProductName: item.menuProductNameSnapshot,
+      categoryName: item.categoryNameSnapshot,
+      specOptionIds: specs.map((spec) => spec.specOptionId),
+      specNames: specs.map((spec) => spec.specOptionName),
+      specs,
+      quantity: item.quantity,
+      unitPriceFen: item.unitPriceFen,
+      lineAmountFen: item.lineAmountFen,
+      sortOrder: item.sortOrder,
+    };
+  });
+}
+
 /** 新增产品：金额由元转分，计费字段统一走归一化结果 */
 export function buildProductCreateData(input: {
   storeId: number;
   dto: CreateMarketingProductDto;
   billing: NormalizedProductBilling;
+  usage?: VoucherUsageValue;
+  packageVersion?: number;
+  forcedType?: MarketingProductTypeValue;
 }): Prisma.MarketingProductUncheckedCreateInput {
   const { storeId, dto, billing } = input;
 
@@ -94,7 +156,9 @@ export function buildProductCreateData(input: {
     durationMinutes: dto.durationMinutes ?? null,
     personCount: dto.personCount ?? null,
     unit: dto.unit ?? null,
-    type: dto.type ?? 'service',
+    type: input.forcedType ?? dto.type ?? 'service',
+    usage: input.usage ?? 'space',
+    packageVersion: input.packageVersion ?? 0,
     validDays: billing.validDays,
     billingMode: billing.billingMode,
     hourlyRate: billing.hourlyRateCents,
@@ -109,6 +173,7 @@ export function buildProductCreateData(input: {
 export function buildProductUpdateData(input: {
   dto: UpdateMarketingProductDto;
   billing: NormalizedProductBilling;
+  packageVersion?: number;
 }): Prisma.MarketingProductUncheckedUpdateInput {
   const { dto, billing } = input;
   const data: Prisma.MarketingProductUncheckedUpdateInput = {};
@@ -138,6 +203,9 @@ export function buildProductUpdateData(input: {
   if (dto.personCount !== undefined) data.personCount = dto.personCount ?? null;
   if (dto.unit !== undefined) data.unit = dto.unit || null;
   if (dto.type !== undefined) data.type = dto.type;
+  if (input.packageVersion !== undefined) {
+    data.packageVersion = input.packageVersion;
+  }
   // 标签开关：仅显式传入时更新，undefined 保持原值（false 也必须落库）
   if (dto.showGroupBuyTag !== undefined)
     data.showGroupBuyTag = dto.showGroupBuyTag;

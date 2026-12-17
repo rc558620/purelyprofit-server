@@ -20,42 +20,72 @@ export class AuthMembershipQueryService {
     private readonly redisService: RedisService,
   ) {}
 
+  /**
+   * 解析用户命中的 membership 行集合。
+   *
+   * `prefetchedRowsRaw` 是鉴权首拍 pipeline 已批量取回的原始缓存值：
+   * - `undefined`：未预取（降级路径或遗留调用），自行读 Redis；
+   * - `null`：已预取但未命中，直接回源数据库；
+   * - `string`：已预取，直接反序列化使用。
+   */
   async findMembershipRows(
     payload: JwtPayload,
-    userEmail: string,
+    prefetchedRowsRaw?: string | null,
   ): Promise<AuthMembershipContextRow[]> {
-    const cacheKey = buildMembershipRowsCacheKey(
-      payload.sub,
-      userEmail,
-      payload.phone,
-    );
+    const cacheKey = buildMembershipRowsCacheKey(payload.sub);
 
-    try {
-      const cached =
-        await this.redisService.getJson<AuthMembershipContextRow[]>(cacheKey);
-      if (cached) {
-        return cached;
+    if (prefetchedRowsRaw === undefined) {
+      try {
+        const cached =
+          await this.redisService.getJson<AuthMembershipContextRow[]>(cacheKey);
+        if (cached) {
+          return cached;
+        }
+      } catch (error: unknown) {
+        // 缓存读取失败，回退到数据库查询
+        this.logger.warn(
+          `读取会员行缓存失败，回退到数据库查询: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
-    } catch (error: unknown) {
-      // 缓存读取失败，回退到数据库查询
-      this.logger.warn(
-        `读取会员行缓存失败，回退到数据库查询: ${error instanceof Error ? error.message : String(error)}`,
-      );
+    } else if (prefetchedRowsRaw !== null) {
+      try {
+        const parsed = JSON.parse(prefetchedRowsRaw) as
+          | AuthMembershipContextRow[]
+          | null;
+        if (Array.isArray(parsed)) {
+          return parsed;
+        }
+      } catch (error: unknown) {
+        this.logger.warn(
+          `解析预取会员行缓存失败，回退到数据库查询: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
 
     const rows = await this.queryMembershipRowsFromDb(payload.sub);
 
     // 异步回填缓存，TTL 2 分钟
-    this.redisService
-      .setJson(cacheKey, rows, AUTH_MEMBERSHIP_ROWS_CACHE_TTL_SECONDS)
-      .catch((error: unknown) => {
-        // 缓存写入失败不影响鉴权
-        this.logger.warn(
-          `回填会员行缓存失败: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      });
+    void this.backfillMembershipRowsCache(cacheKey, rows);
 
     return rows;
+  }
+
+  /** 回填会员行缓存；缓存写入失败不影响鉴权主流程。 */
+  private async backfillMembershipRowsCache(
+    cacheKey: string,
+    rows: AuthMembershipContextRow[],
+  ): Promise<void> {
+    try {
+      await this.redisService.setJson(
+        cacheKey,
+        rows,
+        AUTH_MEMBERSHIP_ROWS_CACHE_TTL_SECONDS,
+      );
+    } catch (error: unknown) {
+      this.logger.warn(
+        `回填会员行缓存失败: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   /**

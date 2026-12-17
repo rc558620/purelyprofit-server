@@ -102,11 +102,12 @@ describe('ClubHomeService 等级配置请求级种子', () => {
     expect(productsSeed).toBe(accountSeed);
   });
 
-  it('餐饮门店跳过商品查询时仍然只解析一次配置', async () => {
+  it('餐饮门店同样查询商品（由商品服务按业态收敛），仍只解析一次配置', async () => {
     await service.getHome(cateringContext);
 
     expect(clubMemberService.loadLevelSettings).toHaveBeenCalledTimes(1);
-    expect(clubProductsService.list).not.toHaveBeenCalled();
+    expect(clubProductsService.list).toHaveBeenCalledTimes(1);
+    expect(clubProductsService.list.mock.calls[0][0]).toBe(cateringContext);
   });
 
   it('解析失败时三条分支各自降级，互不连坐', async () => {

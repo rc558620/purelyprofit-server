@@ -9,6 +9,12 @@ import {
 import { PrismaService } from '../../../../prisma/prisma.service';
 import type { CreateManualEntryOrderDto } from './dto/manual-entry.dto';
 
+/** 表单校验查询客户端（主库或事务内客户端，核销建单在事务内重验桌台） */
+export type ManualEntryOrderValidationClient = Pick<
+  PrismaService,
+  'scanOrderingTable'
+>;
+
 /**
  * 录入订单表单校验服务。
  *
@@ -22,9 +28,10 @@ export class ManualEntryOrderValidator {
   async validate(
     storeId: number,
     dto: CreateManualEntryOrderDto,
+    client: ManualEntryOrderValidationClient = this.prisma,
   ): Promise<void> {
     this.validateFormRules(dto);
-    await this.validateDiningTable(storeId, dto);
+    await this.validateDiningTable(storeId, dto, client);
   }
 
   /** 表单联动规则校验（后端兜底）。 */
@@ -52,9 +59,10 @@ export class ManualEntryOrderValidator {
   private async validateDiningTable(
     storeId: number,
     dto: CreateManualEntryOrderDto,
+    client: ManualEntryOrderValidationClient,
   ): Promise<void> {
     if (dto.tableId === undefined) return;
-    const table = await this.prisma.scanOrderingTable.findFirst({
+    const table = await client.scanOrderingTable.findFirst({
       where: { id: dto.tableId, storeId, deletedAt: null },
       select: { id: true, name: true, status: true },
     });

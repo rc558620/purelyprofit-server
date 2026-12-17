@@ -85,6 +85,68 @@ export class ListClubProductsQueryDto {
   keyword?: string;
 }
 
+/** C 端餐饮固定套餐明细规格快照 */
+export class ClubProductPackageItemSpecDto {
+  @ApiProperty({ example: '11', description: '规格选项 ID' })
+  specOptionId: string;
+
+  @ApiProperty({ example: '大份', description: '规格选项名称' })
+  name: string;
+
+  @ApiPropertyOptional({ example: '份量', description: '规格组名称' })
+  groupName?: string;
+
+  @ApiProperty({ example: 2, description: '规格加价（元）' })
+  extraPrice: number;
+
+  @ApiProperty({ example: 0, description: '排序值' })
+  sortOrder: number;
+}
+
+/** C 端餐饮固定套餐明细行快照 */
+export class ClubProductPackageItemDto {
+  @ApiProperty({ example: '12', description: '扫码点餐菜单菜品 ID' })
+  menuProductId: string;
+
+  @ApiProperty({ example: '招牌牛肉面', description: '菜品名称快照' })
+  menuProductName: string;
+
+  @ApiPropertyOptional({ example: '主食', description: '分类名称快照' })
+  categoryName?: string;
+
+  @ApiProperty({
+    type: [String],
+    example: ['11', '23'],
+    description: '规范化排序后的规格选项 ID 列表',
+  })
+  specOptionIds: string[];
+
+  @ApiProperty({
+    type: [String],
+    example: ['大份', '加辣'],
+    description: '规格名称快照列表',
+  })
+  specNames: string[];
+
+  @ApiProperty({
+    type: [ClubProductPackageItemSpecDto],
+    description: '规格明细快照',
+  })
+  specs: ClubProductPackageItemSpecDto[];
+
+  @ApiProperty({ example: 1, description: '每份套餐中该菜品数量' })
+  quantity: number;
+
+  @ApiProperty({ example: 24, description: '单份菜品原价（元）' })
+  unitPrice: number;
+
+  @ApiProperty({ example: 24, description: '每份套餐该菜品行原价（元）' })
+  lineAmount: number;
+
+  @ApiProperty({ example: 0, description: '排序值' })
+  sortOrder: number;
+}
+
 export class ClubProductDto {
   @ApiProperty({ example: '1', description: '商品 ID' })
   @IsString({ message: '商品 ID 必须是字符串' })
@@ -219,6 +281,41 @@ export class ClubProductDto {
   })
   @IsIn(CLUB_SERVICE_PRODUCT_TYPE_VALUES, { message: '服务商品类型不合法' })
   type: ClubServiceProductTypeValue;
+
+  @ApiPropertyOptional({
+    example: 'scan_ordering',
+    enum: ['space', 'scan_ordering'],
+    description:
+      '券用途：space=空间/非餐饮团购券，scan_ordering=餐饮扫码点餐固定套餐券',
+  })
+  usage?: 'space' | 'scan_ordering';
+
+  @ApiPropertyOptional({ example: 7, description: '团购券有效天数' })
+  validDays?: number;
+
+  @ApiPropertyOptional({ example: 1, description: '当前套餐模板版本号' })
+  packageVersion?: number;
+
+  @ApiPropertyOptional({ example: '双人套餐', description: '套餐名称快照' })
+  packageName?: string;
+
+  @ApiPropertyOptional({
+    example: '含 2 份主食与 2 杯饮品，到店出示券码由店员核销',
+    description: '套餐权益说明快照',
+  })
+  rightsDescription?: string;
+
+  @ApiPropertyOptional({
+    example: 128,
+    description: '每份套餐菜品原价合计（元）',
+  })
+  packageOriginalAmount?: number;
+
+  @ApiPropertyOptional({
+    type: [ClubProductPackageItemDto],
+    description: '固定套餐明细快照（仅餐饮固定套餐返回）',
+  })
+  packageItems?: ClubProductPackageItemDto[];
 
   @ApiProperty({
     example: ['热销', '护理'],

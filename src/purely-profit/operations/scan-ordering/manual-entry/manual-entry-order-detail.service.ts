@@ -49,6 +49,8 @@ export class ManualEntryOrderDetailService {
         paidAmount: true,
         itemOriginalAmount: true,
         payableAmount: true,
+        paymentStatus: true,
+        manualEntryMetadata: true,
         pickupNumber: true,
         remark: true,
         table: { select: { name: true, tableCode: true } },
@@ -85,11 +87,30 @@ export class ManualEntryOrderDetailService {
         name: string;
         tableCode: string;
       } | null;
+      const meta = scanOrder.manualEntryMetadata as Record<
+        string,
+        unknown
+      > | null;
+      const sourceChannel =
+        typeof meta?.sourceChannel === 'string' &&
+        meta.sourceChannel.trim() !== ''
+          ? meta.sourceChannel.trim()
+          : null;
+      const voucherOrderNo =
+        typeof meta?.voucherOrderNo === 'string' &&
+        meta.voucherOrderNo.trim() !== ''
+          ? meta.voucherOrderNo.trim()
+          : null;
       return {
         id: scanOrder.id as number,
         orderNo: scanOrder.orderNo as string,
         status:
           scanOrder.status as string as ScanOrderingOrderDetailPayload['status'],
+        paymentStatus: (scanOrder.paymentStatus ??
+          'paid') as ScanOrderingOrderDetailPayload['paymentStatus'],
+        manualEntry: true,
+        sourceChannel,
+        voucherOrderNo,
         version: scanOrder.version as number,
         table: {
           name: table?.name ?? '-',
@@ -106,7 +127,6 @@ export class ManualEntryOrderDetailService {
               )
             : null,
         remark: (scanOrder.remark as string | null) ?? null,
-        manualEntry: true,
         amountSummary: {
           itemOriginalAmount: fenToYuan(itemOrigCents),
           specificationExtraAmount: 0,
@@ -170,6 +190,10 @@ export class ManualEntryOrderDetailService {
       id: saleOrder.id,
       orderNo: saleOrder.orderNo,
       status: 'completed',
+      paymentStatus: 'paid',
+      manualEntry: true,
+      sourceChannel: null,
+      voucherOrderNo: null,
       version: 0,
       table: {
         name: saleOrder.diningTable?.name ?? '-',
@@ -180,7 +204,6 @@ export class ManualEntryOrderDetailService {
       pickupNumberLabel: null,
       // 老 SaleOrder 链路无备注字段，统一为 null（浏览器小票不渲染备注行）
       remark: null,
-      manualEntry: true,
       amountSummary: {
         itemOriginalAmount: totalYuan,
         specificationExtraAmount: 0,

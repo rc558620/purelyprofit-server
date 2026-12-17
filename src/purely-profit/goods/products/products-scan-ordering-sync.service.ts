@@ -19,6 +19,7 @@ import {
   resolveMenuCategory,
   type ScanOrderingDbClient,
 } from './products-scan-ordering-host';
+import { isMenuProductReferenced } from '../../marketing/marketing-package-reference.utils';
 
 /** 规格增量同步事务上限：一次编辑最多 5 组 × 20 选项，逐条写需要留足余量 */
 const SPEC_SYNC_TRANSACTION_TIMEOUT_MS = 15_000;
@@ -178,6 +179,24 @@ export class ProductsScanOrderingSyncService {
       where: { storeId, productId, deletedAt: null },
       data: { isActive: false },
     });
+  }
+
+  /** 商品删除前保护：仍被固定套餐模板或未履约券引用的菜单宿主不允许清理 */
+  async assertProductCanBeRemoved(
+    storeId: number,
+    productId: number,
+  ): Promise<void> {
+    const hosts = await this.prisma.scanOrderingMenuProduct.findMany({
+      where: { storeId, productId, deletedAt: null },
+      select: { id: true },
+    });
+    for (const host of hosts) {
+      if (await isMenuProductReferenced(this.prisma, host.id)) {
+        throw new ConflictException(
+          '该商品已被团购套餐或未履约团购券引用，无法删除',
+        );
+      }
+    }
   }
 
   async cleanup(storeId: number, productId: number): Promise<void> {

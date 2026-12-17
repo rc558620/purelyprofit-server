@@ -127,3 +127,73 @@ describe('RefreshableCacheService 版本键', () => {
     expect(redisService.getJson).toHaveBeenNthCalledWith(2, 'pulse:demo:ver:9');
   });
 });
+
+describe('RefreshableCacheService 后台刷新定时器', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  it('多次缓存命中只保留一个定时器，到点只刷新一次', async () => {
+    const { redisService, service } = createMocks();
+    const now = Date.now();
+    redisService.getJson.mockResolvedValue({
+      generatedAt: now,
+      refreshAt: now + 10_000,
+      data: { ok: true },
+    });
+    const loadValue = jest.fn().mockResolvedValue({ ok: false });
+    const options = {
+      cacheKey: 'pulse:demo',
+      taskKey: 'task:pulse:demo',
+      ttlSeconds: 30,
+      refreshAfterMs: 10_000,
+      loadValue,
+    };
+
+    await service.getOrLoadRefreshableJson(options);
+    await service.getOrLoadRefreshableJson(options);
+    await service.getOrLoadRefreshableJson(options);
+
+    expect(jest.getTimerCount()).toBe(1);
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(loadValue).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('更早 refreshAt 到来时替换旧定时器', async () => {
+    const { service } = createMocks();
+    const now = Date.now();
+    const later = jest.fn().mockResolvedValue(undefined);
+    const earlier = jest.fn().mockResolvedValue(undefined);
+
+    service.scheduleBackgroundRefresh('task:demo', now + 20_000, later);
+    service.scheduleBackgroundRefresh('task:demo', now + 5_000, earlier);
+
+    expect(jest.getTimerCount()).toBe(1);
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(earlier).toHaveBeenCalledTimes(1);
+    expect(later).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(later).not.toHaveBeenCalled();
+  });
+
+  it('已有更早或相同 refreshAt 时忽略后续调度', async () => {
+    const { service } = createMocks();
+    const now = Date.now();
+    const first = jest.fn().mockResolvedValue(undefined);
+    const second = jest.fn().mockResolvedValue(undefined);
+
+    service.scheduleBackgroundRefresh('task:demo', now + 5_000, first);
+    service.scheduleBackgroundRefresh('task:demo', now + 10_000, second);
+
+    expect(jest.getTimerCount()).toBe(1);
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).not.toHaveBeenCalled();
+  });
+});

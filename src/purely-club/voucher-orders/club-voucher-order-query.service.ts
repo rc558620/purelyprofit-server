@@ -37,6 +37,7 @@ const VOUCHER_ORDER_LIST_SELECT = {
   voucherCode: true,
   platform: true,
   productName: true,
+  usage: true,
   quantity: true,
   personCount: true,
   originalAmountFen: true,
@@ -45,10 +46,12 @@ const VOUCHER_ORDER_LIST_SELECT = {
   status: true,
   expiresAt: true,
   createdAt: true,
-  // 排序键列：仅用于构造 keyset 游标（不回传前端），三种状态 Tab 各用其中一列
+  // 排序键列与履约字段：仅用于构造 keyset 游标、派生过期状态（不回传前端）
   usedAt: true,
   verifyAt: true,
   refundAt: true,
+  usedSessionId: true,
+  usedScanOrderId: true,
   // 退款占位：C 端据此展示「退款处理中」并禁用核销
   refundNo: true,
 } satisfies Prisma.ClubVoucherOrderSelect;
@@ -59,13 +62,46 @@ const VOUCHER_ORDER_DETAIL_SELECT = {
   paymentChannel: true,
   verifyAt: true,
   usedAt: true,
+  usedSessionId: true,
   usedStoreId: true,
+  usedScanOrderId: true,
+  usedScanOrder: { select: { orderNo: true } },
+  usedByStaffName: true,
   refundAt: true,
   refundAmountFen: true,
   pointsDeductFen: true,
   pointsUsed: true,
   remark: true,
   breakdownItems: true,
+  packageVersion: true,
+  packageName: true,
+  rightsDescription: true,
+  validDaysSnapshot: true,
+  packageItems: {
+    orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+    select: {
+      menuProductId: true,
+      menuProductNameSnapshot: true,
+      categoryNameSnapshot: true,
+      imageUrlSnapshot: true,
+      quantityPerPack: true,
+      purchaseQuantity: true,
+      totalQuantity: true,
+      unitOriginalPriceFen: true,
+      lineOriginalAmountFen: true,
+      sortOrder: true,
+      specs: {
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+        select: {
+          specOptionId: true,
+          specGroupNameSnapshot: true,
+          specOptionNameSnapshot: true,
+          extraPriceFen: true,
+          sortOrder: true,
+        },
+      },
+    },
+  },
 } satisfies Prisma.ClubVoucherOrderSelect;
 
 /** 按券码读取（商家开台/核销共用）：只取调用方契约中的字段 */
@@ -73,6 +109,7 @@ const VOUCHER_ORDER_CODE_SELECT = {
   id: true,
   storeId: true,
   productName: true,
+  usage: true,
   personCount: true,
   guestName: true,
   guestPhone: true,
@@ -80,7 +117,10 @@ const VOUCHER_ORDER_CODE_SELECT = {
   paidAmountFen: true,
   status: true,
   expiresAt: true,
+  verifyAt: true,
+  usedAt: true,
   usedSessionId: true,
+  usedScanOrderId: true,
   quantity: true,
 } satisfies Prisma.ClubVoucherOrderSelect;
 
@@ -124,7 +164,12 @@ export class ClubVoucherOrderQueryService {
     // 读接口不再写库：过期只在展示层派生，翻转由 club-voucher-order-expiry 定时任务承担
     const normalized = rows.map((order) => ({
       ...order,
-      status: deriveVoucherOrderStatus(order.status, order.expiresAt, now),
+      status: deriveVoucherOrderStatus(
+        order.status,
+        order.expiresAt,
+        now,
+        order,
+      ),
     }));
     // 两次批量补映射互不依赖（仍各自 in 批量查询，避免 N+1），并行发出省一次往返
     const pageRows = normalized.slice(0, limit);
@@ -170,12 +215,22 @@ export class ClubVoucherOrderQueryService {
     if (status && status !== 'all') {
       if (status === 'expired') {
         // 「已过期」不能只按 DB 的 expired 状态查：翻转由定时任务承担（最短几秒、最长一个
-        // 任务周期），此期间老单仍是 pending。这里直接按 expiresAt 取并集，保证 Tab 完整。
+        // 任务周期），此期间老单仍是 pending；顾客已确认但店员未履约的 used 券同理。
+        // 这里直接按条件取并集，保证 Tab 完整。
         base.OR = [
           { status: 'expired' as ClubVoucherOrderStatus },
           {
             status: 'pending' as ClubVoucherOrderStatus,
             expiresAt: { lt: now },
+          },
+          {
+            status: 'used' as ClubVoucherOrderStatus,
+            usage: 'scan_ordering',
+            expiresAt: { lt: now },
+            verifyAt: { not: null },
+            usedAt: null,
+            usedSessionId: null,
+            usedScanOrderId: null,
           },
         ];
       } else if (status === 'pending') {
@@ -185,6 +240,22 @@ export class ClubVoucherOrderQueryService {
           {
             status: 'pending' as ClubVoucherOrderStatus,
             expiresAt: { gte: now },
+          },
+        ];
+      } else if (status === 'used') {
+        // 「已使用」排除顾客已确认但未履约且已过期的券（它们展示派生为 expired）
+        base.AND = [
+          { status: 'used' as ClubVoucherOrderStatus },
+          {
+            OR: [
+              { expiresAt: null },
+              { expiresAt: { gte: now } },
+              { usage: 'space' },
+              { verifyAt: null },
+              { usedAt: { not: null } },
+              { usedSessionId: { not: null } },
+              { usedScanOrderId: { not: null } },
+            ],
           },
         ];
       } else {
@@ -250,16 +321,25 @@ export class ClubVoucherOrderQueryService {
         order.status,
         order.expiresAt,
         new Date(),
+        order,
       ),
     };
+    const storeIds = [order.storeId, order.usedStoreId].filter(
+      (storeId): storeId is number =>
+        typeof storeId === 'number' && storeId > 0,
+    );
     const [storeNameMap, productImageMap] = await Promise.all([
-      this.loadStoreNameMap([order.storeId]),
+      this.loadStoreNameMap(storeIds),
       this.loadProductImageMap([order.productId]),
     ]);
     return toDetailDto(
       normalized,
       storeNameMap.get(order.storeId) ?? '',
       productImageMap.get(order.productId) ?? '',
+      normalized.usedStoreId
+        ? storeNameMap.get(normalized.usedStoreId)
+        : undefined,
+      normalized.usedScanOrder?.orderNo ?? undefined,
     );
   }
 
@@ -294,6 +374,7 @@ export class ClubVoucherOrderQueryService {
         order.status,
         order.expiresAt,
         new Date(),
+        order,
       ),
     };
     return {

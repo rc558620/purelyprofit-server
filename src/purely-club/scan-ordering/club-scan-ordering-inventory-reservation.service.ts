@@ -189,6 +189,11 @@ export class ClubScanOrderingInventoryReservationService {
           .filter((id): id is number => id !== null),
       ),
     ];
+
+    // 与普通销售扣减同序锁商品库行后再读实时库存：避免销售看到过期余量后
+    // 把已预留商品卖掉，也保证后续接单实扣不会缺货。
+    await this.lockLinkedProductRows(tx, storeId, inventoryIds);
+
     const inventoryProducts: Array<{ id: number; stock: number }> =
       inventoryIds.length > 0
         ? await tx.product.findMany({
@@ -206,5 +211,30 @@ export class ClubScanOrderingInventoryReservationService {
       inventoryMap,
     );
     await applyReservationUpdates(tx, storeId, updates);
+  }
+
+  /** 按商品 ID 升序锁定关联商品库行（与普通销售扣减保持同一锁序） */
+  private async lockLinkedProductRows(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    productIds: number[],
+  ): Promise<void> {
+    if (productIds.length === 0) {
+      return;
+    }
+    // 兼容未实现 $queryRaw 的轻量事务替身：退化为仅依赖菜单商品乐观锁与库存快照
+    if (typeof tx.$queryRaw !== 'function') {
+      return;
+    }
+    const sortedIds = [...productIds].sort((left, right) => left - right);
+    await tx.$queryRaw`
+      SELECT "id"
+      FROM "products"
+      WHERE "store_id" = ${storeId}
+        AND "deleted_at" IS NULL
+        AND "id" IN (${Prisma.join(sortedIds)})
+      ORDER BY "id"
+      FOR UPDATE
+    `;
   }
 }

@@ -42,6 +42,15 @@ const CLUB_MENU_CACHE_TTL_SECONDS = 300;
  * （商家改菜单、C 端下单预留库存）会主动删除，实际命中即失效。
  */
 const CLUB_MENU_VERSION_CACHE_TTL_SECONDS = 10;
+/**
+ * 最终菜单响应（静态菜单 + 库存快照）的进程内短缓存时长。
+ *
+ * 与库存快照 5s TTL 对齐：命中时跳过 Redis 静态菜单/库存读取、JSON 反序列化与
+ * applyStock 深拷贝重建（27KB 对象树），直接复用已合并的响应对象。
+ * key 含 menuVersion，改价/上下架等菜单结构变化会立即失效；本地缓存最多 200 个门店。
+ */
+const CLUB_MENU_RESPONSE_CACHE_TTL_MS = 5000;
+const CLUB_MENU_RESPONSE_CACHE_MAX_ENTRIES = 200;
 
 /**
  * 菜单版本指纹查询的结果行。
@@ -60,6 +69,11 @@ export class ClubScanOrderingMenuQueryService {
   private readonly inflightMenuLoads = new Map<
     string,
     Promise<ClubMenuStaticResponse>
+  >();
+  /** 最终响应本地短缓存：key=`storeId:menuVersion`，值为已覆盖库存的响应对象。 */
+  private readonly localResponseCache = new Map<
+    string,
+    { response: ClubMenuResponse; expiresAt: number }
   >();
 
   constructor(
@@ -96,6 +110,13 @@ export class ClubScanOrderingMenuQueryService {
     // （口径见 resolveMenuVersion / computeMenuVersion）
     const menuVersion = await this.resolveMenuVersion(session.storeId);
 
+    // 最终响应本地缓存命中：免去静态菜单/库存两次 Redis 读取与对象树重建
+    const responseCacheKey = `${session.storeId}:${menuVersion}`;
+    const localResponse = this.readLocalResponse(responseCacheKey);
+    if (localResponse) {
+      return localResponse;
+    }
+
     // 缓存命中检查：menuVersion 不变即命中。
     // Redis 异常时降级回源，缓存只是加速层，不能让菜单接口因此不可用。
     const cacheKey = buildClubMenuCacheKey(session.storeId, menuVersion);
@@ -119,7 +140,46 @@ export class ClubScanOrderingMenuQueryService {
     const stockSnapshot = await this.menuStockService.resolveSnapshot(
       session.storeId,
     );
-    return this.menuStockService.applyStock(staticMenu, stockSnapshot);
+    const response = this.menuStockService.applyStock(
+      staticMenu,
+      stockSnapshot,
+    );
+    this.writeLocalResponse(responseCacheKey, response);
+    return response;
+  }
+
+  private readLocalResponse(cacheKey: string): ClubMenuResponse | null {
+    const entry = this.localResponseCache.get(cacheKey);
+    if (!entry) {
+      return null;
+    }
+    if (entry.expiresAt <= Date.now()) {
+      this.localResponseCache.delete(cacheKey);
+      return null;
+    }
+    return entry.response;
+  }
+
+  private writeLocalResponse(
+    cacheKey: string,
+    response: ClubMenuResponse,
+  ): void {
+    if (this.localResponseCache.has(cacheKey)) {
+      this.localResponseCache.delete(cacheKey);
+    }
+    while (
+      this.localResponseCache.size >= CLUB_MENU_RESPONSE_CACHE_MAX_ENTRIES
+    ) {
+      const oldestKey = this.localResponseCache.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      this.localResponseCache.delete(oldestKey);
+    }
+    this.localResponseCache.set(cacheKey, {
+      response,
+      expiresAt: Date.now() + CLUB_MENU_RESPONSE_CACHE_TTL_MS,
+    });
   }
 
   /** 未命中路径的并发去重（singleflight）；只缓存静态部分。 */

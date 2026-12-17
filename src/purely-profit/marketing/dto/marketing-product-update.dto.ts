@@ -1,6 +1,8 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsDefined,
   IsIn,
@@ -14,7 +16,10 @@ import {
   Min,
   MinLength,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
+import { MARKETING_PACKAGE_MAX_ITEMS } from '../marketing-package.constants';
+import { MarketingProductPackageItemInputDto } from './marketing-product-package.dto';
 import {
   MARKETING_PRODUCT_BILLING_MODE_VALUES,
   MARKETING_PRODUCT_MAX_DURATION_MINUTES,
@@ -121,6 +126,16 @@ export class UpdateMarketingProductDto {
   @Transform(transformNullableInt)
   @Min(0, { message: '库存必须大于等于 0' })
   stock?: number | null;
+
+  @ApiPropertyOptional({
+    example: 20,
+    description:
+      '库存编辑前的原值（用于条件更新，避免覆盖同期购券/销售的库存扣减）；仅库存有变更时随 stock 传入',
+  })
+  @IsOptional()
+  @Transform(transformNullableInt)
+  @Min(0, { message: '库存原值必须大于等于 0' })
+  stockBase?: number;
 
   @ApiPropertyOptional({
     example: 60,
@@ -244,4 +259,18 @@ export class UpdateMarketingProductDto {
   @ValidateIf((o: UpdateMarketingProductDto) => o.showGroupBuyTag !== undefined)
   @IsBoolean({ message: '限时团购标签开关必须是布尔值（true / false）' })
   showGroupBuyTag?: boolean;
+
+  @ApiPropertyOptional({
+    type: [MarketingProductPackageItemInputDto],
+    description:
+      '固定套餐内容（餐饮团购券使用；不传沿用当前版本，传空数组仅允许下架状态保存）',
+  })
+  @IsOptional()
+  @IsArray({ message: '套餐内容必须是数组' })
+  @ArrayMaxSize(MARKETING_PACKAGE_MAX_ITEMS, {
+    message: `套餐明细最多 ${MARKETING_PACKAGE_MAX_ITEMS} 行`,
+  })
+  @ValidateNested({ each: true })
+  @Type(() => MarketingProductPackageItemInputDto)
+  packageItems?: MarketingProductPackageItemInputDto[];
 }

@@ -175,7 +175,7 @@ export class DashboardHomeCapabilityService {
       isGeneralStore: isBusinessModeKnown && !isCatering,
       canUseScanOrdering: isCatering,
       canManageScanOrderingMenu: isCatering,
-      canUseMarketingProductListing: isBusinessModeKnown && !isCatering,
+      canUseMarketingProductListing: isBusinessModeKnown,
     };
   }
 

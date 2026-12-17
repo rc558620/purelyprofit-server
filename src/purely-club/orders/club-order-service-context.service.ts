@@ -8,6 +8,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
 import type { ClubServicePricingResolution } from './club-order-promotions.service';
 import type { ClubServiceOrderMetadata } from './club-order-drafts.types';
+import { resolveClubProductCatalogScope } from '../products/club-product-scope';
 import type { CreateClubServiceOrderDto } from './dto/club-order.dto';
 import {
   CLUB_MEMBER_NOT_FOUND_MESSAGE,
@@ -50,13 +51,18 @@ export class ClubOrderServiceContextService {
   ): Promise<ClubCreateServiceOrderContext> {
     this.assertSameCurrentStore(currentContext, dto.storeId);
 
+    const catalogScope = resolveClubProductCatalogScope(currentContext.store);
     const [customer, product] = await Promise.all([
       this.findCurrentStoreCustomer(
         currentContext.store.id,
         currentContext.user.id,
         currentContext.user.phone,
       ),
-      this.findActiveStoreProduct(currentContext.store.id, dto.productId),
+      this.findActiveStoreProduct(
+        currentContext.store.id,
+        dto.productId,
+        catalogScope.usage,
+      ),
     ]);
 
     if (!customer) {
@@ -154,12 +160,16 @@ export class ClubOrderServiceContextService {
   private async findActiveStoreProduct(
     storeId: number,
     productId: number,
+    usage: 'space' | 'scan_ordering',
   ): Promise<ClubOrderProductSummary | null> {
     return this.prisma.marketingProduct.findFirst({
       where: {
         id: productId,
         storeId,
         isActive: true,
+        // 服务订单链路只接受当前门店业态下的服务商品；餐饮目录为固定套餐券，直接不可见
+        usage,
+        type: 'service',
       },
       select: {
         id: true,

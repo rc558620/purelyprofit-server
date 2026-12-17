@@ -1,0 +1,90 @@
+// 团购券报价凭证：把本次算价绑定的商品、套餐版本、份数、人数、积分开关与金额压成确定性哈希。
+import { createHash } from 'node:crypto';
+import { BadRequestException } from '@nestjs/common';
+import type { ClubVoucherPricing } from './club-voucher-order-context.service';
+import {
+  CLUB_VOUCHER_ERROR_CODE,
+  clubVoucherError,
+} from './club-voucher-orders.errors';
+import { CLUB_VOUCHER_QUOTE_CHANGED_MESSAGE } from './club-voucher-orders.constants';
+
+/** 报价版本输入：与预计算/下单实时算价同源 */
+export interface VoucherOrderQuoteVersionInput {
+  storeId: number;
+  productId: number;
+  productPrice: number;
+  packageVersionId: number | null;
+  packageVersion: number;
+  quantity: number;
+  personCount: number;
+  usePoints: boolean;
+  pricing: ClubVoucherPricing;
+}
+
+/** 生成确定性报价凭证：任一绑定项变化都会得到不同结果 */
+export const buildVoucherOrderQuoteVersion = ({
+  storeId,
+  productId,
+  productPrice,
+  packageVersionId,
+  packageVersion,
+  quantity,
+  personCount,
+  usePoints,
+  pricing,
+}: VoucherOrderQuoteVersionInput): string => {
+  const canonical = {
+    storeId,
+    productId,
+    productPrice,
+    packageVersionId: packageVersionId ?? 0,
+    packageVersion: packageVersion ?? 0,
+    quantity,
+    personCount,
+    usePoints,
+    originalAmountFen: pricing.originalAmountFen,
+    discountAmountFen: pricing.discountAmountFen,
+    paidAmountFen: pricing.paidAmountFen,
+    pointsDeductFen: pricing.pointsDeductFen,
+    pointsUsed: pricing.pointsUsed,
+    memberAmountFen: pricing.memberAmountFen,
+    afterDiscountAmountFen: pricing.afterDiscountAmountFen,
+    reduceFen: pricing.reduceFen,
+    reduceRules: pricing.reduceRules.map((rule) => ({
+      thresholdFen: rule.thresholdFen,
+      reduceAmountFen: rule.reduceAmountFen,
+    })),
+    promotionDiscountFen: pricing.promotionDiscountFen,
+    promotionType: pricing.promotionType,
+    promotionTag: pricing.promotionTag,
+    discountRate: pricing.discountRate,
+    memberDiscountRate: pricing.memberDiscountRate,
+    memberWins: pricing.memberWins,
+  };
+  const digest = createHash('sha256')
+    .update(JSON.stringify(canonical))
+    .digest('hex');
+  return `v1:${digest}`;
+};
+
+/**
+ * 校验前端回传的报价凭证与当前实时算价一致。
+ * 缺失或不一致都按「报价已变化」拒绝，拦截预下单与订单落库。
+ */
+export const assertVoucherOrderQuoteVersion = (
+  provided: string | undefined,
+  expected: string | undefined,
+): void => {
+  if (expected === undefined) {
+    return;
+  }
+  const normalized = provided?.trim() ?? '';
+  if (normalized === '' || normalized !== expected) {
+    throw new BadRequestException(
+      clubVoucherError(
+        CLUB_VOUCHER_ERROR_CODE.RULE_QUOTE_CHANGED,
+        CLUB_VOUCHER_QUOTE_CHANGED_MESSAGE,
+      ),
+    );
+  }
+};

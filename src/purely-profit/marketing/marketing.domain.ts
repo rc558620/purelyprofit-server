@@ -114,6 +114,7 @@ export function buildMarketingProductWhere(
 ): Prisma.MarketingProductWhereInput {
   return {
     storeId: input.storeId,
+    ...(input.usage ? { usage: input.usage } : {}),
     ...(input.categoryId ? { categoryId: input.categoryId } : {}),
   };
 }

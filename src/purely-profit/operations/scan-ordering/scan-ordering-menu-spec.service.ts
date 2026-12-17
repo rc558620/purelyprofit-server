@@ -1,8 +1,16 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { Money } from '../../../shared/money.utils';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
+import {
+  isSpecGroupReferenced,
+  isSpecOptionReferenced,
+} from '../../marketing/marketing-package-reference.utils';
 import { ScanOrderingMenuQueryService } from './scan-ordering-menu-query.service';
 import type { PermissionCode } from '../../access-control/access-control.constants';
 import type {
@@ -114,8 +122,27 @@ export class ScanOrderingMenuSpecService {
       'scan-ordering:menu-manage',
     );
 
+    const existingGroup = await this.prisma.scanOrderingSpecGroup.findFirst({
+      where: {
+        id: groupId,
+        product: { is: { storeId, deletedAt: null } },
+      },
+      select: { id: true },
+    });
+    if (!existingGroup) {
+      throw new NotFoundException('扫码点餐规格组不存在');
+    }
+    if (await isSpecGroupReferenced(this.prisma, groupId)) {
+      throw new ConflictException(
+        '该规格组已被团购套餐或未履约团购券引用，无法删除',
+      );
+    }
+
     const result = await this.prisma.scanOrderingSpecGroup.deleteMany({
-      where: { id: groupId, product: { is: { storeId, deletedAt: null } } },
+      where: {
+        id: groupId,
+        product: { is: { storeId, deletedAt: null } },
+      },
     });
 
     if (result.count === 0) throw new NotFoundException('扫码点餐规格组不存在');
@@ -161,6 +188,22 @@ export class ScanOrderingMenuSpecService {
       user,
       'scan-ordering:menu-manage',
     );
+
+    const existingOption = await this.prisma.scanOrderingSpecOption.findFirst({
+      where: {
+        id: optionId,
+        group: { is: { product: { is: { storeId, deletedAt: null } } } },
+      },
+      select: { id: true },
+    });
+    if (!existingOption) {
+      throw new NotFoundException('扫码点餐规格项不存在');
+    }
+    if (await isSpecOptionReferenced(this.prisma, optionId)) {
+      throw new ConflictException(
+        '该规格项已被团购套餐或未履约团购券引用，无法删除',
+      );
+    }
 
     const result = await this.prisma.scanOrderingSpecOption.deleteMany({
       where: {

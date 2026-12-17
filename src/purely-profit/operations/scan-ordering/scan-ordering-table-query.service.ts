@@ -205,6 +205,8 @@ export class ScanOrderingTableQueryService {
         totalAmount: order.totalAmount,
         createdAt: order.createdAt.toISOString(),
         manualEntry: true,
+        sourceChannel: order.sourceChannel,
+        voucherOrderNo: order.voucherOrderNo,
       }));
       const manualBlockingCount = manualEntryOrders.filter(
         (order) => order.status !== 'served' && order.status !== 'completed',
@@ -283,6 +285,8 @@ export class ScanOrderingTableQueryService {
             fulfillmentStatus: order.fulfillmentStatus,
             totalAmount: order.payableAmount,
             createdAt: order.createdAt.toISOString(),
+            sourceChannel: null,
+            voucherOrderNo: null,
           })),
           ...manualEntryOrders,
         ].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)),

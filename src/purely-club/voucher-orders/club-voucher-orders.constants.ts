@@ -16,6 +16,18 @@ export const CLUB_VOUCHER_ORDER_NOT_FOUND_MESSAGE = '团购券订单不存在';
 /** 当前状态不允许核销 */
 export const CLUB_VOUCHER_VERIFY_NOT_ALLOWED_MESSAGE = '当前订单状态不允许核销';
 
+/** 下单报价已变化，需重新确认最新报价 */
+export const CLUB_VOUCHER_QUOTE_CHANGED_MESSAGE =
+  '商品价格或套餐已变化，请刷新最新报价后重新支付';
+
+/** 餐饮团购券禁止顾客自助核销，需到店由店员录入核销 */
+export const CLUB_VOUCHER_SELF_VERIFY_FORBIDDEN_MESSAGE =
+  '餐饮团购券需到店由店员核销，不支持自助核销';
+
+/** 餐饮套餐内容未配置或当前不可售 */
+export const CLUB_VOUCHER_PACKAGE_NOT_AVAILABLE_MESSAGE =
+  '套餐内容暂不可售，请稍后重试';
+
 /** 团购券已过期（前端可能尚未触发惰性翻转，此处按 expiresAt 判定） */
 export const CLUB_VOUCHER_VERIFY_EXPIRED_MESSAGE = '团购券已过期，无法核销';
 
@@ -28,6 +40,10 @@ export const CLUB_VOUCHER_REFUND_EXPIRED_MESSAGE = '团购券已过期，无法�
 /** 团购券已开台使用，禁止用户端退款 */
 export const CLUB_VOUCHER_REFUND_USED_SESSION_MESSAGE =
   '该团购券已开台使用，无法退款';
+
+/** 餐饮团购券已核销并绑定扫码点餐单，禁止退款 */
+export const CLUB_VOUCHER_REFUND_USED_SCAN_ORDER_MESSAGE =
+  '该团购券已核销并绑定扫码点餐单，无法退款';
 
 /** 退款已受理但渠道尚未返回成功：不能再发起，也不能当成已退款 */
 export const CLUB_VOUCHER_REFUND_PROCESSING_MESSAGE =
