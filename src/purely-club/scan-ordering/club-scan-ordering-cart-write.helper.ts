@@ -48,7 +48,7 @@ export const buildClubCartItemUpsertQuery = (
     ) VALUES (
       ${sessionId}, ${menuProductId}, ${specSignature},
       ${quantity}, ${unitPriceAmount}, ${lineTotalAmount},
-      1, 'active'::"CartItemStatus", now(), now()
+      1, 'active'::"CartItemStatus", NOW() AT TIME ZONE 'UTC', NOW() AT TIME ZONE 'UTC'
     )
     ON CONFLICT ("session_id", "menu_product_id", "spec_signature")
       WHERE "status" = 'active'::"CartItemStatus" AND "deleted_at" IS NULL
@@ -59,7 +59,7 @@ export const buildClubCartItemUpsertQuery = (
         ("scan_ordering_cart_items"."quantity" + EXCLUDED."quantity")
         * EXCLUDED."unit_price_amount",
       "version" = "scan_ordering_cart_items"."version" + 1,
-      "updated_at" = now()
+      "updated_at" = NOW() AT TIME ZONE 'UTC'
   `;
 
   if (specs.length === 0) {
@@ -82,7 +82,7 @@ export const buildClubCartItemUpsertQuery = (
       "cart_item_id", "spec_option_id", "extra_price_snapshot", "created_at"
     )
     SELECT upserted."id", spec_source."spec_option_id",
-           spec_source."extra_price_snapshot", now()
+           spec_source."extra_price_snapshot", NOW() AT TIME ZONE 'UTC'
     FROM "upserted" CROSS JOIN (
       VALUES ${specValues}
     ) AS spec_source ("spec_option_id", "extra_price_snapshot")

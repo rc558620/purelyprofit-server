@@ -17,18 +17,19 @@ export function isConsumptionOrderNoDuplicate(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { code, meta } = error as { code?: unknown; meta?: unknown };
   if (code !== 'P2002') return false;
-  const details = meta as {
-    target?: unknown;
-    driverAdapterError?: {
-      cause?: { constraint?: { fields?: unknown; index?: unknown } };
-    };
-  } | undefined;
+  const details = meta as
+    | {
+        target?: unknown;
+        driverAdapterError?: {
+          cause?: { constraint?: { fields?: unknown; index?: unknown } };
+        };
+      }
+    | undefined;
   const constraint = details?.driverAdapterError?.cause?.constraint;
   return [details?.target, constraint?.fields, constraint?.index].some(
     (target) => {
-      const key = Array.isArray(target) && target.length === 1
-        ? target[0]
-        : target;
+      const key =
+        Array.isArray(target) && target.length === 1 ? target[0] : target;
       return (
         key === 'order_no' ||
         key === 'orderNo' ||

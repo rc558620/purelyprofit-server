@@ -28,6 +28,7 @@ describe('新客额度并发扣减 (e2e, real database)', () => {
   const userC = 2_100_000_003;
 
   let originalQuota: number | null = null;
+  let probeOwnerId: number | null = null;
   /**
    * 本次运行前该门店最后一条流水的 id。
    * 清理只能删 id 大于它的记录——按 description 删会误伤商家真实的历史流水。
@@ -107,12 +108,21 @@ describe('新客额度并发扣减 (e2e, real database)', () => {
     prisma = moduleFixture.get(PrismaService);
     quotaService = moduleFixture.get(NewCustomerQuotaService);
 
-    const store = await prisma.store.findFirst({
-      where: { deletedAt: null },
-      orderBy: { id: 'asc' },
+    // 自建探针门店，不依赖库里已有数据；用例结束后统一清理
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const owner = await prisma.user.create({
+      data: { email: `e2e-quota-owner-${suffix}@test.local`, password: 'x' },
       select: { id: true },
     });
-    if (!store) throw new Error('e2e 需要数据库中至少存在一个门店');
+    probeOwnerId = owner.id;
+    const store = await prisma.store.create({
+      data: {
+        name: `E2E新客额度并发${suffix}`,
+        ownerId: owner.id,
+        businessMode: 'general',
+      },
+      select: { id: true },
+    });
     storeId = store.id;
 
     const profile = await prisma.storeMembershipProfile.findUnique({
@@ -140,6 +150,11 @@ describe('新客额度并发扣减 (e2e, real database)', () => {
         where: { storeId },
         data: { newCustomerQuota: originalQuota },
       });
+    }
+    await prisma.storeMembershipProfile.deleteMany({ where: { storeId } });
+    await prisma.store.deleteMany({ where: { id: storeId } });
+    if (probeOwnerId !== null) {
+      await prisma.user.deleteMany({ where: { id: probeOwnerId } });
     }
     await moduleFixture?.close();
   });

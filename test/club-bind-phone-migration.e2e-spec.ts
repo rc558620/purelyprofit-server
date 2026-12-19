@@ -4,6 +4,8 @@ import { ConfigService } from '@nestjs/config';
 import { ConflictException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { AuthLegacyOwnerRepairService } from '../src/purely-profit/auth/auth-legacy-owner-repair.service';
+import { ClubAuthQuotaGateService } from '../src/purely-club/auth/club-auth-quota-gate.service';
 import { ClubAuthService } from '../src/purely-club/auth/club-auth.service';
 import { ClubWechatAuthService } from '../src/purely-club/auth/club-wechat-auth.service';
 import { AuthProductAuthService } from '../src/shared/auth/auth-product-auth.service';
@@ -12,6 +14,7 @@ import { AuthAccountLookupService } from '../src/purely-profit/auth/auth-account
 import { AuthSessionService } from '../src/purely-profit/auth/auth-session.service';
 import { ClubStoreAccessService } from '../src/purely-club/stores/club-store-access.service';
 import { ClubPhoneBindService } from '../src/purely-club/auth/club-phone-bind.service';
+import { ClubPhoneRebindProfilesService } from '../src/purely-club/auth/club-phone-rebind-profiles.service';
 import { ClubPhoneRebindService } from '../src/purely-club/auth/club-phone-rebind.service';
 import { ClubAccountMergeService } from '../src/purely-club/auth/club-account-merge.service';
 import { NewCustomerQuotaService } from '../src/purely-profit/member/new-customer-quota/new-customer-quota.service';
@@ -37,6 +40,8 @@ describe('bindPhone 占位手机号迁移 (e2e, real database)', () => {
   const createdUserIds: number[] = [];
   const createdMemberIds: number[] = [];
   const createdCustomerIds: number[] = [];
+  const createdStoreIds: number[] = [];
+  let probeStoreId: number | null = null;
 
   const configService = {
     get: (key: string): unknown => {
@@ -109,7 +114,14 @@ describe('bindPhone 占位手机号迁移 (e2e, real database)', () => {
         // 结果整个套件在 compile() 阶段就挂掉（测试一条都没真正跑过）。此处补齐。
         ClubPhoneBindService,
         ClubPhoneRebindService,
+        ClubPhoneRebindProfilesService,
         ClubAccountMergeService,
+        {
+          provide: AuthLegacyOwnerRepairService,
+          useValue: {
+            repairLegacyOwnerMembership: jest.fn().mockResolvedValue(false),
+          },
+        },
         { provide: ClubWechatAuthService, useValue: clubWechatAuthService },
         { provide: AuthProductAuthService, useValue: authProductAuthService },
         { provide: AuthCodeVerifyService, useValue: authCodeVerifyService },
@@ -141,6 +153,15 @@ describe('bindPhone 占位手机号迁移 (e2e, real database)', () => {
           provide: ClubCurrentStoreContextService,
           useValue: { getCurrentStore: jest.fn().mockResolvedValue({ id: 1 }) },
         },
+        {
+          provide: ClubAuthQuotaGateService,
+          useValue: {
+            getStatus: jest.fn().mockResolvedValue({}),
+            resolveBoundUserId: jest.fn().mockResolvedValue(1),
+            assertAvailableForBind: jest.fn().mockResolvedValue(null),
+            consumeForNewCustomer: jest.fn().mockResolvedValue(undefined),
+          },
+        },
       ],
     }).compile();
 
@@ -168,6 +189,11 @@ describe('bindPhone 占位手机号迁移 (e2e, real database)', () => {
         where: { id: { in: createdMemberIds } },
       });
     }
+    if (createdStoreIds.length > 0) {
+      await prisma.store.deleteMany({
+        where: { id: { in: createdStoreIds } },
+      });
+    }
     if (createdUserIds.length > 0) {
       await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
     }
@@ -190,14 +216,33 @@ describe('bindPhone 占位手机号迁移 (e2e, real database)', () => {
     return { id: user.id, openid };
   }
 
-  async function requireStoreId(): Promise<number> {
-    const store = await prisma.store.findFirst({
-      where: { deletedAt: null },
-      orderBy: { id: 'asc' },
+  /** 自建探针门店（+ owner），不依赖库里已有数据，用例结束后统一清理 */
+  async function createProbeStore(): Promise<number> {
+    const suffix = `${Date.now()}-${randomUUID()}`;
+    const owner = await prisma.user.create({
+      data: {
+        email: `e2e-bind-migration-owner-${suffix}@test.local`,
+        password: 'x',
+      },
       select: { id: true },
     });
-    if (!store) throw new Error('e2e 需要数据库中至少存在一个门店');
+    createdUserIds.push(owner.id);
+    const store = await prisma.store.create({
+      data: {
+        name: `E2Ebind-migration门店${suffix}`,
+        ownerId: owner.id,
+        businessMode: 'general',
+      },
+      select: { id: true },
+    });
+    createdStoreIds.push(store.id);
     return store.id;
+  }
+
+  async function requireStoreId(): Promise<number> {
+    if (probeStoreId !== null) return probeStoreId;
+    probeStoreId = await createProbeStore();
+    return probeStoreId;
   }
 
   it('绑定手机号后把 club_wechat 占位记录迁移为真实手机号', async () => {
@@ -263,11 +308,7 @@ describe('bindPhone 占位手机号迁移 (e2e, real database)', () => {
     const realPhone = '13800139902';
 
     // 另一门店：已绑定该用户（模拟用户此前在别处扫过这家店）
-    const otherStore = await prisma.store.findFirst({
-      where: { deletedAt: null, id: { not: storeId } },
-      select: { id: true },
-    });
-    const boundStoreId = otherStore?.id ?? storeId;
+    const boundStoreId = await createProbeStore();
 
     const boundCustomer = await prisma.marketingCustomer.create({
       data: {

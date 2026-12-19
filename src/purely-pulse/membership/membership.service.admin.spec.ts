@@ -682,11 +682,36 @@ describe('PulseMembershipService admin', () => {
     }, '');
   };
 
-  /** 取某次模板调用的标量参数（跳过 Prisma.sql 片段）。 */
-  const scalarParams = (call: unknown[]): unknown[] =>
-    (call.slice(1) as unknown[]).filter(
-      (value) => typeof (value as { text?: string })?.text !== 'string',
-    );
+  /** 递归收集模板及其嵌套 Prisma.sql 片段里的全部标量参数（按出现顺序）。 */
+  const scalarParams = (call: unknown[]): unknown[] => {
+    const out: unknown[] = [];
+    const walk = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        value.forEach(walk);
+        return;
+      }
+      if (
+        value &&
+        typeof value === 'object' &&
+        'values' in value &&
+        Array.isArray((value as { values?: unknown[] }).values)
+      ) {
+        ((value as { values?: unknown[] }).values ?? []).forEach(walk);
+        return;
+      }
+      if (
+        value &&
+        typeof value === 'object' &&
+        'text' in value &&
+        typeof (value as { text?: unknown }).text === 'string'
+      ) {
+        return;
+      }
+      out.push(value);
+    };
+    (call.slice(1) as unknown[]).forEach(walk);
+    return out;
+  };
 
   /** 递归收集模板及其嵌套 Prisma.sql 片段里的全部字符串参数。 */
   const collectStringParams = (call: unknown[]): string[] => {
@@ -741,6 +766,42 @@ describe('PulseMembershipService admin', () => {
     rechargeCount: 1,
     rechargedAmountFen: 9900,
     lastRechargedAt: new Date('2026-05-21T10:48:50.390Z'),
+    ...overrides,
+  });
+
+  /** 会员详情合并快照行的最小完整形态（列名与 SQL 别名一致）。 */
+  const buildMemberSnapshotRow = (
+    overrides: Record<string, unknown> = {},
+  ): Record<string, unknown> => ({
+    storeId: 18,
+    storeName: '纯利宝南山店',
+    contactPhone: '13619654020',
+    storeCreatedAt: new Date('2026-05-01T00:00:00.000Z'),
+    storeUpdatedAt: new Date('2026-05-21T00:00:00.000Z'),
+    storeDeletedAt: null,
+    ownerEmail: 'phone_13619654020@purelyprofit.local',
+    ownerName: null,
+    ownerRealName: '张三',
+    ownerAvatar: null,
+    ownerWechatPhone: null,
+    ownerLastActiveAt: null,
+    profileCurrentPlanId: 'yearly',
+    profilePreviousPlanId: null,
+    profileStartsAt: null,
+    profileExpiresAt: new Date('2027-11-09T02:22:50.155Z'),
+    profileTotalPoints: 0,
+    profileAvailablePoints: 0,
+    profileSubAccountQuota: 0,
+    profilePulseSubAccountQuota: null,
+    banReason: null,
+    rechargeCount: 0,
+    rechargedAmountFen: 0,
+    adminGrantCount: 0,
+    partnerId: null,
+    partnerStatus: null,
+    partnerBeanBalance: null,
+    partnerTotalEarnedBeans: null,
+    partnerTotalWithdrawnBeans: null,
     ...overrides,
   });
 
@@ -1430,6 +1491,12 @@ describe('PulseMembershipService admin', () => {
       availablePoints: 0,
     });
     context.prismaService.storeMembershipPromoRecord.count.mockResolvedValue(0);
+    context.prismaService.$queryRaw.mockResolvedValue([
+      buildMemberSnapshotRow({
+        ownerLastActiveAt,
+        ...(storeOverrides as Record<string, unknown>),
+      }),
+    ]);
   };
 
   it('getAdminMemberDetail 最近 10 分钟内有鉴权请求时 isOnline=true', async () => {
@@ -1619,6 +1686,20 @@ describe('PulseMembershipService admin', () => {
       ],
     );
 
+    context.prismaService.$queryRaw.mockResolvedValue([
+      buildMemberSnapshotRow({
+        profileTotalPoints: 2100,
+        profileAvailablePoints: 2100,
+        rechargeCount: 2,
+        rechargedAmountFen: 46800,
+        adminGrantCount: 2,
+        partnerId: 7,
+        partnerStatus: 'approved',
+        partnerBeanBalance: 12,
+        partnerTotalEarnedBeans: 12,
+        partnerTotalWithdrawnBeans: 0,
+      }),
+    ]);
     const result = await context.service.getAdminMemberDetail(context.user, 18);
 
     expect(result).toMatchObject({
@@ -1713,6 +1794,12 @@ describe('PulseMembershipService admin', () => {
     });
     context.prismaService.storeMembershipPromoRecord.count.mockResolvedValue(0);
     context.prismaService.storeMembershipOrder.findMany.mockResolvedValue([]);
+    context.prismaService.$queryRaw.mockResolvedValue([
+      buildMemberSnapshotRow({
+        profileCurrentPlanId: 'monthly',
+        profileExpiresAt: new Date('2026-06-21T00:00:00.000Z'),
+      }),
+    ]);
 
     const result = await context.service.getAdminMemberDetail(context.user, 18);
 
@@ -1742,6 +1829,9 @@ describe('PulseMembershipService admin', () => {
     });
     context.prismaService.storeMembershipPromoRecord.count.mockResolvedValue(0);
     context.prismaService.storeMembershipOrder.findMany.mockResolvedValue([]);
+    context.prismaService.$queryRaw.mockResolvedValue([
+      buildMemberSnapshotRow(),
+    ]);
     context.prismaService.storeMembershipPriceOverrideAudit.count.mockResolvedValue(
       2,
     );
@@ -1819,6 +1909,9 @@ describe('PulseMembershipService admin', () => {
     });
     context.prismaService.storeMembershipPromoRecord.count.mockResolvedValue(0);
     context.prismaService.storeMembershipOrder.findMany.mockResolvedValue([]);
+    context.prismaService.$queryRaw.mockResolvedValue([
+      buildMemberSnapshotRow(),
+    ]);
     context.prismaService.storeSubAccountQuotaAudit.count.mockResolvedValue(2);
     context.prismaService.storeSubAccountQuotaAudit.findMany.mockResolvedValueOnce(
       [

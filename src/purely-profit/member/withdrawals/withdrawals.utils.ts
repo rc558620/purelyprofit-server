@@ -1,10 +1,7 @@
 import { ConflictException } from '@nestjs/common';
 import { PartnerWithdrawalStatus, Prisma } from '@prisma/client';
 import { findCurrentStorePartner } from '../platform-membership/platform-membership-partner.query';
-import {
-  lockStorePartnerBeanBalance,
-  sumPendingOccupiedDeductions,
-} from '../platform-membership/membership-pending-occupancy.shared';
+import { sumPendingOccupiedDeductions } from '../platform-membership/membership-pending-occupancy.shared';
 import type { ApplyWithdrawalDto } from './dto/apply-withdrawal.dto';
 import {
   type WithdrawalRecordSnapshot,

@@ -8,8 +8,10 @@ import { App } from 'supertest/types';
 import { AccessControlService } from '../src/purely-profit/access-control/access-control.service';
 import { PermissionsGuard } from '../src/purely-profit/access-control/guards/permissions.guard';
 import { AuthBanGuardService } from '../src/purely-profit/auth/auth-ban-guard.service';
+import { AuthLastActiveService } from '../src/purely-profit/auth/auth-last-active.service';
 import { AuthMembershipResolverService } from '../src/purely-profit/auth/auth-membership-resolver.service';
 import { AuthSessionService } from '../src/purely-profit/auth/auth-session.service';
+import { AuthValidateContextService } from '../src/purely-profit/auth/auth-validate-context.service';
 import { JwtAuthGuard } from '../src/purely-profit/auth/guards/jwt-auth.guard';
 import { JwtStrategy } from '../src/purely-profit/auth/strategies/jwt.strategy';
 import { MarketingCustomersFacadeService } from '../src/purely-profit/marketing/marketing-customers.facade.service';
@@ -62,6 +64,7 @@ describe('Marketing auth chain (e2e)', () => {
 
   const authSessionService = {
     getTokenVersion: jest.fn(),
+    isSessionActive: jest.fn().mockResolvedValue(true),
   };
 
   // JwtStrategy 会用 Redis 缓存 user 最小字段集，这里固定缓存未命中，
@@ -69,6 +72,26 @@ describe('Marketing auth chain (e2e)', () => {
   const redisService = {
     getJson: jest.fn().mockResolvedValue(null),
     setJson: jest.fn().mockResolvedValue(undefined),
+  };
+
+  const authValidateContextService = {
+    load: jest.fn(
+      async (payload: { sub: number; sid?: string }): Promise<unknown> => {
+        await authBanGuardService.ensureUserNotBanned(payload.sub);
+        const user = await prismaService.user.findUnique({
+          where: { id: payload.sub },
+        });
+        return {
+          user,
+          currentTokenVersion: await authSessionService.getTokenVersion(
+            payload.sub,
+          ),
+          sessionActive: payload.sid
+            ? await authSessionService.isSessionActive(payload.sub, payload.sid)
+            : true,
+        };
+      },
+    ),
   };
 
   const platformMembershipAccessService = {
@@ -190,6 +213,14 @@ describe('Marketing auth chain (e2e)', () => {
         {
           provide: AuthSessionService,
           useValue: authSessionService,
+        },
+        {
+          provide: AuthValidateContextService,
+          useValue: authValidateContextService,
+        },
+        {
+          provide: AuthLastActiveService,
+          useValue: { touch: jest.fn() },
         },
         {
           provide: RedisService,
@@ -314,6 +345,7 @@ describe('Marketing auth chain (e2e)', () => {
     ).toHaveBeenCalledWith(
       expect.objectContaining({ sub: 101 }),
       'legacy-owner@example.com',
+      undefined,
     );
     expect(prismaService.store.findFirst).toHaveBeenCalled();
     expect(

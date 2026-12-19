@@ -82,9 +82,7 @@ describe('ScanOrderingPrintTaskService', () => {
 
   it('两个终端并发重试同一失败任务时只有一个能拿到名额', async () => {
     // 脚本在服务端原子执行：第一个请求写入 pending，第二个读到 pending 返回 0
-    redisService.evalScript
-      .mockResolvedValueOnce(1)
-      .mockResolvedValueOnce(0);
+    redisService.evalScript.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
     redisService.get.mockResolvedValue(buildState({ status: 'pending' }));
 
     const [first, second] = await Promise.all([

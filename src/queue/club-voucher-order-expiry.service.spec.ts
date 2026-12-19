@@ -53,6 +53,7 @@ describe('ClubVoucherOrderExpiryService', () => {
         { status: 'pending' },
         {
           status: 'used',
+          usage: 'scan_ordering',
           verifyAt: { not: null },
           usedAt: null,
           usedSessionId: null,
@@ -75,6 +76,7 @@ describe('ClubVoucherOrderExpiryService', () => {
         { status: 'pending' },
         {
           status: 'used',
+          usage: 'scan_ordering',
           verifyAt: { not: null },
           usedAt: null,
           usedSessionId: null,

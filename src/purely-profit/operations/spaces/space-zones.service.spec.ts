@@ -234,9 +234,9 @@ describe('SpaceZonesService 列表缓存', () => {
       }),
     );
 
-    await expect(service.updateSpaceZone(user, 201, { name: '二楼' })).rejects.toThrow(
-      ConflictException,
-    );
+    await expect(
+      service.updateSpaceZone(user, 201, { name: '二楼' }),
+    ).rejects.toThrow(ConflictException);
   });
 
   it('删除时在事务内锁定区域行并复检引用，再执行删除', async () => {

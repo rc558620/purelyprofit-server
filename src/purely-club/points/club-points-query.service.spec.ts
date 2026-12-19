@@ -153,11 +153,9 @@ describe('ClubPointsQueryService', () => {
 
   describe('calculateSummary', () => {
     it('正负混合数据时正确汇总', async () => {
-      // 第一次 aggregate 调用：获得积分
-      prismaService.marketingPointsRecord.aggregate
-        .mockResolvedValueOnce({ _sum: { amount: 800 } })
-        // 第二次 aggregate 调用：消耗积分
-        .mockResolvedValueOnce({ _sum: { amount: -350 } });
+      prismaService.$queryRaw.mockResolvedValueOnce([
+        { totalEarned: 800, totalRedeemed: -350 },
+      ]);
 
       const result = await service.calculateSummary(11, 98);
 
@@ -166,37 +164,18 @@ describe('ClubPointsQueryService', () => {
         totalRedeemed: 350,
       });
 
-      // 验证两次 aggregate 调用的 where 条件
-      expect(
-        prismaService.marketingPointsRecord.aggregate,
-      ).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({
-          where: expect.objectContaining({
-            storeId: 11,
-            customerId: 98,
-            amount: { gt: 0 },
-          }),
-        }),
-      );
-      expect(
-        prismaService.marketingPointsRecord.aggregate,
-      ).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          where: expect.objectContaining({
-            storeId: 11,
-            customerId: 98,
-            amount: { lt: 0 },
-          }),
-        }),
-      );
+      // 单条 FILTER 聚合 SQL 同时取回正向 / 负向合计，参数为 storeId + customerId
+      const rawCall = prismaService.$queryRaw.mock.calls[0] as unknown[];
+      const sqlText = (rawCall[0] as TemplateStringsArray).join(' ');
+      expect(sqlText).toContain('marketing_points_records');
+      expect(sqlText).toContain('FILTER');
+      expect(rawCall.slice(1)).toEqual([11, 98]);
     });
 
     it('只有正向积分时 totalRedeemed 为 0', async () => {
-      prismaService.marketingPointsRecord.aggregate
-        .mockResolvedValueOnce({ _sum: { amount: 500 } })
-        .mockResolvedValueOnce({ _sum: { amount: null } });
+      prismaService.$queryRaw.mockResolvedValueOnce([
+        { totalEarned: 500, totalRedeemed: 0 },
+      ]);
 
       const result = await service.calculateSummary(11, 98);
 
@@ -207,9 +186,9 @@ describe('ClubPointsQueryService', () => {
     });
 
     it('只有负向积分时 totalEarned 为 0', async () => {
-      prismaService.marketingPointsRecord.aggregate
-        .mockResolvedValueOnce({ _sum: { amount: null } })
-        .mockResolvedValueOnce({ _sum: { amount: -200 } });
+      prismaService.$queryRaw.mockResolvedValueOnce([
+        { totalEarned: 0, totalRedeemed: -200 },
+      ]);
 
       const result = await service.calculateSummary(11, 98);
 
@@ -220,9 +199,9 @@ describe('ClubPointsQueryService', () => {
     });
 
     it('空数据时汇总均为 0', async () => {
-      prismaService.marketingPointsRecord.aggregate
-        .mockResolvedValueOnce({ _sum: { amount: null } })
-        .mockResolvedValueOnce({ _sum: { amount: null } });
+      prismaService.$queryRaw.mockResolvedValueOnce([
+        { totalEarned: 0, totalRedeemed: 0 },
+      ]);
 
       const result = await service.calculateSummary(11, 98);
 

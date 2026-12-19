@@ -18,6 +18,7 @@ describe('PulseDashboardOverviewService', () => {
     store: {
       findMany: jest.fn(),
     },
+    $queryRaw: jest.fn(),
   };
 
   const refreshableCache = {
@@ -27,6 +28,8 @@ describe('PulseDashboardOverviewService', () => {
   const dashboardAggregatorService = {
     aggregateSales: jest.fn(),
     aggregateCosts: jest.fn(),
+    aggregateSalesWithCompare: jest.fn(),
+    aggregateCostsWithCompare: jest.fn(),
     aggregateSalesByStore: jest.fn(),
     aggregateCostsByStore: jest.fn(),
   };
@@ -55,6 +58,7 @@ describe('PulseDashboardOverviewService', () => {
   beforeEach(async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-05-30T12:00:00.000Z'));
     jest.clearAllMocks();
+    prismaService.$queryRaw.mockResolvedValue([]);
     refreshableCache.getOrLoadRefreshableJson.mockImplementation(
       async ({ loadValue }: { loadValue: () => Promise<unknown> }) =>
         loadValue(),
@@ -145,28 +149,30 @@ describe('PulseDashboardOverviewService', () => {
       ownerId: 301,
       ownerName: '张三',
     });
-    dashboardAggregatorService.aggregateSales
-      .mockResolvedValueOnce({
+    dashboardAggregatorService.aggregateSalesWithCompare.mockResolvedValue({
+      current: {
         totalRevenue: 1000,
         totalProfit: 300,
         orderCount: 12,
-      })
-      .mockResolvedValueOnce({
+      },
+      compare: {
         totalRevenue: 800,
         totalProfit: 200,
         orderCount: 10,
-      });
-    dashboardAggregatorService.aggregateCosts
-      .mockResolvedValueOnce(650)
-      .mockResolvedValueOnce(500);
-    prismaService.saleOrder.findMany.mockResolvedValue([
+      },
+    });
+    dashboardAggregatorService.aggregateCostsWithCompare.mockResolvedValue({
+      current: 650,
+      compare: 500,
+    });
+    prismaService.$queryRaw.mockResolvedValue([
       {
+        bucketMs: Date.parse('2026-05-30T09:00:00.000Z'),
         totalRevenue: 500,
-        date: new Date('2026-05-30T09:00:00.000Z'),
       },
       {
+        bucketMs: Date.parse('2026-05-30T18:00:00.000Z'),
         totalRevenue: 500,
-        date: new Date('2026-05-30T18:00:00.000Z'),
       },
     ]);
 
@@ -190,8 +196,13 @@ describe('PulseDashboardOverviewService', () => {
         ttlSeconds: 20,
       }),
     );
-    expect(dashboardAggregatorService.aggregateSales).toHaveBeenCalledTimes(2);
-    expect(dashboardAggregatorService.aggregateCosts).toHaveBeenCalledTimes(2);
+    // 环比与当期在同一条 SQL 内取回，只各调用一次
+    expect(
+      dashboardAggregatorService.aggregateSalesWithCompare,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      dashboardAggregatorService.aggregateCostsWithCompare,
+    ).toHaveBeenCalledTimes(1);
   });
 
   it('getAnalysis 会把子账号标识透传给经营分析，避免被会员历史窗口裁剪', async () => {

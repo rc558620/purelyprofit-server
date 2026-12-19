@@ -23,8 +23,10 @@ import { RedisService } from '../src/redis/redis.service';
 import { AccessControlService } from '../src/purely-profit/access-control/access-control.service';
 import { PermissionsGuard } from '../src/purely-profit/access-control/guards/permissions.guard';
 import { AuthBanGuardService } from '../src/purely-profit/auth/auth-ban-guard.service';
+import { AuthLastActiveService } from '../src/purely-profit/auth/auth-last-active.service';
 import { AuthMembershipResolverService } from '../src/purely-profit/auth/auth-membership-resolver.service';
 import { AuthSessionService } from '../src/purely-profit/auth/auth-session.service';
+import { AuthValidateContextService } from '../src/purely-profit/auth/auth-validate-context.service';
 import { JwtAuthGuard } from '../src/purely-profit/auth/guards/jwt-auth.guard';
 import { JwtStrategy } from '../src/purely-profit/auth/strategies/jwt.strategy';
 import { FinanceCashFlowService } from '../src/purely-profit/finance/finance-cash-flow.service';
@@ -248,6 +250,21 @@ export async function bootstrapCursorHttpApp(): Promise<void> {
     isSessionActive: jest.fn(),
   };
   const redisService = { getJson: jest.fn(), setJson: jest.fn() };
+  const authValidateContextService = {
+    load: jest.fn(
+      async (payload: { sub: number; sid?: string }): Promise<unknown> => {
+        await authBanGuardService.ensureUserNotBanned(payload.sub);
+        const user = await redisService.getJson();
+        return {
+          user,
+          currentTokenVersion: await authSessionService.getTokenVersion(
+            payload.sub,
+          ),
+          sessionActive: true,
+        };
+      },
+    ),
+  };
 
   const moduleRef: TestingModule = await Test.createTestingModule({
     imports: [PassportModule.register({ defaultStrategy: 'jwt' })],
@@ -285,6 +302,14 @@ export async function bootstrapCursorHttpApp(): Promise<void> {
         useValue: authMembershipResolverService,
       },
       { provide: AuthSessionService, useValue: authSessionService },
+      {
+        provide: AuthValidateContextService,
+        useValue: authValidateContextService,
+      },
+      {
+        provide: AuthLastActiveService,
+        useValue: { touch: jest.fn() },
+      },
       {
         provide: ConfigService,
         useValue: {

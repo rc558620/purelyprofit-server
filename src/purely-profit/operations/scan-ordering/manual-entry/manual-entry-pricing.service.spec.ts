@@ -24,11 +24,13 @@ describe('ManualEntryPricingService.calculateAmounts', () => {
   const service = new ManualEntryPricingService({} as PrismaService);
 
   it('券面小于商品合计：优惠为券面，应付为差额', () => {
-    expect(service.calculateAmounts(buildItems(10000), 'platform', 66)).toEqual({
-      itemsTotalCents: 10000,
-      discountCents: 6600,
-      payableCents: 3400,
-    });
+    expect(service.calculateAmounts(buildItems(10000), 'platform', 66)).toEqual(
+      {
+        itemsTotalCents: 10000,
+        discountCents: 6600,
+        payableCents: 3400,
+      },
+    );
   });
 
   it('券面大于商品合计：优惠封顶为商品合计，应付为 0（不找零）', () => {
@@ -40,7 +42,9 @@ describe('ManualEntryPricingService.calculateAmounts', () => {
   });
 
   it('未录入券面：优惠为 0，应付为商品合计', () => {
-    expect(service.calculateAmounts(buildItems(3400), 'platform', undefined)).toEqual({
+    expect(
+      service.calculateAmounts(buildItems(3400), 'platform', undefined),
+    ).toEqual({
       itemsTotalCents: 3400,
       discountCents: 0,
       payableCents: 3400,

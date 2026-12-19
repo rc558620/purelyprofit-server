@@ -31,11 +31,17 @@ describe('PurchasesIdempotencyService', () => {
   });
 
   it('hashRequest 对相同内容稳定、对不同内容不一致', () => {
-    const base = { storeId: 18, dto: { items: [{ productId: 1, quantity: 2 }] } };
+    const base = {
+      storeId: 18,
+      dto: { items: [{ productId: 1, quantity: 2 }] },
+    };
 
     expect(service.hashRequest(base)).toBe(service.hashRequest({ ...base }));
     expect(service.hashRequest(base)).not.toBe(
-      service.hashRequest({ ...base, dto: { items: [{ productId: 1, quantity: 3 }] } }),
+      service.hashRequest({
+        ...base,
+        dto: { items: [{ productId: 1, quantity: 3 }] },
+      }),
     );
   });
 

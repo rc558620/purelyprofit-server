@@ -124,7 +124,9 @@ const readTrimmedMetaText = (value: unknown): string | null =>
   typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
 
 /** 提取手工补录元数据对象（非对象统一按 null 处理）。 */
-const readManualEntryMeta = (metadata: unknown): Record<string, unknown> | null =>
+const readManualEntryMeta = (
+  metadata: unknown,
+): Record<string, unknown> | null =>
   metadata && typeof metadata === 'object'
     ? (metadata as Record<string, unknown>)
     : null;

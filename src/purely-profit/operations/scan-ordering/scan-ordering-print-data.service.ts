@@ -74,7 +74,8 @@ export class ScanOrderingPrintDataService {
     });
     if (!order) throw new NotFoundException('扫码点餐订单不存在');
     const cents = (value: number): string => (value / 100).toFixed(2);
-    const manualEntryMetadata = await this.resolvePrintManualEntryMetadata(order);
+    const manualEntryMetadata =
+      await this.resolvePrintManualEntryMetadata(order);
     const receiptTitle =
       resolveManualEntryChannelLabel(
         Boolean(order.manualEntry),
@@ -122,12 +123,10 @@ export class ScanOrderingPrintDataService {
    * 补全打印用录单元数据：历史纯利宝团购单未固化优惠拆解时，
    * 按绑定的购券订单回查 breakdownItems，保证会员等级折扣等优惠行在小票可展示。
    */
-  private async resolvePrintManualEntryMetadata(
-    order: {
-      manualEntry?: boolean | null;
-      manualEntryMetadata?: unknown;
-    },
-  ): Promise<unknown> {
+  private async resolvePrintManualEntryMetadata(order: {
+    manualEntry?: boolean | null;
+    manualEntryMetadata?: unknown;
+  }): Promise<unknown> {
     const metadata = order.manualEntryMetadata;
     if (!order.manualEntry || !metadata || typeof metadata !== 'object') {
       return metadata;
@@ -135,7 +134,10 @@ export class ScanOrderingPrintDataService {
     const meta = metadata as Record<string, unknown>;
     if (Array.isArray(meta.voucherDiscountItems)) return metadata;
     const voucherOrderId = meta.voucherOrderId;
-    if (typeof voucherOrderId !== 'number' || !Number.isFinite(voucherOrderId)) {
+    if (
+      typeof voucherOrderId !== 'number' ||
+      !Number.isFinite(voucherOrderId)
+    ) {
       return metadata;
     }
     const voucherOrder = await this.prisma.clubVoucherOrder.findUnique({

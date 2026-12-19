@@ -167,7 +167,9 @@ describe('EscPosTicketBuilder', () => {
       storeName: '测试门店',
       title: '扫码点餐订单',
       orderNo: '#M-20261217-024',
-      items: [{ name: '宫保鸡丁', quantity: 1, payableLineAmount: 26, specs: [] }],
+      items: [
+        { name: '宫保鸡丁', quantity: 1, payableLineAmount: 26, specs: [] },
+      ],
       originalAmount: '26.00',
       discountAmount: 5.2,
       payableAmount: '20.80',

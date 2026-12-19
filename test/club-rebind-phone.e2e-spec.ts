@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { ClubAuthQuotaGateService } from '../src/purely-club/auth/club-auth-quota-gate.service';
 import { ClubAuthService } from '../src/purely-club/auth/club-auth.service';
 import { ClubWechatAuthService } from '../src/purely-club/auth/club-wechat-auth.service';
 import { ClubStoreAccessService } from '../src/purely-club/stores/club-store-access.service';
@@ -11,6 +12,7 @@ import { AuthCodeVerifyService } from '../src/purely-profit/auth/auth-code-verif
 import { AuthAccountLookupService } from '../src/purely-profit/auth/auth-account-lookup.service';
 import { AuthSessionService } from '../src/purely-profit/auth/auth-session.service';
 import { ClubPhoneBindService } from '../src/purely-club/auth/club-phone-bind.service';
+import { ClubPhoneRebindProfilesService } from '../src/purely-club/auth/club-phone-rebind-profiles.service';
 import { ClubPhoneRebindService } from '../src/purely-club/auth/club-phone-rebind.service';
 import { NewCustomerQuotaService } from '../src/purely-profit/member/new-customer-quota/new-customer-quota.service';
 import { ClubCurrentStoreContextService } from '../src/purely-club/stores/club-current-store-context.service';
@@ -36,6 +38,7 @@ describe('rebindPhone 档案同步 (e2e, real database)', () => {
   const createdUserIds: number[] = [];
   const createdMemberIds: number[] = [];
   const createdCustomerIds: number[] = [];
+  const createdStoreIds: number[] = [];
 
   const configService = {
     get: (key: string): unknown => {
@@ -118,6 +121,7 @@ describe('rebindPhone 档案同步 (e2e, real database)', () => {
         // 换绑逻辑已抽到 ClubPhoneRebindService，本用例需要真实实现才能在
         // 真实数据库上验证 Member / MarketingCustomer 档案同步
         ClubPhoneRebindService,
+        ClubPhoneRebindProfilesService,
         // 以下依赖仅用于满足 ClubAuthService 构造器注入，rebindPhone 链路不会调用
         {
           provide: ClubPhoneBindService,
@@ -142,6 +146,15 @@ describe('rebindPhone 档案同步 (e2e, real database)', () => {
         {
           provide: ClubCurrentStoreContextService,
           useValue: { getCurrentStore: jest.fn().mockResolvedValue({ id: 1 }) },
+        },
+        {
+          provide: ClubAuthQuotaGateService,
+          useValue: {
+            getStatus: jest.fn().mockResolvedValue({}),
+            resolveBoundUserId: jest.fn().mockResolvedValue(1),
+            assertAvailableForBind: jest.fn().mockResolvedValue(null),
+            consumeForNewCustomer: jest.fn().mockResolvedValue(undefined),
+          },
         },
       ],
     }).compile();
@@ -177,23 +190,39 @@ describe('rebindPhone 档案同步 (e2e, real database)', () => {
         where: { id: { in: createdCustomerIds } },
       });
     }
+    if (createdStoreIds.length > 0) {
+      await prisma.store.deleteMany({
+        where: { id: { in: createdStoreIds } },
+      });
+    }
     if (createdUserIds.length > 0) {
       await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
     }
     await moduleFixture?.close();
   });
 
+  /** 自建探针门店（+ owner），让用例不依赖库里已有数据，用例结束后统一清理 */
   async function requireStoreIds(count: number): Promise<number[]> {
-    const stores = await prisma.store.findMany({
-      where: { deletedAt: null },
-      orderBy: { id: 'asc' },
-      take: count,
-      select: { id: true },
-    });
-    if (stores.length < count) {
-      throw new Error(`e2e 需要数据库中至少存在 ${count} 个门店`);
+    const ids: number[] = [];
+    for (let index = 0; index < count; index += 1) {
+      const suffix = `${Date.now()}-${index}-${randomUUID()}`;
+      const owner = await prisma.user.create({
+        data: { email: `e2e-rebind-owner-${suffix}@test.local`, password: 'x' },
+        select: { id: true },
+      });
+      createdUserIds.push(owner.id);
+      const store = await prisma.store.create({
+        data: {
+          name: `E2E换绑门店${suffix}`,
+          ownerId: owner.id,
+          businessMode: 'general',
+        },
+        select: { id: true },
+      });
+      createdStoreIds.push(store.id);
+      ids.push(store.id);
     }
-    return stores.map((store) => store.id);
+    return ids;
   }
 
   /** 造一个已绑手机号的 club 用户 */

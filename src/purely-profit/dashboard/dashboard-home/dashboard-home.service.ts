@@ -110,12 +110,16 @@ export class DashboardHomeService {
      * 周期缓存仍在 TTL 内，只靠前端隐藏「本月/今年」按钮拦不住直接构造的请求。
      * 校验拒绝而不是裁剪，是为了避免返回「区间被截断、标签仍写今年」的误导数据。
      */
-    await assertPeriodReadableByMembership(this.platformMembershipAccessService, {
-      storeId,
-      period,
-      now,
-      callerIsSubAccount: user.currentMembership?.subjectType === 'sub_account',
-    });
+    await assertPeriodReadableByMembership(
+      this.platformMembershipAccessService,
+      {
+        storeId,
+        period,
+        now,
+        callerIsSubAccount:
+          user.currentMembership?.subjectType === 'sub_account',
+      },
+    );
 
     // 预估门店与真实门店一致（绝大多数请求）：直接用并行取到的缓存。
     if (storeId === preliminaryStoreId) {

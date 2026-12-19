@@ -14,6 +14,7 @@ import {
   SPACE_OPEN_BLOCKED_MESSAGE,
 } from '../src/purely-profit/member/platform-membership/membership-downgrade.messages';
 import { MANUAL_ENTRY_DAILY_LIMIT } from '../src/purely-profit/member/platform-membership/membership-downgrade.constants';
+import { ClubScanOrderingCartQueryService } from '../src/purely-club/scan-ordering/club-scan-ordering-cart-query.service';
 import { ClubScanOrderingCartService } from '../src/purely-club/scan-ordering/club-scan-ordering-cart.service';
 
 /**
@@ -122,6 +123,7 @@ describe('会员到期限制 (e2e, real database)', () => {
         { provide: RedisService, useValue: redisService },
         PrismaService,
         MembershipDowngradeService,
+        ClubScanOrderingCartQueryService,
         ClubScanOrderingCartService,
       ],
     });

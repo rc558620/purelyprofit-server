@@ -70,9 +70,7 @@ describe('PulseGrowthEarningsService', () => {
    */
   function mockRefreshableCache(cacheHitValue: unknown = null) {
     refreshableCache.getOrLoadRefreshableJson.mockImplementation(
-      async (options: {
-        loadValue: () => Promise<unknown>;
-      }) => {
+      async (options: { loadValue: () => Promise<unknown> }) => {
         if (cacheHitValue !== null) {
           return cacheHitValue;
         }

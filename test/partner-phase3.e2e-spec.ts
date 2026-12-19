@@ -274,6 +274,7 @@ describe('Partner Phase 3 controllers (e2e)', () => {
         accountNo: '13800138000',
         accountName: '张三',
       },
+      undefined,
     );
   });
 

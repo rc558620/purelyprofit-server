@@ -66,6 +66,7 @@ describe('开台 vs 删除空间 并发（真实库）', () => {
 
   const commerceAccessService = {
     ensureCanAccessStore: jest.fn().mockResolvedValue(undefined),
+    canAccessStoreWithPermission: jest.fn().mockResolvedValue(true),
     findOperatorStaffIdForStore: jest.fn().mockResolvedValue(null),
   };
   const reservationsStateService = {

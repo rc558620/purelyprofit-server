@@ -20,6 +20,7 @@ describe('SessionBootstrapService', () => {
     storeMembershipOrder: {
       findFirst: jest.fn(),
     },
+    $queryRaw: jest.fn(),
   };
 
   const pulseStoreContextService = {
@@ -50,6 +51,7 @@ describe('SessionBootstrapService', () => {
   beforeEach(async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-05-21T12:00:00.000Z'));
     jest.clearAllMocks();
+    prismaService.$queryRaw.mockResolvedValue([]);
     refreshableCache.getOrLoadRefreshableJson.mockImplementation(
       async ({ loadValue }: { loadValue: () => Promise<unknown> }) =>
         loadValue(),
@@ -146,13 +148,14 @@ describe('SessionBootstrapService', () => {
       },
       source: 'selected',
     });
-    prismaService.storeMembershipProfile.findUnique.mockResolvedValue({
-      currentPlanId: 'quarterly',
-      expiresAt: new Date('2026-05-25T00:00:00.000Z'),
-    });
-    prismaService.storeMembershipOrder.findFirst.mockResolvedValue({
-      planName: '季度会员',
-    });
+    prismaService.$queryRaw.mockResolvedValue([
+      {
+        currentPlanId: 'quarterly',
+        startsAt: null,
+        expiresAt: new Date('2026-05-25T00:00:00.000Z'),
+        planName: '季度会员',
+      },
+    ]);
     sessionNotificationService.countUnreadNotifications.mockResolvedValue(9);
 
     await expect(service.bootstrap(user)).resolves.toEqual({
@@ -183,25 +186,13 @@ describe('SessionBootstrapService', () => {
     expect(pulseStoreContextService.resolveTargetStore).toHaveBeenCalledWith(
       user,
     );
-    expect(
-      prismaService.storeMembershipProfile.findUnique,
-    ).toHaveBeenCalledWith({
-      where: { storeId: 18 },
-      select: {
-        currentPlanId: true,
-        startsAt: true,
-        expiresAt: true,
-      },
-    });
-    expect(prismaService.storeMembershipOrder.findFirst).toHaveBeenCalledWith({
-      where: {
-        storeId: 18,
-        status: 'paid',
-        planId: 'quarterly',
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { planName: true },
-    });
+    // 会籍摘要走单条 LATERAL JOIN：profile + 当前套餐最近一笔已支付订单的 planName
+    const rawCall = prismaService.$queryRaw.mock.calls[0] as unknown[];
+    const membershipSql = (rawCall[0] as TemplateStringsArray).join(' ');
+    expect(membershipSql).toContain('store_membership_profiles');
+    expect(membershipSql).toContain('store_membership_orders');
+    expect(membershipSql).toContain("status = 'paid'");
+    expect(rawCall.slice(1)).toEqual([18]);
     expect(
       sessionNotificationService.countUnreadNotifications,
     ).toHaveBeenCalledWith(18);

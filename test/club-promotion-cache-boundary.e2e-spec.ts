@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { RedisReadPrefetchService } from '../src/redis/redis-read-prefetch.service';
 import { RedisService } from '../src/redis/redis.service';
 import {
   buildClubPromotionsCacheKey,
@@ -145,6 +146,7 @@ describe('C 端活动缓存边界语义 (e2e, real database + real redis)', () =
         { provide: ConfigService, useValue: configService },
         PrismaService,
         RedisService,
+        RedisReadPrefetchService,
         ClubPromotionRepository,
         ClubPromotionsService,
       ],
@@ -197,10 +199,11 @@ describe('C 端活动缓存边界语义 (e2e, real database + real redis)', () =
     expect(before).toHaveLength(1);
     const ttl = await ttlOf(buildClubPromotionsCacheKey(storeId));
     expect(ttl).toBeGreaterThan(0);
-    expect(ttl).toBeLessThanOrEqual(2);
+    // TTL 口径为 clamp(边界剩余秒数, 5, 60)：2s 后的边界被钳制到下限 5s
+    expect(ttl).toBeLessThanOrEqual(5);
 
     // 不手动删 key：等 Redis 自然过期 + 时间越过 endAt
-    await sleep(2_600);
+    await sleep(5_300);
 
     const after = await repository.loadActivePromotions(storeId);
     expect(after).toEqual([]);
@@ -220,9 +223,10 @@ describe('C 端活动缓存边界语义 (e2e, real database + real redis)', () =
     expect(before).toEqual([]);
     const ttl = await ttlOf(buildClubPromotionsCacheKey(storeId));
     expect(ttl).toBeGreaterThan(0);
-    expect(ttl).toBeLessThanOrEqual(2);
+    // 开始边界同样受 5s 下限钳制：缓存最多滞后到点后 5s
+    expect(ttl).toBeLessThanOrEqual(5);
 
-    await sleep(2_600);
+    await sleep(5_300);
 
     const after = await repository.loadActivePromotions(storeId);
     expect(after).toHaveLength(1);

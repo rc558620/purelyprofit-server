@@ -1321,10 +1321,12 @@ describe('ClubOrdersService', () => {
     prismaService.marketingConsumption.findFirst.mockResolvedValueOnce({
       paymentTransactionId: 'wx-original',
     });
-    clubOrderDraftsService.markPaid.mockImplementationOnce(async (saved) => ({
-      ...saved,
-      status: 'paid',
-    }));
+    clubOrderDraftsService.markPaid.mockImplementationOnce((saved) =>
+      Promise.resolve({
+        ...saved,
+        status: 'paid',
+      }),
+    );
 
     await expect(
       service.confirmOrderPaidByCallback(draft.orderNo, {

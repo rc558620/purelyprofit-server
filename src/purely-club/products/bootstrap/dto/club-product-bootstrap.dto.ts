@@ -33,7 +33,10 @@ export class ClubProductBootstrapResponseDto {
   })
   storeId: number;
 
-  @ApiProperty({ example: '示例门店', description: '当前门店名称（套餐详情展示使用门店）' })
+  @ApiProperty({
+    example: '示例门店',
+    description: '当前门店名称（套餐详情展示使用门店）',
+  })
   storeName: string;
 
   @ApiPropertyOptional({

@@ -6,8 +6,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AuthBanGuardService } from '../src/purely-profit/auth/auth-ban-guard.service';
+import { AuthLastActiveService } from '../src/purely-profit/auth/auth-last-active.service';
 import { AuthMembershipResolverService } from '../src/purely-profit/auth/auth-membership-resolver.service';
 import { AuthSessionService } from '../src/purely-profit/auth/auth-session.service';
+import { AuthValidateContextService } from '../src/purely-profit/auth/auth-validate-context.service';
 import { ClubJwtAuthGuard } from '../src/purely-profit/auth/guards/jwt-auth.guard';
 import {
   type AuthenticatedUser,
@@ -40,6 +42,7 @@ describe('Club member profile routes (e2e)', () => {
 
   const authSessionService = {
     getTokenVersion: jest.fn(),
+    isSessionActive: jest.fn().mockResolvedValue(true),
   };
 
   // JwtStrategy 鉴权时会读用户缓存（getJson），未命中再回库并回填（setJson）。
@@ -47,6 +50,26 @@ describe('Club member profile routes (e2e)', () => {
   const redisService = {
     getJson: jest.fn().mockResolvedValue(null),
     setJson: jest.fn().mockResolvedValue('OK'),
+  };
+
+  const authValidateContextService = {
+    load: jest.fn(
+      async (payload: { sub: number; sid?: string }): Promise<unknown> => {
+        await authBanGuardService.ensureUserNotBanned(payload.sub);
+        const user = await prismaService.user.findUnique({
+          where: { id: payload.sub },
+        });
+        return {
+          user,
+          currentTokenVersion: await authSessionService.getTokenVersion(
+            payload.sub,
+          ),
+          sessionActive: payload.sid
+            ? await authSessionService.isSessionActive(payload.sub, payload.sid)
+            : true,
+        };
+      },
+    ),
   };
 
   const clubMemberService = {
@@ -102,6 +125,14 @@ describe('Club member profile routes (e2e)', () => {
         {
           provide: AuthSessionService,
           useValue: authSessionService,
+        },
+        {
+          provide: AuthValidateContextService,
+          useValue: authValidateContextService,
+        },
+        {
+          provide: AuthLastActiveService,
+          useValue: { touch: jest.fn() },
         },
         {
           provide: ConfigService,

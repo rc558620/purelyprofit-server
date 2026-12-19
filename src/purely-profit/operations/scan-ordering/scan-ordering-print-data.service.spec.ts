@@ -215,7 +215,11 @@ describe('ScanOrderingPrintDataService', () => {
     ],
     [
       '第三方外卖取选中渠道标题',
-      { diningMode: 'platform', paymentMethod: 'platform', sourceChannel: 'meituan' },
+      {
+        diningMode: 'platform',
+        paymentMethod: 'platform',
+        sourceChannel: 'meituan',
+      },
       '美团外卖',
     ],
   ])('%s', async (_name, metadata, expectedTitle) => {

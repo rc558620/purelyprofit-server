@@ -10,12 +10,14 @@ import { ScanOrderingRefundService } from '../src/purely-club/scan-ordering/scan
 import { ScanOrderingPickupNumberService } from '../src/purely-club/scan-ordering/scan-ordering-pickup-number.service';
 import { ScanOrderingSaleOrderBridgeService } from '../src/purely-club/scan-ordering/scan-ordering-sale-order-bridge.service';
 import { ClubScanOrderingPaymentService } from '../src/purely-club/scan-ordering/club-scan-ordering-payment.service';
+import { ClubScanOrderingPaymentAnomalyService } from '../src/purely-club/scan-ordering/club-scan-ordering-payment-anomaly.service';
 import { ClubScanOrderingMarketingCustomerService } from '../src/purely-club/scan-ordering/club-scan-ordering-marketing-customer.service';
 import { CommerceAccessService } from '../src/purely-profit/commerce/commerce-access.service';
 import { InventoryService } from '../src/purely-profit/goods/inventory/inventory.service';
 import { CacheInvalidatorService } from '../src/redis/invalidator';
 import { SalesRecordService } from '../src/purely-profit/operations/sales-record/sales-record.service';
 import { SalesRecordReadService } from '../src/purely-profit/operations/sales-record/sales-record-read.service';
+import { SalesRecordIdempotencyService } from '../src/purely-profit/operations/sales-record/sales-record-idempotency.service';
 import { SalesRecordWriteService } from '../src/purely-profit/operations/sales-record/sales-record-write.service';
 import { SalesRecordCreateFlowService } from '../src/purely-profit/operations/sales-record/sales-record-create-flow.service';
 import { SalesRecordItemPreparationService } from '../src/purely-profit/operations/sales-record/sales-record-item-preparation.service';
@@ -26,9 +28,14 @@ import { ScanOrderingRefundStockRestoreService } from '../src/purely-profit/oper
 import { ScanOrderingOrderRefundHandlingService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-order-refund.service';
 import { ScanOrderingOrderRejectService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-order-reject.service';
 import { ScanOrderingOrderRefundWechatService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-order-refund-wechat.service';
+import { ScanOrderingOrderRefundWechatChannelService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-order-refund-wechat-channel.service';
+import { ScanOrderingOrderRefundWechatSettlementService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-order-refund-wechat-settlement.service';
+import { ScanOrderingOrderRefundWechatRetryService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-order-refund-wechat-retry.service';
+import { AlertService } from '../src/shared/alert/alert.service';
 import { ScanOrderingRefundTransitionService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-refund-transition.service';
 import { ScanOrderingRefundRealtimeService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-refund-realtime.service';
 import { ScanOrderingVoucherRevocationService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-voucher-revocation.service';
+import { ScanOrderingUnpaidOrderClosureService } from '../src/purely-club/scan-ordering/scan-ordering-unpaid-order-closure.service';
 import { ScanOrderingOrderTransitionEngineService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-order-transition.service';
 import { ScanOrderingOrderStockService } from '../src/purely-profit/operations/scan-ordering/scan-ordering-order-stock.service';
 import { MembershipDowngradeService } from '../src/purely-profit/member/platform-membership/membership-downgrade.service';
@@ -134,6 +141,7 @@ describe('ScanOrdering → SaleOrder bridge (e2e, real database)', () => {
         PrismaService,
         SalesRecordItemPreparationService,
         SalesRecordCreateFlowService,
+        SalesRecordIdempotencyService,
         SalesRecordWriteService,
         SalesRecordPreviewService,
         { provide: SalesRecordReadService, useValue: {} },
@@ -144,11 +152,20 @@ describe('ScanOrdering → SaleOrder bridge (e2e, real database)', () => {
         ScanOrderingOrderRefundHandlingService,
         ScanOrderingOrderRejectService,
         ScanOrderingOrderRefundWechatService,
+        ScanOrderingOrderRefundWechatChannelService,
+        ScanOrderingOrderRefundWechatSettlementService,
+        ScanOrderingOrderRefundWechatRetryService,
+        {
+          provide: AlertService,
+          useValue: { send: jest.fn().mockResolvedValue(undefined) },
+        },
         ScanOrderingRefundTransitionService,
         ScanOrderingRefundRealtimeService,
         ScanOrderingOrderTransitionEngineService,
         ScanOrderingOrderStockService,
+        ScanOrderingUnpaidOrderClosureService,
         ClubScanOrderingPaymentService,
+        ClubScanOrderingPaymentAnomalyService,
         ClubScanOrderingMarketingCustomerService,
         { provide: InventoryService, useValue: inventoryService },
         { provide: CacheInvalidatorService, useValue: cacheInvalidatorService },
@@ -215,6 +232,8 @@ describe('ScanOrdering → SaleOrder bridge (e2e, real database)', () => {
       await prisma.scanOrderingMenuProduct.deleteMany({ where: { storeId } });
       await prisma.scanOrderingMenuCategory.deleteMany({ where: { storeId } });
       await prisma.scanOrderingTable.deleteMany({ where: { storeId } });
+      // 接单实扣会写库存扣减流水（inventory_adjustment_logs.product_id 外键）
+      await prisma.inventoryAdjustmentLog.deleteMany({ where: { storeId } });
       await prisma.product.deleteMany({ where: { storeId } });
       await prisma.store.deleteMany({ where: { id: storeId } });
     }
@@ -604,25 +623,23 @@ describe('ScanOrdering → SaleOrder bridge (e2e, real database)', () => {
       callbackReceivedAtMs: Date.now(),
     });
 
-    // 模拟下单时的库存预留（与 club-scan-ordering-order.service 语义一致）
-    const alphaMenu = await prisma.scanOrderingMenuProduct.findUniqueOrThrow({
-      where: { id: seed.products.alpha.menuProductId },
-    });
+    // 模拟下单时库存预留 + 接单时实扣（与建单预留 / acceptOrder 语义一致）：
+    // 未接单退款只释放 reservedQuantity，已接单退款才恢复实扣库存
     await prisma.scanOrderingMenuProduct.update({
       where: { id: seed.products.alpha.menuProductId },
-      data: {
-        stockQuantity: (alphaMenu.stockQuantity ?? 0) - 1,
-        salesCount: alphaMenu.salesCount + 1,
-        version: { increment: 1 },
-      },
+      data: { reservedQuantity: { increment: 1 }, version: { increment: 1 } },
     });
-    await prisma.product.update({
-      where: { id: seed.products.alpha.productId },
-      data: { stock: { decrement: 1 } },
+    const paidOrder = await prisma.scanOrders.findUniqueOrThrow({
+      where: { id: orderId },
     });
+    await transitionService.acceptOrder(
+      merchantUser,
+      orderId,
+      paidOrder.version,
+    );
 
     // 进入退款流程
-    const paidOrder = await prisma.scanOrders.findUniqueOrThrow({
+    const acceptedOrder = await prisma.scanOrders.findUniqueOrThrow({
       where: { id: orderId },
     });
     await prisma.scanOrders.update({
@@ -633,7 +650,7 @@ describe('ScanOrdering → SaleOrder bridge (e2e, real database)', () => {
     await refundHandlingService.completeRefund(
       merchantUser,
       orderId,
-      paidOrder.version,
+      acceptedOrder.version,
       {
         refundNo: `refund-no-${nextSeq()}`,
         refundId: `refund-id-${nextSeq()}`,

@@ -14,6 +14,9 @@ const PROFIT_EMAIL = `profit_phone_${INVITEE_PHONE}@purelyprofit.local`;
 function buildPrismaMock() {
   const tx = {
     storeMembershipPromoRecord: { updateMany: jest.fn() },
+    storeMemberMetric: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     storePartner: { update: jest.fn() },
     storePartnerBeanLog: { create: jest.fn() },
   };

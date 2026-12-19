@@ -61,9 +61,9 @@ describe('filterDashboardHomeActivitiesByModules', () => {
       { bizType: 'employee_payroll' },
     ];
 
-    expect(filterDashboardHomeActivitiesByModules(activities, ALL_MODULES)).toHaveLength(
-      3,
-    );
+    expect(
+      filterDashboardHomeActivitiesByModules(activities, ALL_MODULES),
+    ).toHaveLength(3);
   });
 
   it('未登记的 bizType 一律保留，避免新增动态被静默隐藏', () => {

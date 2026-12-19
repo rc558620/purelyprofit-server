@@ -240,17 +240,13 @@ export class PulseGrowthAdminQueryService {
    * - 开发者：`{ owner: { email: { notIn: [...] } } }` → `AND u.email NOT IN (...)`
    *   或 `{ id: { lt: 0 } }`（未配置排除邮箱）→ `AND s.id < 0`（不返回任何行）
    */
-  private buildStoreWhereSql(
-    storeWhere: Prisma.StoreWhereInput,
-  ): Prisma.Sql {
+  private buildStoreWhereSql(storeWhere: Prisma.StoreWhereInput): Prisma.Sql {
     if (
       typeof storeWhere === 'object' &&
       storeWhere !== null &&
       'id' in storeWhere
     ) {
-      const idCondition = storeWhere.id as
-        | number
-        | { lt?: number };
+      const idCondition = storeWhere.id as number | { lt?: number };
       if (typeof idCondition === 'number') {
         return Prisma.sql`AND s.id = ${idCondition}`;
       }

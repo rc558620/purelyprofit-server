@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { RedisReadPrefetchService } from '../src/redis/redis-read-prefetch.service';
 import { RedisService } from '../src/redis/redis.service';
 import {
   buildClubPromotionListCacheKey,
@@ -329,6 +330,7 @@ describe('C 端首页等级配置单次读取 (e2e, real database + real redis)'
         { provide: ClubMemberTransactionsService, useValue: {} },
         PrismaService,
         RedisService,
+        RedisReadPrefetchService,
         ClubMemberProfileService,
         ClubMemberLevelsService,
         ClubMemberService,

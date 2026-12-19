@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { RedisService } from '../src/redis/redis.service';
 import { ClubScanOrderingMarketingCustomerService } from '../src/purely-club/scan-ordering/club-scan-ordering-marketing-customer.service';
 import { ClubOrderPromotionsService } from '../src/purely-club/orders/club-order-promotions.service';
 import { ClubMemberProfileService } from '../src/purely-club/member/member-profile/club-member-profile.service';
@@ -108,6 +109,13 @@ describe('扫码点餐预览只读顾客档案 (e2e, real database)', () => {
         },
         { provide: ClubMemberProfileService, useValue: {} },
         { provide: ClubMemberLevelsService, useValue: {} },
+        {
+          provide: RedisService,
+          useValue: {
+            get: jest.fn().mockResolvedValue(null),
+            set: jest.fn().mockResolvedValue('OK'),
+          },
+        },
       ],
     }).compile();
 

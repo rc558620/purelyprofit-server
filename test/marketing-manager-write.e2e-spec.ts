@@ -27,6 +27,7 @@ import {
 import { PermissionsGuard } from '../src/purely-profit/access-control/guards/permissions.guard';
 import { SubAccountBlockGuard } from '../src/purely-profit/access-control/guards/sub-account-block.guard';
 import { AuthBanGuardService } from '../src/purely-profit/auth/auth-ban-guard.service';
+import { AuthLastActiveService } from '../src/purely-profit/auth/auth-last-active.service';
 import { AuthMembershipResolverService } from '../src/purely-profit/auth/auth-membership-resolver.service';
 import { AuthSessionService } from '../src/purely-profit/auth/auth-session.service';
 import { AuthValidateContextService } from '../src/purely-profit/auth/auth-validate-context.service';
@@ -184,6 +185,10 @@ describe('Marketing manager write access (e2e)', () => {
           useValue: authMembershipResolverService,
         },
         { provide: AuthSessionService, useValue: authSessionService },
+        {
+          provide: AuthLastActiveService,
+          useValue: { touch: jest.fn() },
+        },
         {
           provide: ConfigService,
           useValue: {

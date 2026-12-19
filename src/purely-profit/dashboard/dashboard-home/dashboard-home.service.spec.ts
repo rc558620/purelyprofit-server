@@ -596,7 +596,6 @@ describe('DashboardHomeService', () => {
       (item) => item.id === 'finance-upcoming-due',
     );
 
-
     expect(upcomingActivity).toBeDefined();
     expect(upcomingActivity!.title).toBe('近期1笔账款即将到期');
     expect(upcomingActivity!.tag).toBe('¥1500');

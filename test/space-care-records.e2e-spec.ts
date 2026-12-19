@@ -415,6 +415,8 @@ describe('Space care records routes (e2e)', () => {
       compareRange: { earliest: null, latest: null },
       technicianLabel: '技师',
       meta: { page: 1, pageSize: 10, total: 0, totalPages: 1 },
+      hasMore: false,
+      nextCursor: null,
     });
     expect(prismaService.careRecord.findMany).not.toHaveBeenCalled();
   });

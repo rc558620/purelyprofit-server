@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
+import { RedisService } from '../../redis/redis.service';
 import { PulseDashboardHomeService } from './dashboard-home.service';
 
 describe('PulseDashboardHomeService', () => {
@@ -32,12 +33,22 @@ describe('PulseDashboardHomeService', () => {
     getOrLoadRefreshableJson: jest.fn(),
   };
 
-  // $queryRaw 现已承载四类查询（合伙人排行 / 营收趋势 / 在线标量 / 在线分桶），
-  // 统一按 SQL 文本分流，避免用例之间相互覆盖。
+  const redisService = {
+    getJson: jest.fn().mockResolvedValue(null),
+    setJson: jest.fn().mockResolvedValue(undefined),
+  };
+
+  // $queryRaw 承载六类查询（合伙人排行 / 营收趋势 / 营收聚合 / 标量统计 /
+  // 活跃合伙人数 / 在线统计），统一按 SQL 文本分流，避免用例之间相互覆盖。
   let partnerTopRows: unknown[] = [];
   let revenueTrendRows: unknown[] = [];
-  let onlineCountRows: unknown[] = [];
-  let onlineBucketRows: unknown[] = [];
+  let revenueAggregateRows: unknown[] = [
+    { previousRevenueTotalCents: 0, revenueTypeCounts: [] },
+  ];
+  let scalarStatsRows: unknown[] = [
+    { totalPartners: 0, pendingApplicationCount: 0, newThisMonthPartners: 0 },
+  ];
+  let onlineStatsRows: unknown[] = [];
 
   const readSqlText = (first: unknown): string => {
     if (typeof first === 'object' && first !== null && 'text' in first) {
@@ -98,24 +109,39 @@ describe('PulseDashboardHomeService', () => {
     jest.clearAllMocks();
     partnerTopRows = [];
     revenueTrendRows = [];
-    onlineCountRows = [];
-    onlineBucketRows = [];
-    prismaService.storeMembershipOrder.aggregate.mockResolvedValue({
-      _sum: { amount: 0 },
+    revenueAggregateRows = [
+      { previousRevenueTotalCents: 0, revenueTypeCounts: [] },
+    ];
+    scalarStatsRows = [
+      { totalPartners: 0, pendingApplicationCount: 0, newThisMonthPartners: 0 },
+    ];
+    onlineStatsRows = [];
+    redisService.getJson.mockResolvedValue(null);
+    prismaService.storeMembershipPromoRecord.aggregate.mockResolvedValue({
+      _count: { _all: 0 },
+      _sum: { chargedAmount: 0 },
     });
-    prismaService.storeMembershipOrder.groupBy.mockResolvedValue([]);
     prismaService.$queryRaw.mockImplementation((first: unknown) => {
       const sqlText = readSqlText(first);
-      if (sqlText.includes('store_partners')) {
+      if (sqlText.includes('latest_partners')) {
         return Promise.resolve(partnerTopRows);
+      }
+      if (sqlText.includes('previousRevenueTotalCents')) {
+        return Promise.resolve(revenueAggregateRows);
       }
       if (sqlText.includes('store_membership_orders')) {
         return Promise.resolve(revenueTrendRows);
       }
-      if (sqlText.includes('FILTER')) {
-        return Promise.resolve(onlineCountRows);
+      if (sqlText.includes('"totalPartners"')) {
+        return Promise.resolve(scalarStatsRows);
       }
-      return Promise.resolve(onlineBucketRows);
+      if (sqlText.includes('active_users')) {
+        return Promise.resolve(onlineStatsRows);
+      }
+      if (sqlText.includes('store_member_metrics')) {
+        return Promise.resolve([{ count: 0 }]);
+      }
+      return Promise.resolve([]);
     });
     refreshableCache.getOrLoadRefreshableJson.mockImplementation(
       async ({ loadValue }: { loadValue: () => Promise<unknown> }) =>
@@ -127,6 +153,7 @@ describe('PulseDashboardHomeService', () => {
         PulseDashboardHomeService,
         { provide: PrismaService, useValue: prismaService },
         { provide: RefreshableCacheService, useValue: refreshableCache },
+        { provide: RedisService, useValue: redisService },
       ],
     }).compile();
 
@@ -169,19 +196,22 @@ describe('PulseDashboardHomeService', () => {
   });
 
   it('getHome 未命中缓存时用 planId 聚合类型分布并按 SQL 聚合 partner 排行', async () => {
-    prismaService.storePartner.count
-      .mockResolvedValueOnce(2)
-      .mockResolvedValueOnce(1)
-      .mockResolvedValueOnce(1);
-    prismaService.storePartnerApplication.count.mockResolvedValue(3);
     revenueTrendRows = [
       { bucketMs: Date.parse('2026-05-28T16:00:00.000Z'), amount: 1000 },
       { bucketMs: Date.parse('2026-05-29T16:00:00.000Z'), amount: 5000 },
     ];
-    prismaService.storeMembershipOrder.groupBy.mockResolvedValue([
-      { planId: 'monthly', _count: { _all: 2 } },
-      { planId: 'quarterly', _count: { _all: 1 } },
-    ]);
+    revenueAggregateRows = [
+      {
+        previousRevenueTotalCents: 0,
+        revenueTypeCounts: [
+          { planId: 'monthly', count: 2 },
+          { planId: 'quarterly', count: 1 },
+        ],
+      },
+    ];
+    scalarStatsRows = [
+      { totalPartners: 2, pendingApplicationCount: 3, newThisMonthPartners: 1 },
+    ];
     partnerTopRows = [
       {
         id: 11,
@@ -202,14 +232,14 @@ describe('PulseDashboardHomeService', () => {
       _count: { _all: 3 },
       _sum: { chargedAmount: 6000 },
     });
-    prismaService.storeMembershipOrder.count.mockResolvedValue(25);
 
     const result = await service.getHome(user, { revenuePeriod: 'month' });
 
-    // 分档统计下推 groupBy，趋势下推 SQL 分桶，不再把订单行读回内存
-    expect(prismaService.storeMembershipOrder.groupBy).toHaveBeenCalledWith(
-      expect.objectContaining({ by: ['planId'] }),
-    );
+    // 类型分布与环比合并为一条聚合 SQL，趋势在 SQL 侧分桶，不再把订单行读回内存
+    const rawSql = serializeRawCalls().join('\n');
+    expect(rawSql).toContain('previousRevenueTotalCents');
+    expect(rawSql).toContain('revenueTypeCounts');
+    expect(rawSql).toContain('bucketMs');
     expect(prismaService.storeMembershipOrder.findMany).not.toHaveBeenCalled();
     expect(prismaService.$queryRaw).toHaveBeenCalled();
     expect(result.partnerTop).toEqual([
@@ -250,19 +280,19 @@ describe('PulseDashboardHomeService', () => {
     // 冻结时间 2026-05-30T12:00Z；上海时区今日起点 = 05-29T16:00Z，昨日起点 = 05-28T16:00Z
     // 趋势窗口 = 最近 10 小时 = [05-30T02:00Z, 05-30T12:00Z)
     // 实时在线窗口 = [05-30T11:50Z, ∞)
-    // 库内已聚合为标量 + 小时桶，这里只验证展示层组装
-    onlineCountRows = [
-      { onlineTotal: 3, onlineClub: 1, todayActive: 6, yesterdayActive: 1 },
+    // 库内一条 CTE 同时聚合出标量与小时桶，这里只验证展示层组装
+    onlineStatsRows = [
+      {
+        onlineTotal: 3,
+        onlineClub: 1,
+        todayActive: 6,
+        yesterdayActive: 1,
+        buckets: [
+          { todayBucket: 10, trendBucket: 0, count: 1 },
+          { todayBucket: 11, trendBucket: 9, count: 4 },
+        ],
+      },
     ];
-    onlineBucketRows = [
-      { todayBucket: 10, trendBucket: 0, count: 1 },
-      { todayBucket: 11, trendBucket: 9, count: 4 },
-    ];
-    prismaService.storePartner.count
-      .mockResolvedValueOnce(0)
-      .mockResolvedValueOnce(0)
-      .mockResolvedValueOnce(0);
-    prismaService.storePartnerApplication.count.mockResolvedValue(0);
     prismaService.storeMembershipPromoRecord.aggregate.mockResolvedValue({
       _count: { _all: 0 },
       _sum: { chargedAmount: 0 },
@@ -403,16 +433,9 @@ describe('PulseDashboardHomeService', () => {
     const rawSql = serializeRawCalls().join('\n');
     expect(rawSql).toContain('2026-05-20T16:00:00.000Z');
     expect(rawSql).toContain('2026-05-21T15:59:59.999Z');
-    expect(prismaService.storeMembershipOrder.aggregate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          createdAt: {
-            gte: new Date('2026-05-19T16:00:00.000Z'),
-            lte: new Date('2026-05-20T15:59:59.999Z'),
-          },
-        }),
-      }),
-    );
+    // 环比窗口（前一天同时刻区间）由聚合 SQL 参数化下推
+    expect(rawSql).toContain('2026-05-19T16:00:00.000Z');
+    expect(rawSql).toContain('2026-05-20T15:59:59.999Z');
     // 自定义日期必须进入缓存键，否则会被同周期的默认查询命中复用
     expect(refreshableCache.getOrLoadRefreshableJson).toHaveBeenCalledWith(
       expect.objectContaining({

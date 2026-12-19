@@ -86,16 +86,12 @@ export class PulseDashboardHomeService {
     const now = new Date();
     const rangePlan = resolveHomeRevenueRangePlan(params, now);
 
-    const data = await loadPulseHomeRawData(
-      this.prisma,
-      this.redisService,
-      {
-        region: params.region,
-        regionCode: params.regionCode,
-        revenueRange: rangePlan,
-        now,
-      },
-    );
+    const data = await loadPulseHomeRawData(this.prisma, this.redisService, {
+      region: params.region,
+      regionCode: params.regionCode,
+      revenueRange: rangePlan,
+      now,
+    });
 
     const { revenueTrend, revenueSummary } = buildHomeRevenueTrend(
       data.revenueTrendRows,

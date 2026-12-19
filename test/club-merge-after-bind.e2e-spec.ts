@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { AuthLegacyOwnerRepairService } from '../src/purely-profit/auth/auth-legacy-owner-repair.service';
+import { ClubAuthQuotaGateService } from '../src/purely-club/auth/club-auth-quota-gate.service';
 import { ClubAuthService } from '../src/purely-club/auth/club-auth.service';
 import { ClubWechatAuthService } from '../src/purely-club/auth/club-wechat-auth.service';
 import { AuthProductAuthService } from '../src/shared/auth/auth-product-auth.service';
@@ -11,6 +13,7 @@ import { AuthAccountLookupService } from '../src/purely-profit/auth/auth-account
 import { AuthSessionService } from '../src/purely-profit/auth/auth-session.service';
 import { ClubStoreAccessService } from '../src/purely-club/stores/club-store-access.service';
 import { ClubPhoneBindService } from '../src/purely-club/auth/club-phone-bind.service';
+import { ClubPhoneRebindProfilesService } from '../src/purely-club/auth/club-phone-rebind-profiles.service';
 import { ClubPhoneRebindService } from '../src/purely-club/auth/club-phone-rebind.service';
 import { ClubAccountMergeService } from '../src/purely-club/auth/club-account-merge.service';
 import { NewCustomerQuotaService } from '../src/purely-profit/member/new-customer-quota/new-customer-quota.service';
@@ -36,6 +39,8 @@ describe('先绑号后合并：会员档案迁移 (e2e, real database)', () => {
   const createdUserIds: number[] = [];
   const createdMemberIds: number[] = [];
   const createdCustomerIds: number[] = [];
+  const createdStoreIds: number[] = [];
+  let probeStoreId: number | null = null;
   const createdQuotaConsumeIds: number[] = [];
 
   const configService = {
@@ -115,7 +120,15 @@ describe('先绑号后合并：会员档案迁移 (e2e, real database)', () => {
         // 本用例需要真实实现才能在真实数据库上验证档案迁移
         ClubPhoneBindService,
         ClubPhoneRebindService,
+        ClubPhoneRebindProfilesService,
         ClubAccountMergeService,
+        {
+          provide: AuthLegacyOwnerRepairService,
+          useValue: {
+            repairLegacyOwnerMembership: jest.fn().mockResolvedValue(false),
+            invalidateOwnerAbsentCache: jest.fn().mockResolvedValue(undefined),
+          },
+        },
         // 以下依赖仅用于满足 ClubAuthService 构造器注入：用例未传 currentUser，
         // 新客额度闸门不会生效
         {
@@ -137,6 +150,15 @@ describe('先绑号后合并：会员档案迁移 (e2e, real database)', () => {
         {
           provide: ClubCurrentStoreContextService,
           useValue: { getCurrentStore: jest.fn().mockResolvedValue({ id: 1 }) },
+        },
+        {
+          provide: ClubAuthQuotaGateService,
+          useValue: {
+            getStatus: jest.fn().mockResolvedValue({}),
+            resolveBoundUserId: jest.fn().mockResolvedValue(1),
+            assertAvailableForBind: jest.fn().mockResolvedValue(null),
+            consumeForNewCustomer: jest.fn().mockResolvedValue(undefined),
+          },
         },
       ],
     }).compile();
@@ -172,20 +194,40 @@ describe('先绑号后合并：会员档案迁移 (e2e, real database)', () => {
         where: { id: { in: createdMemberIds } },
       });
     }
+    if (createdStoreIds.length > 0) {
+      await prisma.store.deleteMany({
+        where: { id: { in: createdStoreIds } },
+      });
+    }
     if (createdUserIds.length > 0) {
       await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
     }
     await moduleFixture?.close();
   });
 
+  /** 自建探针门店（+ owner），不依赖库里已有数据，用例结束后统一清理 */
   async function requireStoreId(): Promise<number> {
-    const store = await prisma.store.findFirst({
-      where: { deletedAt: null },
-      orderBy: { id: 'asc' },
+    if (probeStoreId !== null) return probeStoreId;
+    const suffix = `${Date.now()}-${randomUUID()}`;
+    const owner = await prisma.user.create({
+      data: {
+        email: `e2e-merge-after-bind-owner-${suffix}@test.local`,
+        password: 'x',
+      },
       select: { id: true },
     });
-    if (!store) throw new Error('e2e 需要数据库中至少存在一个门店');
-    return store.id;
+    createdUserIds.push(owner.id);
+    const store = await prisma.store.create({
+      data: {
+        name: `E2Emerge-after-bind门店${suffix}`,
+        ownerId: owner.id,
+        businessMode: 'general',
+      },
+      select: { id: true },
+    });
+    createdStoreIds.push(store.id);
+    probeStoreId = store.id;
+    return probeStoreId;
   }
 
   /** 源账号：微信静默注册，只有 openid */

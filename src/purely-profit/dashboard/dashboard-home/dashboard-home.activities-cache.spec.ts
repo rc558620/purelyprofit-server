@@ -134,7 +134,10 @@ describe('loadDashboardHomeActivitiesChunks', () => {
     );
     expect(
       ttlByKey.get(
-        buildProfitDashboardHomeActivitiesStableCacheKey(18, BUSINESS_DAY_START),
+        buildProfitDashboardHomeActivitiesStableCacheKey(
+          18,
+          BUSINESS_DAY_START,
+        ),
       ),
     ).toBe(300);
     expect(

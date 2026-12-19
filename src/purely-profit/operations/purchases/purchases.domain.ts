@@ -230,7 +230,9 @@ function preparePurchaseItem(
 
   // 金额列为数据库 Int：超过 21,474,836.47 元会写库失败，提前以业务错误拦截
   if (amountCents > MAX_PURCHASE_AMOUNT_CENTS) {
-    throw new BadRequestException(`商品【${productName}】的进货金额超出系统上限`);
+    throw new BadRequestException(
+      `商品【${productName}】的进货金额超出系统上限`,
+    );
   }
 
   return {
