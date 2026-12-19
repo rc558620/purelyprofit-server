@@ -257,6 +257,29 @@ sudo systemctl daemon-reload && sudo systemctl enable purelyprofit-server
 
 **运行时配置唯一来源**：服务器 `/etc/purelyprofit-server/production.env`（模板 `deploy/production.env.example`）。业务变量不再从 GitHub 注入，避免两处漂移。
 
+### 六点五点一、CI/CD 踩坑记录（2026-12-19）
+
+1. **`ERR_PNPM_TARBALL_URL_MISMATCH`（所有 job 卡在 Install dependencies）**
+   - 现象：本地 `pnpm install --frozen-lockfile` 正常，CI 每次都在 `Install dependencies` 失败，耗时约 7~10s。
+   - 原因：`pnpm-lock.yaml` 里的 `tarball` 全部解析自 `registry.npmmirror.com`（本机全局 `~/.npmrc` 配了国内镜像），CI 没有该配置默认走 `registry.npmjs.org`，pnpm 11 的供应链校验会拒绝不匹配的锁文件。
+   - 处理：仓库根目录提交 `.npmrc`，固定 `registry=https://registry.npmmirror.com/`；今后重新生成 lockfile 时 registry 与 `.npmrc` 必须保持一致。
+
+2. **CI 无 `.env` 导致全量 `AppModule` 的 E2E 装配失败**
+   - 现象：`test/club-wechat-register.e2e-spec.ts` 在 `beforeAll` 报 `[JwtStrategy] jwt.secret 未配置`，随后 `afterAll` 再报 `Cannot read properties of undefined (reading 'user')`，二次报错掩盖真正原因。
+   - 原因：CI 工作区没有 `.env`，而该用例直接 `imports: [AppModule]`，配置校验要求 `JWT_SECRET` 与微信登录的 `WECHAT_APP_ID` / `WECHAT_APP_SECRET`。
+   - 处理：新增 `test/jest-e2e.setup.ts` 并通过 `test/jest-e2e.json` 的 `setupFiles` 注入测试占位默认值（仅缺失时填充，不覆盖已有配置）；`afterAll` 清理前判断 `if (prisma)`，避免二次异常覆盖原始失败。
+
+3. **CI 上的真实库 / 真实 Redis E2E 前置条件**
+   - `quality` job 需要 `postgres:16` + `redis:7` services，且在 `test:e2e` 前先 `prisma migrate deploy` 建 schema；
+   - `db` job 在 `release:precheck:db` 前也需先 `prisma migrate deploy`，否则空库的 `migrate status` / `drift` 必失败；
+   - `package.json` 的 `prisma:shadow:reset` 使用 `node --env-file-if-exists=.env`，兼容 CI 无 `.env` 的场景；
+   - 依赖“库里已有门店”的用例已改为自建探针门店并在 `afterAll` 清理，CI 空库可独立运行。
+
+4. **未上线前务必关闭自动部署**
+   - `deploy-production.yml` 的 `AUTO_DEPLOY_ENABLED` 未配置时等价于 `true`：只要 `main` 上 CI 成功，就会自动触发生产部署。
+   - 尚未上线时在 GitHub **Settings → Secrets and variables → Actions → Variables**（仓库级 Variables，不要只放 Environment）新增 `AUTO_DEPLOY_ENABLED=false`；CI 通过后 Deploy Production 会显示 skipped，手动 `workflow_dispatch` 仍可用（默认 `dry_run=true`）。
+   - 自动部署还要求打印代理安装包（`public/print-agent/` 不入库）：需配置 `PRINT_AGENT_ASSET_URL` 与对应 `PRINT_AGENT_VERSION`，否则会在 `Prepare print-agent assets` 步骤失败（发生在 SSH 之前，不会改动服务器）。
+
 ---
 
 ## 七、[6] 服务器部署（技术侧 D 阶段，不依赖执照，可并行）
