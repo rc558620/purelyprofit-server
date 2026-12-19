@@ -107,14 +107,18 @@ describe('微信静默注册 (e2e, real database + mocked WeChat API)', () => {
   afterAll(async () => {
     global.fetch = realFetch;
 
-    const created = await prisma.user.findMany({
-      where: { wechatOpenid: { startsWith: openidPrefix } },
-      select: { id: true },
-    });
-    if (created.length > 0) {
-      await prisma.user.deleteMany({
-        where: { id: { in: created.map((user) => user.id) } },
+    // beforeAll 编译/初始化失败时 prisma 可能尚未注入：
+    // 只跳过清理，避免二次报错把真正的失败原因盖掉
+    if (prisma) {
+      const created = await prisma.user.findMany({
+        where: { wechatOpenid: { startsWith: openidPrefix } },
+        select: { id: true },
       });
+      if (created.length > 0) {
+        await prisma.user.deleteMany({
+          where: { id: { in: created.map((user) => user.id) } },
+        });
+      }
     }
 
     await moduleFixture?.close();
