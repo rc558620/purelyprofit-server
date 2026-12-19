@@ -4,13 +4,18 @@
  * 团购券的 out_trade_no 就是订单号（orderNo 唯一键），金额取 paidAmountFen。
  * 只核对 unpaid：pending / used / refunded / expired 都已落账或已终结。
  */
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CLUB_CHANNEL_BALANCE } from '../payments/club-payment-channels.constants';
 import { ClubWechatTransactionService } from '../payments/club-wechat-transaction.service';
 import { ClubWechatVerifyService } from '../payments/club-wechat-verify.service';
 import { ClubVoucherOrderPaymentService } from './club-voucher-order-payment.service';
 import { releaseVoucherOrderReservation } from './club-voucher-unpaid-release.helper';
+import {
+  CLUB_VOUCHER_ERROR_CODE,
+  clubVoucherError,
+} from './club-voucher-orders.errors';
+import { CLUB_VOUCHER_ORDER_NOT_FOUND_MESSAGE } from './club-voucher-orders.constants';
 
 /** 可核对状态：只有未支付的订单才可能因为在途回调而落后于微信侧 */
 const VERIFIABLE_STATUS = 'unpaid';
@@ -41,6 +46,47 @@ export class ClubVoucherOrderWechatVerifyService {
    */
   async verifyAndSettleByOrderNo(orderNo: string): Promise<boolean> {
     return this.verifyAndSettleOrder({ orderNo });
+  }
+
+  /**
+   * 顾客主动取消支付后关闭原单并释放预留：
+   * 仅允许操作本人订单，且仅处理未支付单；已支付/已终结的订单原样返回 released=false。
+   * 先关微信侧再释放，避免「本地已释放库存、用户随后仍能付款」。
+   */
+  async cancelUnpaidForUser(
+    userId: number,
+    orderNo: string,
+  ): Promise<{ orderNo: string; released: boolean; status: string }> {
+    const order = await this.prisma.clubVoucherOrder.findFirst({
+      where: { orderNo, userId },
+      select: { orderNo: true, status: true },
+    });
+    if (!order) {
+      throw new NotFoundException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.RESOURCE_ORDER_NOT_FOUND,
+          CLUB_VOUCHER_ORDER_NOT_FOUND_MESSAGE,
+        ),
+      );
+    }
+    if (order.status !== VERIFIABLE_STATUS) {
+      return {
+        orderNo: order.orderNo,
+        released: false,
+        status: order.status,
+      };
+    }
+    const released = await this.closeAndReleaseUnpaid(orderNo);
+    // 关单可能发现已付款并补落账、或已释放变 expired：回读最新状态供前端决定结局
+    const latest = await this.prisma.clubVoucherOrder.findFirst({
+      where: { orderNo: order.orderNo },
+      select: { status: true },
+    });
+    return {
+      orderNo: order.orderNo,
+      released,
+      status: latest?.status ?? order.status,
+    };
   }
 
   /**

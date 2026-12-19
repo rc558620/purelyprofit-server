@@ -2,6 +2,7 @@
 import { MANUAL_ENTRY_VOUCHER_ERROR_CODE } from './manual-entry-voucher.errors';
 import {
   assertManualEntryVoucherNoWrites,
+  buildManualEntryVoucherMenuProducts,
   buildManualEntryVoucherPreviewDto,
   buildManualEntryVoucherTestOrder,
   createManualEntryVoucherHarness,
@@ -193,5 +194,38 @@ describe('ManualEntryVoucherService.previewVoucher', () => {
       }),
     ).not.toBe(base);
     expect(buildManualEntryVoucherVersion(order)).toBe('v1:501:9:2');
+  });
+
+  it('菜品后来新增必选规格组时，旧券报价仍可正常返回', async () => {
+    const menuProducts = buildManualEntryVoucherMenuProducts();
+    menuProducts[0].specGroups.push({
+      id: 203,
+      name: '餐具',
+      selectionType: 'single',
+      minSelections: 1,
+      maxSelections: 1,
+      isActive: true,
+      sortOrder: 1,
+      options: [
+        {
+          id: 401,
+          name: '需要餐具',
+          extraPrice: 0,
+          isActive: true,
+          sortOrder: 0,
+        },
+      ],
+    });
+    const { service } = createManualEntryVoucherHarness(
+      buildManualEntryVoucherTestOrder(),
+      { menuProducts },
+    );
+
+    const result = await service.previewVoucher(
+      STORE_ID,
+      buildManualEntryVoucherPreviewDto(),
+    );
+
+    expect(result.voucherQuote?.quoteVersion).toMatch(/^v1:/);
   });
 });

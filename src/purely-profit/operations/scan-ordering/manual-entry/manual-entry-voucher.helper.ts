@@ -4,7 +4,7 @@ import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { Money } from '../../../../shared/money.utils';
 import type { PackageMenuProductRecord } from '../../../marketing/marketing-package.validator';
-import { validateFrozenPackageItemsAgainstMenu } from '../../../marketing/marketing-package-frozen.validator';
+import { validateFrozenPackageItemsAvailableAgainstMenu } from '../../../marketing/marketing-package-frozen.validator';
 import {
   MANUAL_ENTRY_VOUCHER_ERROR_CODE,
   badVoucherRequest,
@@ -42,6 +42,7 @@ export const MANUAL_ENTRY_VOUCHER_ORDER_SELECT = {
   paidAmountFen: true,
   discountAmountFen: true,
   originalAmountFen: true,
+  breakdownItems: true,
   quantity: true,
   personCount: true,
   guestName: true,
@@ -365,7 +366,7 @@ export const assertFrozenVoucherPackageFeasible = async (
     },
   });
   try {
-    validateFrozenPackageItemsAgainstMenu(
+    validateFrozenPackageItemsAvailableAgainstMenu(
       storeId,
       menuProducts as unknown as PackageMenuProductRecord[],
       items.map((item) => ({

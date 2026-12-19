@@ -47,7 +47,7 @@ export class ClubVoucherOrderRefundService {
     private readonly realtimeService: ScanOrderingRealtimeService,
   ) {}
 
-  /** 用户端退款：pending / used-未开台 可退；used-已开台 禁止；幂等（已退款直接返回） */
+  /** 用户端退款：pending 与顾客自核销未履约（未绑定扫码单/开台）可退；已履约或已过期不可退；幂等（已退款直接返回） */
   async refundVoucherOrder(
     currentContext: ClubCurrentContext,
     orderNo: string,
@@ -108,8 +108,6 @@ export class ClubVoucherOrderRefundService {
         name: params.rejectedByStaffName,
         role: params.rejectedByStaffRole,
       },
-      // 用户端核销后不再提供退款入口，允许商家在团购订单页继续拒绝退款
-      allowUserVerifiedUsed: true,
     });
 
     return toRejectResult(await reloadSettledSnapshot(this.prisma, order.id));

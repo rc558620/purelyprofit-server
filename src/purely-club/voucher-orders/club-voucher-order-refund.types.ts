@@ -53,8 +53,6 @@ export interface RefundSettlementOptions {
   conflict: ClubVoucherErrorPayload;
   /** 商家拒绝接单时写入的经办人信息 */
   rejectBy?: RefundOperator;
-  /** 是否允许「用户已核销未绑定消费凭证」的 used 券退款（仅商家端拒绝允许；用户端仅 pending 可退） */
-  allowUserVerifiedUsed?: boolean;
 }
 
 /**

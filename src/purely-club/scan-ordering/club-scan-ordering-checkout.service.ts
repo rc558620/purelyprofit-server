@@ -22,6 +22,10 @@ import { ClubScanOrderingDevelopmentCheckoutService } from './club-scan-ordering
 /** 在途支付尝试回收阈值：超过该时长仍处 created/paying 的尝试视为已放弃 */
 const SCAN_PAYMENT_ATTEMPT_TTL_MS = 5 * 60 * 1000;
 
+/** 微信 out_trade_no 仅允许数字/大小写字母/_/-/|/*，剔除订单号中的 # 等非法字符。 */
+const toWechatTradeNoBase = (orderNo: string): string =>
+  orderNo.replace(/[^A-Za-z0-9_\-|*]/g, '');
+
 /** 可发起微信支付的订单字段 */
 interface PayableScanOrder {
   id: number;
@@ -51,7 +55,7 @@ export class ClubScanOrderingCheckoutService {
     await this.closeStaleAttempts(orderId);
     await this.assertNoActiveAttempt(orderId);
 
-    const merchantPaymentNo = `${order.orderNo}-${randomBytes(4).toString('hex').toUpperCase()}`;
+    const merchantPaymentNo = `${toWechatTradeNoBase(order.orderNo)}-${randomBytes(4).toString('hex').toUpperCase()}`;
     const attempt = await this.prisma.scanOrderPaymentAttempt.create({
       data: {
         orderId: order.id,

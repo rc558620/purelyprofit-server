@@ -93,68 +93,6 @@ export class QueryVoucherOrdersDto {
   cursor?: string;
 }
 
-/** 餐饮固定套餐明细规格快照（仅展示） */
-export class VoucherOrderPackageItemSpecDto {
-  /** 规格选项 ID 快照 */
-  @ApiProperty({ description: '规格选项 ID 快照' })
-  specOptionId!: number;
-
-  /** 规格组名称快照 */
-  @ApiProperty({ description: '规格组名称快照', nullable: true })
-  specGroupName!: string | null;
-
-  /** 规格选项名称快照 */
-  @ApiProperty({ description: '规格选项名称快照' })
-  specOptionName!: string;
-
-  /** 规格加价（分） */
-  @ApiProperty({ description: '规格加价（分）' })
-  extraPriceFen!: number;
-}
-
-/** 餐饮固定套餐明细快照（每份数量与购买份数分开，总量由后端计算） */
-export class VoucherOrderPackageItemDto {
-  /** 明细行 ID（快照行主键） */
-  @ApiProperty({ description: '明细行 ID' })
-  id!: number;
-
-  /** 菜品名称快照 */
-  @ApiProperty({ description: '菜品名称快照' })
-  menuProductName!: string;
-
-  /** 菜品分类名称快照 */
-  @ApiProperty({ description: '菜品分类名称快照', nullable: true })
-  categoryName!: string | null;
-
-  /** 菜品图片快照 */
-  @ApiProperty({ description: '菜品图片快照', nullable: true })
-  imageUrl!: string | null;
-
-  /** 每份套餐数量（单份口径） */
-  @ApiProperty({ description: '每份套餐数量（单份口径）' })
-  quantityPerPack!: number;
-
-  /** 购买份数 */
-  @ApiProperty({ description: '购买份数' })
-  purchaseQuantity!: number;
-
-  /** 展开总量（每份数量 × 购买份数，后端计算） */
-  @ApiProperty({ description: '展开总量（每份数量 × 购买份数）' })
-  totalQuantity!: number;
-
-  /** 单份原价（分） */
-  @ApiProperty({ description: '单份原价（分）' })
-  unitOriginalPriceFen!: number;
-
-  /** 行原价合计（分） */
-  @ApiProperty({ description: '行原价合计（分）' })
-  lineOriginalAmountFen!: number;
-
-  /** 固定规格快照 */
-  @ApiProperty({ type: [VoucherOrderPackageItemSpecDto] })
-  specs!: VoucherOrderPackageItemSpecDto[];
-}
-
 /** 商家端团购券订单列表项 */
 export class VoucherOrderListItemDto {
   /** 业务订单号 */
@@ -213,9 +151,12 @@ export class VoucherOrderListItemDto {
   @ApiProperty({ description: '餐饮套餐名称快照', nullable: true })
   packageName!: string | null;
 
-  /** 餐饮固定套餐明细快照（非餐饮/历史券为空数组） */
-  @ApiProperty({ type: [VoucherOrderPackageItemDto] })
-  packageItems!: VoucherOrderPackageItemDto[];
+  /**
+   * 餐饮券顾客已自核销、店员尚未录单（未绑定扫码点餐单）：
+   * 商家端显示「已核销，待商家录单」，并保留在待处理筛选（pending）中。
+   */
+  @ApiProperty({ description: '餐饮券待商家录单（已核销未履约）' })
+  awaitingEntry!: boolean;
 
   /** 绑定的餐饮扫码点餐单 ID（与空间会话互斥） */
   @ApiProperty({ description: '绑定的餐饮扫码点餐单 ID', nullable: true })

@@ -25,7 +25,7 @@ import { ClubCurrentStoreContextService } from '../src/purely-club/stores/club-c
  * 无法证明数据真的被改写、也不会暴露唯一约束冲突。
  * 本用例直接对 members / marketing_customers 做落库与断言。
  *
- * 覆盖的风险（docs/club-scan-ordering/03-scan-first-login-plan.md 的 P0）：
+ * 覆盖的风险（P0）：
  * 绑定手机号后 JWT 的 phone 会切换为真实手机号，若不同步迁移占位记录，
  * 用户会查不到自己的门店，商家端（purelyProfit）也拿不到真实手机号。
  */

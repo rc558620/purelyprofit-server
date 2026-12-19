@@ -8,8 +8,8 @@ import {
   ScanOrderPaymentStatus,
   ScanOrderStatus,
 } from '@prisma/client';
-import { getShanghaiDayStartMs } from '../../../../shared/shanghai-time.utils';
 import { ScanOrderingPickupNumberService } from '../../../../purely-club/scan-ordering/scan-ordering-pickup-number.service';
+import { generateScanOrderNo } from '../../../../purely-club/scan-ordering/club-scan-ordering-order.utils';
 import { ManualEntryIdempotencyService } from './manual-entry-idempotency.service';
 import type {
   ManualEntryAmounts,
@@ -85,7 +85,7 @@ export class ManualEntryScanOrderWriter {
       voucher,
     } = input;
     const now = new Date();
-    const orderNo = await this.generateManualEntryScanOrderNo(tx, storeId, now);
+    const orderNo = await generateScanOrderNo(tx, storeId, now);
 
     // 创建 ScanOrders 主记录
     const scanOrder = await tx.scanOrders.create({
@@ -203,37 +203,6 @@ export class ManualEntryScanOrderWriter {
       });
     }
   }
-
-  /**
-   * 生成手工补录单订单号：#M-YYYYMMDD-NNN（与 sale_orders 手工单同号段）。
-   * 基于 pg_advisory_xact_lock 保证同门店同日期串行、不跳号。
-   */
-  private async generateManualEntryScanOrderNo(
-    tx: Prisma.TransactionClient,
-    storeId: number,
-    date: Date,
-  ): Promise<string> {
-    const dateStr = new Date(getShanghaiDayStartMs(date.getTime()))
-      .toISOString()
-      .slice(0, 10)
-      .replace(/-/g, '');
-    const key = Number(dateStr);
-    await tx.$executeRaw`
-      SELECT pg_advisory_xact_lock(${storeId}, ${key})
-    `;
-    const dayStart = new Date(getShanghaiDayStartMs(date.getTime()));
-    const dayEnd = new Date(
-      getShanghaiDayStartMs(date.getTime()) + 24 * 60 * 60 * 1000,
-    );
-    const count = await tx.scanOrders.count({
-      where: {
-        storeId,
-        manualEntry: true,
-        createdAt: { gte: dayStart, lt: dayEnd },
-      },
-    });
-    return `#M-${dateStr}-${String(count + 1).padStart(3, '0')}`;
-  }
 }
 
 /** 构建 manualEntryMetadata 快照：就餐方式与支付方式必填，其余字段有值才写入。 */
@@ -266,9 +235,15 @@ const buildManualEntryMetadata = (
     metadata.voucherPaidAmountFen = voucher.voucherPaidAmountFen;
     metadata.fulfillmentSalesFen = voucher.fulfillmentSalesFen;
     metadata.inStoreReceivableFen = voucher.inStoreReceivableFen;
+    metadata.voucherDiscountItems = voucher.voucherDiscountItems ?? [];
     return metadata as Prisma.InputJsonValue;
   }
-  if (dto.sourceChannel) metadata.sourceChannel = dto.sourceChannel;
+  // 仅平台结算（团购/外卖）录入单记录来源渠道；现金/微信/支付宝/刷卡不落渠道
+  const isPlatformSettlement =
+    dto.diningMode === 'platform' || dto.paymentMethod === 'platform';
+  if (dto.sourceChannel && isPlatformSettlement) {
+    metadata.sourceChannel = dto.sourceChannel;
+  }
   if (dto.externalOrderNo)
     metadata.externalOrderNo = dto.externalOrderNo.trim();
   if (dto.grouponCode) metadata.grouponCode = dto.grouponCode.trim();

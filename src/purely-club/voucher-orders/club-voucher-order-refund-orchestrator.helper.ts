@@ -65,9 +65,7 @@ export async function runRefundSettlement(
     return;
   }
 
-  assertVoucherRefundable(order, {
-    allowUserVerifiedUsed: options.allowUserVerifiedUsed === true,
-  });
+  assertVoucherRefundable(order);
 
   // 余额支付与实付 0 元订单没有远程出款，占位与终态可以合并在一个事务里，
   // 失败即整体回滚（0 元微信订单绝不能向微信发 0 分退款请求）

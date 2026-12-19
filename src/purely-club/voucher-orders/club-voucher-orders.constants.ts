@@ -20,6 +20,10 @@ export const CLUB_VOUCHER_VERIFY_NOT_ALLOWED_MESSAGE = '当前订单状态不允
 export const CLUB_VOUCHER_QUOTE_CHANGED_MESSAGE =
   '商品价格或套餐已变化，请刷新最新报价后重新支付';
 
+/** 本次下单意图已终止（用户已换新意图下单），迟到的旧请求必须中止 */
+export const CLUB_VOUCHER_INTENT_TERMINATED_MESSAGE =
+  '本次下单已终止，请重新下单';
+
 /** 餐饮团购券禁止顾客自助核销，需到店由店员录入核销 */
 export const CLUB_VOUCHER_SELF_VERIFY_FORBIDDEN_MESSAGE =
   '餐饮团购券需到店由店员核销，不支持自助核销';

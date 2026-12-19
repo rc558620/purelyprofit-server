@@ -1,5 +1,7 @@
 // 冻结套餐快照可行性校验：购券/核销时校验当前菜单仍能履约，不改变已冻结快照。
 import {
+  assertPackageMenuProductAvailable,
+  pickActiveSpecOptions,
   validatePackageItemsAgainstMenu,
   type PackageMenuProductRecord,
 } from './marketing-package.validator';
@@ -34,4 +36,24 @@ export function validateFrozenPackageItemsAgainstMenu(
       sortOrder: item.sortOrder,
     })),
   );
+}
+
+/**
+ * 校验已售出券的冻结套餐快照当前仍可履约：
+ * 只核对快照引用的菜品/分类仍启用、所选规格仍属于该菜品且组与选项均启用；
+ * 不套用当前菜单后来新增/调整的必选、单选、多选规则（旧券按购券时冻结的选择履约）。
+ */
+export function validateFrozenPackageItemsAvailableAgainstMenu(
+  storeId: number,
+  menuProducts: ReadonlyArray<PackageMenuProductRecord>,
+  items: ReadonlyArray<FrozenPackageItemCheckInput>,
+): void {
+  const menuMap = new Map(menuProducts.map((product) => [product.id, product]));
+  for (const item of items) {
+    const product = assertPackageMenuProductAvailable(
+      menuMap.get(item.menuProductId),
+      storeId,
+    );
+    pickActiveSpecOptions(product, item.specOptionIds);
+  }
 }

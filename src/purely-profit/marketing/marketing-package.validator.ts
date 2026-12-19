@@ -168,34 +168,27 @@ function normalizeSpecOptionIds(
   return Array.from(new Set(normalized)).sort((left, right) => left - right);
 }
 
-/** 校验套餐行对应的菜单菜品/分类/规格，并生成不可变快照（金额：分） */
-export function validatePackageItemsAgainstMenu(
-  storeId: number,
-  menuProducts: ReadonlyArray<PackageMenuProductRecord>,
-  inputs: ReadonlyArray<NormalizedPackageItemInput>,
-): NormalizedPackageItemSnapshot[] {
-  const menuMap = new Map(menuProducts.map((product) => [product.id, product]));
-  return inputs.map((input) => {
-    const product = menuMap.get(input.menuProductId);
-    if (
-      !product ||
-      product.storeId !== storeId ||
-      product.deletedAt !== null ||
-      product.category.storeId !== storeId ||
-      product.category.deletedAt !== null
-    ) {
-      throw new BadRequestException(
-        '套餐明细包含不存在、已删除或不属于当前门店的菜品，请刷新后重试',
-      );
-    }
-    return buildPackageItemSnapshot(product, input);
-  });
-}
+type ResolvedSpecOption = {
+  option: PackageMenuSpecOptionRecord;
+  group: PackageMenuSpecGroupRecord;
+};
 
-function buildPackageItemSnapshot(
-  product: PackageMenuProductRecord,
-  input: NormalizedPackageItemInput,
-): NormalizedPackageItemSnapshot {
+/** 校验菜品/分类存在、归属当前门店、未删除未停用，返回可用的菜品记录 */
+export function assertPackageMenuProductAvailable(
+  product: PackageMenuProductRecord | undefined,
+  storeId: number,
+): PackageMenuProductRecord {
+  if (
+    !product ||
+    product.storeId !== storeId ||
+    product.deletedAt !== null ||
+    product.category.storeId !== storeId ||
+    product.category.deletedAt !== null
+  ) {
+    throw new BadRequestException(
+      '套餐明细包含不存在、已删除或不属于当前门店的菜品，请刷新后重试',
+    );
+  }
   if (!product.category.isActive) {
     throw new BadRequestException(
       `菜品【${product.name}】所属分类已停用，暂不可选择`,
@@ -206,8 +199,16 @@ function buildPackageItemSnapshot(
       `菜品【${product.name}】已下架，请刷新菜单后重试`,
     );
   }
+  return product;
+}
+
+/** 校验所选规格仍属于菜品且规格组/选项均启用，返回对应规格与规格组 */
+export function pickActiveSpecOptions(
+  product: PackageMenuProductRecord,
+  specOptionIds: readonly number[],
+): ResolvedSpecOption[] {
   const activeOptions = buildActiveOptionMap(product);
-  const selected = input.specOptionIds.map((specOptionId) => {
+  return specOptionIds.map((specOptionId) => {
     const entry = activeOptions.get(specOptionId);
     if (!entry) {
       throw new BadRequestException(
@@ -216,20 +217,37 @@ function buildPackageItemSnapshot(
     }
     return entry;
   });
+}
+
+/** 校验套餐行对应的菜单菜品/分类/规格，并生成不可变快照（金额：分） */
+export function validatePackageItemsAgainstMenu(
+  storeId: number,
+  menuProducts: ReadonlyArray<PackageMenuProductRecord>,
+  inputs: ReadonlyArray<NormalizedPackageItemInput>,
+): NormalizedPackageItemSnapshot[] {
+  const menuMap = new Map(menuProducts.map((product) => [product.id, product]));
+  return inputs.map((input) => {
+    const product = assertPackageMenuProductAvailable(
+      menuMap.get(input.menuProductId),
+      storeId,
+    );
+    return buildPackageItemSnapshot(product, input);
+  });
+}
+
+function buildPackageItemSnapshot(
+  product: PackageMenuProductRecord,
+  input: NormalizedPackageItemInput,
+): NormalizedPackageItemSnapshot {
+  const selected = pickActiveSpecOptions(product, input.specOptionIds);
   assertSpecSelectionRules(product, selected);
   return assemblePackageItemSnapshot(product, input, selected);
 }
 
 function buildActiveOptionMap(
   product: PackageMenuProductRecord,
-): Map<
-  number,
-  { option: PackageMenuSpecOptionRecord; group: PackageMenuSpecGroupRecord }
-> {
-  const map = new Map<
-    number,
-    { option: PackageMenuSpecOptionRecord; group: PackageMenuSpecGroupRecord }
-  >();
+): Map<number, ResolvedSpecOption> {
+  const map = new Map<number, ResolvedSpecOption>();
   for (const group of product.specGroups) {
     if (!group.isActive) continue;
     for (const option of group.options) {
@@ -241,10 +259,7 @@ function buildActiveOptionMap(
 
 function assertSpecSelectionRules(
   product: PackageMenuProductRecord,
-  selected: ReadonlyArray<{
-    option: PackageMenuSpecOptionRecord;
-    group: PackageMenuSpecGroupRecord;
-  }>,
+  selected: ReadonlyArray<ResolvedSpecOption>,
 ): void {
   for (const group of product.specGroups) {
     if (!group.isActive) continue;
@@ -277,10 +292,7 @@ function assertSpecSelectionRules(
 function assemblePackageItemSnapshot(
   product: PackageMenuProductRecord,
   input: NormalizedPackageItemInput,
-  selected: ReadonlyArray<{
-    option: PackageMenuSpecOptionRecord;
-    group: PackageMenuSpecGroupRecord;
-  }>,
+  selected: ReadonlyArray<ResolvedSpecOption>,
 ): NormalizedPackageItemSnapshot {
   const specExtraAmount = selected.reduce(
     (sum, entry) => sum.add(Money.fromDbCents(entry.option.extraPrice)),

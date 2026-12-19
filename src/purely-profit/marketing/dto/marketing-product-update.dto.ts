@@ -138,6 +138,16 @@ export class UpdateMarketingProductDto {
   stockBase?: number;
 
   @ApiPropertyOptional({
+    example: 1,
+    description:
+      '编辑前的套餐模板版本号（用于条件更新，避免旧表单覆盖其他店员已保存的售价与套餐）；餐饮商品编辑时随改动字段传入',
+  })
+  @IsOptional()
+  @Transform(transformNullableInt)
+  @Min(0, { message: '套餐基准版本必须大于等于 0' })
+  packageVersionBase?: number;
+
+  @ApiPropertyOptional({
     example: 60,
     description: '服务时长（分钟）；空字符串或 null 表示清空',
     nullable: true,

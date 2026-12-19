@@ -11,6 +11,15 @@ import {
   RENEW_DEDUCTION_PRODUCT_NAME,
   SELF_ORDER_DEDUCTION_PRODUCT_NAME,
 } from '../../commerce/commerce.utils';
+import { resolveGrouponPlatformZh } from '../handover/handover.constants';
+
+/** 仅以下团购平台在票面支付方式中追加「团购」，与商家端开台下拉选项同口径。 */
+const RECEIPT_GROUPON_PLATFORM_SUFFIX_LABELS: readonly string[] = [
+  '纯利宝',
+  '美团',
+  '抖音',
+  '京东',
+];
 
 /** 空间小票系统商品 ID（与前端 spaceManagement 常量对齐）。 */
 const SYS_RENEW_DEDUCTION_ID = 'SYS_RENEW_DEDUCTION';
@@ -189,9 +198,26 @@ export interface SpacePrintOrder {
 export const resolveBillingModeLabel = (billingMode: string): string =>
   BILLING_MODE_LABEL[billingMode] ?? billingMode;
 
-/** 支付方式中文标签；未登记的枚举值原样透出，避免票面出现空白。 */
-export const resolvePaymentMethodLabel = (paymentMethod: string): string =>
-  PAYMENT_METHOD_LABEL[paymentMethod] ?? paymentMethod;
+/**
+ * 支付方式中文标签；未登记的枚举值原样透出，避免票面出现空白。
+ * 团购券支付与开台团购平台同口径展示：纯利宝/美团/抖音/京东显示「XX团购」，
+ * 其余平台保持平台名，缺少平台时回退「团购券」。
+ */
+export const resolvePaymentMethodLabel = (
+  paymentMethod: string,
+  grouponPlatform?: string | null,
+): string => {
+  if (paymentMethod === 'groupon_voucher') {
+    const platform = grouponPlatform?.trim();
+    if (platform) {
+      const zh = resolveGrouponPlatformZh(platform);
+      return RECEIPT_GROUPON_PLATFORM_SUFFIX_LABELS.includes(zh)
+        ? `${zh}团购`
+        : zh;
+    }
+  }
+  return PAYMENT_METHOD_LABEL[paymentMethod] ?? paymentMethod;
+};
 
 /** 规格名快照 JSON → string[]；非数组或空数组视为无规格。 */
 export const parseSpecNames = (value: unknown): string[] | null => {

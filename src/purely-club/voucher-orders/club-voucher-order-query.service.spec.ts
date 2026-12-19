@@ -130,6 +130,46 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
     });
   });
 
+  it('待使用 Tab 包含顾客自核销待录单的餐饮券；已使用 Tab 排除它们', async () => {
+    prismaService.clubVoucherOrder.findMany.mockResolvedValue([]);
+
+    await service.listVoucherOrders(buildContext(), { status: 'pending' });
+
+    const pendingWhere =
+      prismaService.clubVoucherOrder.findMany.mock.calls[0][0].where;
+    expect(pendingWhere.OR).toEqual(
+      expect.arrayContaining([
+        {
+          status: 'used',
+          usage: 'scan_ordering',
+          verifyAt: { not: null },
+          usedAt: null,
+          usedSessionId: null,
+          usedScanOrderId: null,
+          expiresAt: expect.anything(),
+        },
+      ]),
+    );
+
+    prismaService.clubVoucherOrder.findMany.mockResolvedValue([]);
+    await service.listVoucherOrders(buildContext(), { status: 'used' });
+
+    const usedWhere =
+      prismaService.clubVoucherOrder.findMany.mock.calls[1][0].where;
+    expect(usedWhere.AND).toEqual([
+      { status: 'used' },
+      {
+        OR: [
+          { usage: 'space' },
+          { verifyAt: null },
+          { usedAt: { not: null } },
+          { usedSessionId: { not: null } },
+          { usedScanOrderId: { not: null } },
+        ],
+      },
+    ]);
+  });
+
   it('读接口不写库：已过期的 pending 单只在返回态派生为 expired', async () => {
     const overdue = buildRow(2, {
       status: 'pending',
@@ -153,6 +193,7 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
   it('读接口不写库：顾客已确认核销但未履约且已过期的 used 单派生为 expired', async () => {
     const overdue = buildRow(11, {
       status: 'used',
+      usage: 'scan_ordering',
       verifyAt: new Date(1_700_000_000_000),
       usedAt: null,
       usedSessionId: null,
@@ -185,6 +226,42 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
     expect(result.items[0]).toMatchObject({
       status: 'used',
       statusLabel: '已使用',
+    });
+  });
+
+  it('餐饮券顾客自核销未履约显示「已核销，待商家录单」，空间券显示「已核销」', async () => {
+    const catering = buildRow(13, {
+      status: 'used',
+      usage: 'scan_ordering',
+      verifyAt: new Date(1_761_200_000_000),
+      usedAt: null,
+      usedSessionId: null,
+      usedScanOrderId: null,
+      expiresAt: new Date('2026-12-31T00:00:00.000Z'),
+    });
+    const space = buildRow(14, {
+      status: 'used',
+      usage: 'space',
+      verifyAt: new Date(1_761_200_000_000),
+      usedAt: null,
+      usedSessionId: null,
+      usedScanOrderId: null,
+      expiresAt: new Date('2026-12-31T00:00:00.000Z'),
+    });
+    prismaService.clubVoucherOrder.findMany.mockResolvedValue([
+      catering,
+      space,
+    ]);
+
+    const result = await service.listVoucherOrders(buildContext(), {});
+
+    expect(result.items[0]).toMatchObject({
+      status: 'used',
+      statusLabel: '已核销，待商家录单',
+    });
+    expect(result.items[1]).toMatchObject({
+      status: 'used',
+      statusLabel: '已核销',
     });
   });
 

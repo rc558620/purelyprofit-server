@@ -90,6 +90,13 @@ export class ClubVoucherOrderPreviewResponseDto {
       '报价凭证：绑定套餐版本、购买份数、到店人数、积分开关与实付金额，下单时原样回传供服务端校验报价是否变化',
   })
   quoteVersion: string;
+
+  @ApiProperty({
+    example: 2,
+    description:
+      '本次报价对应的套餐模板版本号（非套餐券为 0）；前端据此校验展示的套餐与报价版本一致',
+  })
+  packageVersion: number;
 }
 
 /** 微信支付参数（前端 wx.requestPayment 入参） */

@@ -6,6 +6,7 @@ import { Money } from '../../../../shared/money.utils';
 import { CommerceAccessService } from '../../../commerce/commerce-access.service';
 import type { AuthenticatedUser } from '../../../auth/strategies/jwt.strategy';
 import type { ScanOrderingOrderDetailPayload } from '../scan-ordering.types';
+import { readManualEntryChannelValue } from '../scan-ordering-order.mapper';
 import { fenToYuan } from '../../../../purely-club/scan-ordering/club-scan-ordering-order.mapper';
 
 /**
@@ -91,11 +92,10 @@ export class ManualEntryOrderDetailService {
         string,
         unknown
       > | null;
-      const sourceChannel =
-        typeof meta?.sourceChannel === 'string' &&
-        meta.sourceChannel.trim() !== ''
-          ? meta.sourceChannel.trim()
-          : null;
+      const sourceChannel = readManualEntryChannelValue(
+        true,
+        scanOrder.manualEntryMetadata,
+      );
       const voucherOrderNo =
         typeof meta?.voucherOrderNo === 'string' &&
         meta.voucherOrderNo.trim() !== ''

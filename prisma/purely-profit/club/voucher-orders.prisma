@@ -171,6 +171,28 @@ model ClubVoucherOrder {
   @@map("club_voucher_orders")
 }
 
+/// 团购券下单幂等意图：与券订单同库持久化，作为「终止旧意图 / 创建新单」的互斥记录。
+/// - active：请求已占用该键，尚未落单；
+/// - completed：已成功建单（order_no 指向订单）；
+/// - terminated：用户已换新意图下单，迟到的旧请求必须在建单/扣款前中止。
+model ClubVoucherOrderIntent {
+  id             Int      @id @default(autoincrement())
+  /// purely-club 用户 ID（User.id）
+  userId         Int      @map("user_id")
+  /// 客户端幂等键
+  idempotencyKey String   @map("idempotency_key") @db.VarChar(128)
+  /// 意图状态：active=处理中 completed=已建单 terminated=已终止
+  status         String   @default("active") @db.VarChar(20)
+  /// 已建单时的订单号（未建单为空）
+  orderNo        String?  @map("order_no") @db.VarChar(64)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@unique([userId, idempotencyKey], map: "uq_club_voucher_order_intents_user_key")
+  @@index([status, updatedAt], map: "idx_club_voucher_order_intents_status_updated")
+  @@map("club_voucher_order_intents")
+}
+
 /// 购券订单冻结的套餐明细快照行：每行对应一份套餐内的一个菜品+规格组合
 model ClubVoucherOrderPackageItem {
   id                      Int                               @id @default(autoincrement())

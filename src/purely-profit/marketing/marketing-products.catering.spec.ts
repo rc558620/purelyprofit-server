@@ -237,6 +237,7 @@ describe('MarketingProductsService · 餐饮固定套餐', () => {
     marketingProduct: {
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
       findUniqueOrThrow: jest.fn(),
       findMany: jest.fn(),
       count: jest.fn(),
@@ -538,6 +539,75 @@ describe('MarketingProductsService · 餐饮固定套餐', () => {
       ?.data as Record<string, unknown>;
     expect(updateData.packageVersion).toBeUndefined();
     expect(updateData.stock).toBe(30);
+  });
+
+  it('编辑库存携带原值走条件更新，原值不匹配时拒绝覆盖同期扣减', async () => {
+    marketingSharedService.findProductOrThrow.mockResolvedValue(
+      buildProductRow(),
+    );
+    prisma.marketingProduct.updateMany.mockResolvedValueOnce({ count: 1 });
+    prisma.marketingProduct.findUniqueOrThrow.mockResolvedValue(
+      buildCreatedProduct({ stock: 5 }),
+    );
+
+    await service.updateProduct(user, 7, {
+      stock: 5,
+      stockBase: 0,
+    } as UpdateMarketingProductDto);
+
+    expect(prisma.marketingProduct.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, stock: 0 },
+      data: expect.objectContaining({ stock: 5 }),
+    });
+    expect(prisma.marketingProduct.update).not.toHaveBeenCalled();
+
+    prisma.marketingProduct.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      service.updateProduct(user, 7, {
+        stock: 2,
+        stockBase: 0,
+      } as UpdateMarketingProductDto),
+    ).rejects.toThrow('商品库存已变化，请刷新后重试');
+  });
+
+  it('编辑携带套餐基准版本：版本不一致提示刷新，版本一致走条件更新', async () => {
+    marketingSharedService.findProductOrThrow.mockResolvedValue(
+      buildProductRow({ packageVersion: 1 }),
+    );
+
+    await expect(
+      service.updateProduct(user, 7, {
+        description: '只改说明',
+        packageVersionBase: 0,
+      } as UpdateMarketingProductDto),
+    ).rejects.toThrow('商品套餐已被其他店员更新，请刷新后重试');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+
+    prisma.marketingProduct.updateMany.mockResolvedValueOnce({ count: 1 });
+    prisma.marketingProduct.findUniqueOrThrow.mockResolvedValue(
+      buildCreatedProduct({ packageVersion: 2 }),
+    );
+    await service.updateProduct(user, 7, {
+      description: '只改说明',
+      packageVersionBase: 1,
+    } as UpdateMarketingProductDto);
+
+    expect(prisma.marketingProduct.updateMany).toHaveBeenCalledWith({
+      where: { id: 7, packageVersion: 1 },
+      data: expect.objectContaining({
+        description: '只改说明',
+        packageVersion: 2,
+      }),
+    });
+    expect(prisma.marketingProduct.update).not.toHaveBeenCalled();
+
+    prisma.marketingProduct.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      service.updateProduct(user, 7, {
+        description: '并发冲突',
+        packageVersionBase: 1,
+      } as UpdateMarketingProductDto),
+    ).rejects.toThrow('商品套餐已被其他店员更新，请刷新后重试');
   });
 
   it('上架餐饮套餐必须当前版本非空且仍可履约；空套餐禁止上架', async () => {

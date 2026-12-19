@@ -177,7 +177,7 @@ describe('ClubProductBootstrapService', () => {
         productId: 18,
         quantity: 1,
         personCount: 2,
-        usePoints: true,
+        usePoints: false,
       }),
     );
     expect(clubOrderPreviewService.previewServiceOrder).not.toHaveBeenCalled();

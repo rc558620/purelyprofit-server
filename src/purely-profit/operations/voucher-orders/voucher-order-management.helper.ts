@@ -16,7 +16,6 @@ import {
 import type {
   QueryVoucherOrdersDto,
   VoucherOrderListItemDto,
-  VoucherOrderPackageItemDto,
 } from './dto/voucher-order-management.dto';
 import {
   VoucherOrderStatusFilter,
@@ -185,31 +184,6 @@ export const VOUCHER_ORDER_MANAGE_LIST_SELECT = {
   usedAt: true,
   usedByStaffName: true,
   usedScanOrder: { select: { orderNo: true } },
-  packageItems: {
-    select: {
-      id: true,
-      menuProductNameSnapshot: true,
-      categoryNameSnapshot: true,
-      imageUrlSnapshot: true,
-      quantityPerPack: true,
-      purchaseQuantity: true,
-      totalQuantity: true,
-      unitOriginalPriceFen: true,
-      lineOriginalAmountFen: true,
-      sortOrder: true,
-      specs: {
-        select: {
-          specOptionId: true,
-          specGroupNameSnapshot: true,
-          specOptionNameSnapshot: true,
-          extraPriceFen: true,
-          sortOrder: true,
-        },
-        orderBy: { sortOrder: 'asc' },
-      },
-    },
-    orderBy: { sortOrder: 'asc' },
-  },
   createdAt: true,
   expiresAt: true,
   confirmedAt: true,
@@ -301,23 +275,50 @@ export const buildTimeRange = (
  * total 必须是全量口径：一旦把游标条件带进 count，翻页时 total 会一路变小，
  * 前端「已显示全部 N 条」与 hasMore 判定都会失真。
  */
+/**
+ * 餐饮券「顾客已自核销、店员尚未录单」的订单条件：
+ * 这类券虽然 DB 状态已是 used，但履约尚未完成，不应从商家待处理列表中消失。
+ */
+const AWAITING_ENTRY_WHERE = {
+  status: 'used',
+  usage: 'scan_ordering',
+  verifyAt: { not: null },
+  usedAt: null,
+  usedSessionId: null,
+  usedScanOrderId: null,
+} satisfies Prisma.ClubVoucherOrderWhereInput;
+
+export const isAwaitingMerchantEntry = (row: {
+  usage: string;
+  status: string;
+  verifyAt: Date | null;
+  usedAt: Date | null;
+  usedSessionId: number | null;
+  usedScanOrderId: number | null;
+}): boolean =>
+  row.usage === 'scan_ordering' &&
+  row.status === 'used' &&
+  row.verifyAt !== null &&
+  row.usedAt === null &&
+  row.usedSessionId === null &&
+  row.usedScanOrderId === null;
+
 export const buildVoucherOrderListWhere = (
   storeId: number,
   query: QueryVoucherOrdersDto,
   usage: 'space' | 'scan_ordering',
 ): Prisma.ClubVoucherOrderWhereInput => {
   const timeRange = buildTimeRange(query);
-  return {
+  const statusFilter =
+    query.status && query.status !== VoucherOrderStatusFilter.ALL
+      ? query.status
+      : undefined;
+  const where: Prisma.ClubVoucherOrderWhereInput = {
     storeId,
     usage,
-    // 未支付草稿单（用户弃付）不进商家端列表：与用户端列表口径一致
-    status: { in: [...MERCHANT_VISIBLE_STATUSES] },
-    ...(query.status && query.status !== VoucherOrderStatusFilter.ALL
-      ? { status: query.status }
-      : {}),
     ...(timeRange ? { createdAt: timeRange } : {}),
     // 关键词搜索：匹配订单号、买家姓名、买家电话、券码（与前端搜索框契约一致）。
-    // 这里的 OR 与游标条件的 OR 不同层：游标条件由调用方包进 AND，避免互相覆盖。
+    // 这里的 OR 与状态筛选的 OR 不同层，状态条件放进 AND，避免互相覆盖。
     ...(query.keyword
       ? {
           OR: [
@@ -329,29 +330,22 @@ export const buildVoucherOrderListWhere = (
         }
       : {}),
   };
+  if (!statusFilter) {
+    // 未支付草稿单（用户弃付）不进商家端列表：与用户端列表口径一致
+    where.status = { in: [...MERCHANT_VISIBLE_STATUSES] };
+  } else if (statusFilter === VoucherOrderStatusFilter.PENDING) {
+    // 「已下单」待处理筛选同时包含顾客已自核销、待店员录单的餐饮券
+    where.AND = [{ OR: [{ status: 'pending' }, AWAITING_ENTRY_WHERE] }];
+  } else if (statusFilter === VoucherOrderStatusFilter.USED) {
+    // 「已消费」只包含店员已完成履约的 used 券；待录单的餐饮券不算已消费
+    where.AND = [{ status: 'used', NOT: AWAITING_ENTRY_WHERE }];
+  } else {
+    where.status = statusFilter;
+  }
+  return where;
 };
 
 /** 订单实体 → 列表项（时间为 ISO 字符串，金额保持分单位） */
-const toPackageItemDto = (
-  item: VoucherOrderManageListRow['packageItems'][number],
-): VoucherOrderPackageItemDto => ({
-  id: item.id,
-  menuProductName: item.menuProductNameSnapshot,
-  categoryName: item.categoryNameSnapshot,
-  imageUrl: item.imageUrlSnapshot,
-  quantityPerPack: item.quantityPerPack,
-  purchaseQuantity: item.purchaseQuantity,
-  totalQuantity: item.totalQuantity,
-  unitOriginalPriceFen: item.unitOriginalPriceFen,
-  lineOriginalAmountFen: item.lineOriginalAmountFen,
-  specs: item.specs.map((spec) => ({
-    specOptionId: spec.specOptionId,
-    specGroupName: spec.specGroupNameSnapshot,
-    specOptionName: spec.specOptionNameSnapshot,
-    extraPriceFen: spec.extraPriceFen,
-  })),
-});
-
 export const toListItem = (
   row: VoucherOrderManageListRow,
 ): VoucherOrderListItemDto => {
@@ -366,7 +360,7 @@ export const toListItem = (
     productImage: row.product.image,
     usage: row.usage,
     packageName: row.packageName,
-    packageItems: row.packageItems.map(toPackageItemDto),
+    awaitingEntry: isAwaitingMerchantEntry(row),
     quantity: row.quantity,
     remark: row.remark,
     paidAmountFen: row.paidAmountFen,

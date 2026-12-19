@@ -6,10 +6,12 @@
  */
 import type { ScanOrderPaymentStatus, ScanOrderStatus } from '@prisma/client';
 import {
+  computeOrderDiscountAmountFen,
   fenToYuan,
   pointsDeductAmountFen,
   toDiscountItems,
 } from '../../../purely-club/scan-ordering/club-scan-ordering-order.mapper';
+import type { OrderDiscountItem } from '../../../purely-club/scan-ordering/club-scan-ordering-order.mapper';
 import type { ScanOrderingPriceInput } from './scan-ordering-pricing.service';
 import type {
   ScanOrderingAmountSummary,
@@ -40,6 +42,10 @@ export interface ScanOrderingAmountSummarySource {
   paidAmount: number;
   payableAmount: number;
   marketingSnapshot: unknown;
+  /** 是否手工补录单（无营销快照时按订单优惠额兜底生成优惠清单）。 */
+  manualEntry?: boolean;
+  /** 手工补录元数据（识别纯利宝团购/平台券面抵扣的优惠标签）。 */
+  manualEntryMetadata?: unknown;
 }
 
 /** 订单列表查询 select 返回的记录形态。 */
@@ -102,6 +108,184 @@ export interface ScanOrderDetailSource extends ScanOrderingAmountSummarySource {
   }>;
 }
 
+/** 录入单平台结算渠道展示标签（团购到店 / 第三方外卖） */
+const MANUAL_ENTRY_CHANNEL_LABELS: Record<string, string> = {
+  meituan: '美团外卖',
+  eleme: '饿了么',
+  meituanVoucher: '美团团购',
+  douyin: '抖音团购',
+  dianping: '大众点评',
+  other: '其他平台',
+  chunlibao: '纯利宝团购',
+};
+
+/** 读取元数据中的非空字符串，缺失/空白返回 null。 */
+const readTrimmedMetaText = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+
+/** 提取手工补录元数据对象（非对象统一按 null 处理）。 */
+const readManualEntryMeta = (metadata: unknown): Record<string, unknown> | null =>
+  metadata && typeof metadata === 'object'
+    ? (metadata as Record<string, unknown>)
+    : null;
+
+/**
+ * 读取手工补录单的平台结算渠道值（chunlibao/meituanVoucher/...）。
+ * 现金/微信/支付宝/刷卡等线下收款单不属于平台结算，不输出渠道。
+ */
+export const readManualEntryChannelValue = (
+  manualEntry: boolean,
+  metadata: unknown,
+): string | null => {
+  if (!manualEntry) return null;
+  const meta = readManualEntryMeta(metadata);
+  const paymentMethod = readTrimmedMetaText(meta?.paymentMethod);
+  const diningMode = readTrimmedMetaText(meta?.diningMode);
+  const isPlatformSettlement =
+    paymentMethod === 'platform' ||
+    diningMode === 'platform' ||
+    diningMode === 'takeaway';
+  if (!isPlatformSettlement) return null;
+  return readTrimmedMetaText(meta?.sourceChannel);
+};
+
+/** 平台结算手工补录单的渠道展示标签（纯利宝团购/美团团购/美团外卖…）；非平台结算返回 null。 */
+export const resolveManualEntryChannelLabel = (
+  manualEntry: boolean,
+  metadata: unknown,
+): string | null => {
+  const channel = readManualEntryChannelValue(manualEntry, metadata);
+  return channel ? (MANUAL_ENTRY_CHANNEL_LABELS[channel] ?? channel) : null;
+};
+
+/** 手工补录单优惠标签：纯利宝团购=团购优惠，其他平台结算=券面抵扣，其余回退优惠。 */
+export const resolveManualEntryDiscountLabel = (
+  manualEntry: boolean,
+  metadata: unknown,
+): string => {
+  const channel = readManualEntryChannelValue(manualEntry, metadata);
+  if (channel === 'chunlibao') return '团购优惠';
+  return channel !== null ? '券面抵扣' : '优惠';
+};
+
+/** 优惠清单组装入参：营销快照优先，手工补录单无快照时按订单优惠额兜底。 */
+export interface OrderDiscountItemsSource extends ScanOrderingAmountSummarySource {
+  marketingSnapshot: unknown;
+}
+
+/** 团购券订单优惠拆解行（纯利宝购买时固化，含会员等级折扣/活动折扣/满减/积分等） */
+export interface VoucherDiscountItemMeta {
+  /** 展示标签（如「会员等级折扣 8折」） */
+  label: string;
+  /** 优惠金额（分，正数） */
+  amountFen: number;
+  /** 被覆盖/失效优惠（划线项）：不计入已优惠合计 */
+  isStrikethrough: boolean;
+}
+
+/** 从团购券订单 breakdownItems 快照提取优惠行（仅抵扣行，value 形如 `-¥6.6`）。 */
+export const extractVoucherDiscountItemsFromBreakdown = (
+  breakdownItems: unknown,
+): VoucherDiscountItemMeta[] => {
+  if (!Array.isArray(breakdownItems)) return [];
+  const items: VoucherDiscountItemMeta[] = [];
+  for (const raw of breakdownItems) {
+    if (raw === null || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    if (item.isDeduction !== true) continue;
+    const label = readTrimmedMetaText(item.label);
+    const value = readTrimmedMetaText(item.value);
+    if (!label || !value) continue;
+    const matched = /^-¥(\d+(?:\.\d+)?)$/.exec(value);
+    if (!matched) continue;
+    const amountFen = Math.round(Number(matched[1]) * 100);
+    if (!Number.isFinite(amountFen) || amountFen <= 0) continue;
+    items.push({
+      label,
+      amountFen,
+      isStrikethrough: item.isStrikethrough === true,
+    });
+  }
+  return items;
+};
+
+/** 读取手工补录元数据中固化的团购券优惠拆解行。 */
+const readVoucherDiscountItems = (
+  metadata: unknown,
+): VoucherDiscountItemMeta[] => {
+  const meta = readManualEntryMeta(metadata);
+  const raw = meta?.voucherDiscountItems;
+  if (!Array.isArray(raw)) return [];
+  const items: VoucherDiscountItemMeta[] = [];
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== 'object') continue;
+    const row = entry as Record<string, unknown>;
+    const label = readTrimmedMetaText(row.label);
+    const amountFen =
+      typeof row.amountFen === 'number' && Number.isFinite(row.amountFen)
+        ? Math.round(row.amountFen)
+        : 0;
+    if (!label || amountFen <= 0) continue;
+    items.push({
+      label,
+      amountFen,
+      isStrikethrough: row.isStrikethrough === true,
+    });
+  }
+  return items;
+};
+
+/**
+ * 组装优惠清单：普通扫码订单取营销快照明细；
+ * 手工补录单（团购券核销/平台券面抵扣）没有营销快照，按订单优惠额兜底；
+ * 纯利宝团购券带购买时固化的优惠拆解（会员等级折扣/活动折扣/满减/积分），
+ * 与团购优惠（套餐原价与团购价差）拆分展示，使清单合计等于已优惠。
+ */
+export const resolveOrderDiscountItems = (
+  order: OrderDiscountItemsSource,
+): OrderDiscountItem[] => {
+  const marketingItems = toDiscountItems(order.marketingSnapshot);
+  if (marketingItems.length > 0) return marketingItems;
+  if (!order.manualEntry) return [];
+  const discountFen = computeOrderDiscountAmountFen(order);
+  if (discountFen <= 0) return [];
+  const baseLabel = resolveManualEntryDiscountLabel(
+    order.manualEntry ?? false,
+    order.manualEntryMetadata,
+  );
+  const voucherItems = readVoucherDiscountItems(order.manualEntryMetadata);
+  if (voucherItems.length === 0) {
+    return [
+      {
+        label: baseLabel,
+        amount: -fenToYuan(discountFen),
+        isStrikethrough: false,
+      },
+    ];
+  }
+  const activeVoucherFen = voucherItems.reduce(
+    (sum, item) => (item.isStrikethrough ? sum : sum + item.amountFen),
+    0,
+  );
+  const baseFen = Math.max(discountFen - activeVoucherFen, 0);
+  const items: OrderDiscountItem[] = [];
+  if (baseFen > 0) {
+    items.push({
+      label: baseLabel,
+      amount: -fenToYuan(baseFen),
+      isStrikethrough: false,
+    });
+  }
+  for (const item of voucherItems) {
+    items.push({
+      label: item.label,
+      amount: -fenToYuan(item.amountFen),
+      isStrikethrough: item.isStrikethrough,
+    });
+  }
+  return items;
+};
+
 /** 读取手工补录元数据中的展示字段（缺失按 null 返回，不泄露券码/手机号） */
 const readManualEntryDisplayMeta = (
   manualEntry: boolean,
@@ -111,23 +295,10 @@ const readManualEntryDisplayMeta = (
   sourceChannel: string | null;
   voucherOrderNo: string | null;
 } => {
-  const meta =
-    manualEntry && metadata && typeof metadata === 'object'
-      ? (metadata as Record<string, unknown>)
-      : null;
-  const sourceChannel =
-    typeof meta?.sourceChannel === 'string' && meta.sourceChannel.trim() !== ''
-      ? meta.sourceChannel.trim()
-      : null;
-  const voucherOrderNo =
-    typeof meta?.voucherOrderNo === 'string' &&
-    meta.voucherOrderNo.trim() !== ''
-      ? meta.voucherOrderNo.trim()
-      : null;
-  const diningMode =
-    typeof meta?.diningMode === 'string' && meta.diningMode.trim() !== ''
-      ? meta.diningMode.trim()
-      : null;
+  const meta = manualEntry ? readManualEntryMeta(metadata) : null;
+  const sourceChannel = readManualEntryChannelValue(manualEntry, metadata);
+  const voucherOrderNo = readTrimmedMetaText(meta?.voucherOrderNo);
+  const diningMode = readTrimmedMetaText(meta?.diningMode);
   return { diningMode, sourceChannel, voucherOrderNo };
 };
 
@@ -156,11 +327,11 @@ export const toAmountSummary = (
     }),
     payableAmount: fenToYuan(realPayableFen),
     outstandingAmount: fenToYuan(Math.max(realPayableFen - realPaidFen, 0)),
-    // 积分抵扣金额与优惠清单：由后端从营销快照组装，前端只读展示
+    // 积分抵扣金额与优惠清单：普通订单从营销快照组装，手工补录单按订单优惠额兜底
     pointsDeductAmount: fenToYuan(
       pointsDeductAmountFen(order.marketingSnapshot),
     ),
-    discountItems: toDiscountItems(order.marketingSnapshot),
+    discountItems: resolveOrderDiscountItems(order),
   };
 };
 

@@ -104,25 +104,6 @@ export interface FakeListRow {
   paidAmountFen: number;
   usage: 'space' | 'scan_ordering';
   packageName: string | null;
-  packageItems: Array<{
-    id: number;
-    menuProductNameSnapshot: string;
-    categoryNameSnapshot: string | null;
-    imageUrlSnapshot: string | null;
-    quantityPerPack: number;
-    purchaseQuantity: number;
-    totalQuantity: number;
-    unitOriginalPriceFen: number;
-    lineOriginalAmountFen: number;
-    sortOrder: number;
-    specs: Array<{
-      specOptionId: number;
-      specGroupNameSnapshot: string | null;
-      specOptionNameSnapshot: string;
-      extraPriceFen: number;
-      sortOrder: number;
-    }>;
-  }>;
   status: string;
   usedSessionId: number | null;
   usedScanOrderId: number | null;
@@ -160,7 +141,6 @@ export const buildVoucherOrderListRow = (
   paidAmountFen: 1000,
   usage: 'space',
   packageName: null,
-  packageItems: [],
   status: 'pending',
   usedSessionId: null,
   usedScanOrderId: null,

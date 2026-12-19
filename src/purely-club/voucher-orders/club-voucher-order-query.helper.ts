@@ -10,6 +10,7 @@ import {
 import type { ClubVoucherOrderStatusValue } from './club-voucher-orders.types';
 import { encodeClubCursor } from '../shared/club-keyset-cursor.util';
 import {
+  isUnfulfilledUserVerified,
   isVoucherOverdue,
   type VoucherOrderFulfillmentState,
 } from './club-voucher-order-expiry.helper';
@@ -211,6 +212,35 @@ export type VoucherOrderListItem = {
   refundNo: string | null;
   /** 券用途：历史行 / 测试构造兜底 space */
   usage?: string | null;
+  /** 顾客端立即核销时间（判断「已核销，待商家录单」展示文案） */
+  verifyAt?: Date | null;
+  /** 店员履约/开台核销时间 */
+  usedAt?: Date | null;
+  /** 空间开台会话 ID */
+  usedSessionId?: number | null;
+  /** 餐饮扫码点餐单 ID */
+  usedScanOrderId?: number | null;
+};
+
+/**
+ * 展示文案：顾客自核销但履约尚未完成的 used 券，
+ * 餐饮券显示「已核销，待商家录单」，空间券显示「已核销」，不再显示「已使用」。
+ */
+export const resolveClubVoucherStatusLabel = (
+  order: Pick<
+    VoucherOrderListItem,
+    | 'status'
+    | 'usage'
+    | 'verifyAt'
+    | 'usedAt'
+    | 'usedSessionId'
+    | 'usedScanOrderId'
+  >,
+): string => {
+  if (order.status === 'used' && isUnfulfilledUserVerified(order)) {
+    return order.usage === 'scan_ordering' ? '已核销，待商家录单' : '已核销';
+  }
+  return STATUS_LABEL_MAP[order.status] ?? order.status;
 };
 
 /** 状态值守卫（兜底返回 pending） */
@@ -243,7 +273,7 @@ export const toListItem = (
   discountAmountFen: order.discountAmountFen,
   paidAmountFen: order.paidAmountFen,
   status: toStatusValue(order.status),
-  statusLabel: STATUS_LABEL_MAP[order.status] ?? order.status,
+  statusLabel: resolveClubVoucherStatusLabel(order),
   usage:
     order.usage === 'scan_ordering'
       ? ('scan_ordering' as const)
@@ -285,6 +315,7 @@ export const toDetailDto = (
     pointsUsed: number;
     remark: string | null;
     breakdownItems: Prisma.JsonValue | null;
+    usedSessionId?: number | null;
     usedScanOrderId?: number | null;
     usedScanOrder?: { orderNo: string } | null;
     usedByStaffName?: string | null;

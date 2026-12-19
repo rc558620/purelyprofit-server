@@ -16,6 +16,10 @@ import type {
   ManualEntryVoucherOrderRecord,
 } from './manual-entry-voucher.helper';
 import { isManualEntryVoucherUserVerified } from './manual-entry-voucher.helper';
+import {
+  extractVoucherDiscountItemsFromBreakdown,
+  type VoucherDiscountItemMeta,
+} from '../scan-ordering-order.mapper';
 import type { VoucherOrderOperatorSnapshot } from '../../voucher-orders/voucher-order-operator.helper';
 import type { CreateManualEntryOrderDto } from './dto/manual-entry.dto';
 
@@ -35,6 +39,8 @@ export interface ManualEntryVoucherRedemptionMetadata {
   voucherPaidAmountFen: number;
   fulfillmentSalesFen: number;
   inStoreReceivableFen: number;
+  /** 购券时固化的优惠拆解行（会员等级折扣/活动折扣/满减/积分），用于小票优惠清单 */
+  voucherDiscountItems?: VoucherDiscountItemMeta[];
 }
 
 /** 核销绑定结果：时间与券码供事务提交后的实时广播使用 */
@@ -169,6 +175,9 @@ export const buildManualEntryVoucherRedemptionMetadata = (
   voucherPaidAmountFen: amounts.paidAmountFen,
   fulfillmentSalesFen: amounts.fulfillmentSalesFen,
   inStoreReceivableFen: amounts.inStoreReceivableFen,
+  voucherDiscountItems: extractVoucherDiscountItemsFromBreakdown(
+    order.breakdownItems,
+  ),
 });
 
 /** 核销绑定入参 */

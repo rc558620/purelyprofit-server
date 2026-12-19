@@ -1,4 +1,5 @@
 import * as iconv from 'iconv-lite';
+import { rightAlignReceiptAmount } from './scan-ordering-receipt-layout.utils';
 import type {
   EscPosEncoding,
   EscPosTicket,
@@ -16,6 +17,9 @@ const LF = 0x0a;
 /** 分隔线宽度（80mm 小票纸约 32 个半角字符）。 */
 const DIVIDER = '--------------------------------';
 
+/** 同一行字段间距（两个半角空格，与空间消费小票「顾客 / 人数」间距一致）。 */
+const RECEIPT_FIELD_GAP = '  ';
+
 /** 切纸前送纸行数：让最后一行完全越过切刀位置，避免结尾内容被切掉。
  *  按本机打印头到切刀约 20mm（顶部物理留白≈2cm）估算，4 行≈17mm 为最优值；
  *  若实测结尾被切到则加回 5-6 行。 */
@@ -29,9 +33,9 @@ const FEED_LINES_BEFORE_CUT = 4;
 export class EscPosTicketBuilder {
   constructor(private readonly encoding: EscPosEncoding = 'utf8') {}
 
-  /** 编译订单小票为 ESC/POS 字节流（内容与顺序对齐浏览器预览：
-   *  顾客票=门店/标题/订单号/取餐号/桌台/下单时间/商品表头/商品+规格/备注/优惠清单/已优惠/实付/操作员/页脚；
-   *  后厨单=门店/标题/桌台/取餐号/订单号/下单时间/商品表头/商品+规格/操作员/备注）。 */
+  /** 编译订单小票为 ESC/POS 字节流：
+   *  顾客票=门店/标题/订单号/桌台+取餐号同行/下单时间/商品表头/商品+规格/备注/优惠清单/已优惠/实付/操作员/页脚；
+   *  后厨单=门店/标题/订单号/桌台+取餐号同行/下单时间/商品表头/商品+规格/操作员/备注。 */
   buildTicket(ticket: EscPosTicket): Buffer {
     const out: number[] = [];
     const kitchen = ticket.variant === 'kitchen';
@@ -49,33 +53,31 @@ export class EscPosTicketBuilder {
     this.line(out, ticket.title, { align: 'center' });
     out.push(LF);
 
-    // 信息区顺序：订单号 → 取餐号 → 桌台 → 下单时间（顾客票与后厨单统一）
+    // 信息区顺序：订单号 → 桌台+取餐号同行 → 下单时间（顾客票与后厨单统一）
     this.line(out, `订单号：${ticket.orderNo}`);
-    if (ticket.pickupNumberLabel) {
-      this.line(out, `取餐号：${ticket.pickupNumberLabel}`);
-    }
     if (ticket.tableName) {
-      this.line(out, `桌台：${ticket.tableName}`);
+      const pickupText = ticket.pickupNumberLabel
+        ? `${RECEIPT_FIELD_GAP}取餐号：${ticket.pickupNumberLabel}`
+        : '';
+      this.line(out, `桌台：${ticket.tableName}${pickupText}`);
+    } else if (ticket.pickupNumberLabel) {
+      this.line(out, `取餐号：${ticket.pickupNumberLabel}`);
     }
     if (ticket.createdAtLabel) {
       this.line(out, `下单时间：${ticket.createdAtLabel}`);
     }
-    if (!kitchen && ticket.noFurtherPayment) {
-      this.line(out, '来源：纯利宝团购');
-      this.line(out, '支付状态：已支付');
-      this.line(out, '到店无需再收款');
-    }
     this.line(out, DIVIDER);
 
-    // 商品明细：不加粗，商品行展示数量与金额
+    // 商品明细：不加粗，顾客票商品行展示数量与右对齐金额
     this.line(out, '商品明细');
     for (const item of ticket.items) {
       const displayAmount = item.lineTotalAmount ?? item.payableLineAmount;
-      const priceText =
+      const itemLabel = `${item.name} x${item.quantity}`;
+      const itemLine =
         !kitchen && displayAmount != null
-          ? `  ￥${displayAmount.toFixed(2)}`
-          : '';
-      this.line(out, `${item.name} x${item.quantity}${priceText}`);
+          ? rightAlignReceiptAmount(itemLabel, `￥${displayAmount.toFixed(2)}`)
+          : itemLabel;
+      this.line(out, itemLine);
       if (item.specs.length > 0) {
         // 同一商品的多个规格用顿号合并展示
         this.line(out, `  ${item.specs.map((spec) => spec.name).join('、')}`);
@@ -122,7 +124,10 @@ export class EscPosTicketBuilder {
       this.line(out, DIVIDER);
     }
 
-    // 实付区块：已优惠（带 ¥ 符号与冒号） + 实付金额
+    // 实付区块：先输出合计，再输出已优惠（带 ¥ 符号与冒号） + 实付金额
+    if (ticket.originalAmount) {
+      this.line(out, `合计：￥${ticket.originalAmount}`);
+    }
     if (ticket.discountAmount != null && ticket.discountAmount > 0) {
       this.line(out, `已优惠：¥${ticket.discountAmount.toFixed(2)} 元`);
     }
@@ -161,14 +166,19 @@ export class EscPosTicketBuilder {
     this.line(out, ticket.title, { align: 'center' });
     out.push(LF);
 
-    // 信息区：空间 → 顾客 → 人数 → 开台 → 结账 → 时长 → 计费 → 台位费单价
+    // 信息区：空间 → 顾客/人数 → 开台 → 结账 → 时长 → 计费 → 台位费单价
     this.line(out, `空间：${ticket.spaceName}`);
+    // 顾客与人数合并一行：顾客在前、人数在后，中间留两个半角空格作间距
+    const guestInfoParts: string[] = [];
     if (ticket.guestName) {
-      this.line(out, `顾客：${ticket.guestName}`);
+      guestInfoParts.push(`顾客：${ticket.guestName}`);
     }
     if (ticket.guestCount != null) {
       // 数字与汉字之间不留半角空格：热敏机中文模式下空格按全角宽度出纸，会拉出一个字的缝
-      this.line(out, `人数：${ticket.guestCount}人`);
+      guestInfoParts.push(`人数：${ticket.guestCount}人`);
+    }
+    if (guestInfoParts.length > 0) {
+      this.line(out, guestInfoParts.join('  '));
     }
     this.line(out, `开台：${ticket.startTimeLabel}`);
     this.line(out, `结账：${ticket.endTimeLabel}`);

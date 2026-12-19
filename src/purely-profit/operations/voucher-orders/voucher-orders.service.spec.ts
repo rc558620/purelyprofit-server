@@ -59,6 +59,7 @@ describe('VoucherOrdersService', () => {
       { status: 'pending' },
       {
         status: 'used',
+        usage: 'scan_ordering',
         verifyAt: { not: null },
         usedAt: null,
         usedSessionId: null,
@@ -98,6 +99,7 @@ describe('VoucherOrdersService', () => {
       { status: 'pending' },
       {
         status: 'used',
+        usage: 'scan_ordering',
         verifyAt: { not: null },
         usedAt: null,
         usedSessionId: null,
@@ -160,6 +162,75 @@ describe('VoucherOrdersService', () => {
     };
     expect(listWhere.where.status.in).toEqual(statuses);
     expect(countWhere.where.status.in).toEqual(statuses);
+  });
+
+  it('待处理筛选包含顾客已自核销待录单的餐饮券；已消费筛选排除它们', async () => {
+    const { service, prisma } = await createVoucherOrdersTestService();
+    const awaitingEntry = {
+      ...buildVoucherOrderListRow(9, new Date('2026-12-15T02:00:00.000Z')),
+      usage: 'scan_ordering' as const,
+      status: 'used',
+      verifyAt: new Date('2026-12-15T03:00:00.000Z'),
+      usedAt: null,
+      usedSessionId: null,
+      usedScanOrderId: null,
+    };
+    prisma.clubVoucherOrder.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([awaitingEntry]);
+    prisma.clubVoucherOrder.count.mockResolvedValue(1);
+
+    const pendingResult = await service.listVoucherOrders(currentUser, {
+      status: VoucherOrderStatusFilter.PENDING,
+      limit: 20,
+      offset: 0,
+    });
+
+    const pendingWhere = prisma.clubVoucherOrder.findMany.mock.calls[1][0] as {
+      where: Record<string, unknown>;
+    };
+    expect(pendingWhere.where.AND).toEqual([
+      {
+        OR: [
+          { status: 'pending' },
+          {
+            status: 'used',
+            usage: 'scan_ordering',
+            verifyAt: { not: null },
+            usedAt: null,
+            usedSessionId: null,
+            usedScanOrderId: null,
+          },
+        ],
+      },
+    ]);
+    expect(pendingResult.items[0]).toMatchObject({
+      status: 'used',
+      awaitingEntry: true,
+    });
+
+    prisma.clubVoucherOrder.findMany.mockResolvedValueOnce([]);
+    await service.listVoucherOrders(currentUser, {
+      status: VoucherOrderStatusFilter.USED,
+      limit: 20,
+      offset: 0,
+    });
+    const usedWhere = prisma.clubVoucherOrder.findMany.mock.calls[3][0] as {
+      where: Record<string, unknown>;
+    };
+    expect(usedWhere.where.AND).toEqual([
+      {
+        status: 'used',
+        NOT: {
+          status: 'used',
+          usage: 'scan_ordering',
+          verifyAt: { not: null },
+          usedAt: null,
+          usedSessionId: null,
+          usedScanOrderId: null,
+        },
+      },
+    ]);
   });
 
   it('确认订单只预读必要字段，并用带状态条件的原子更新防并发重复确认', async () => {
@@ -302,7 +373,7 @@ describe('VoucherOrdersService', () => {
     expect(prisma.clubVoucherOrder.updateMany).not.toHaveBeenCalled();
   });
 
-  it('餐饮门店列表与确认按 scan_ordering 用途隔离，返回餐饮套餐明细与点餐单号', async () => {
+  it('餐饮门店列表与确认按 scan_ordering 用途隔离，返回套餐名称与点餐单号', async () => {
     const { service, prisma, access } = await createVoucherOrdersTestService();
     access.resolve.mockResolvedValue({
       storeId: 2,
@@ -320,29 +391,6 @@ describe('VoucherOrdersService', () => {
           usedAt: new Date('2026-12-15T03:00:00.000Z'),
           usedByStaffName: '收银员',
           usedScanOrder: { orderNo: 'SO-99' },
-          packageItems: [
-            {
-              id: 1,
-              menuProductNameSnapshot: '牛肉面',
-              categoryNameSnapshot: '主食',
-              imageUrlSnapshot: null,
-              quantityPerPack: 2,
-              purchaseQuantity: 2,
-              totalQuantity: 4,
-              unitOriginalPriceFen: 2000,
-              lineOriginalAmountFen: 8000,
-              sortOrder: 0,
-              specs: [
-                {
-                  specOptionId: 5,
-                  specGroupNameSnapshot: '口味',
-                  specOptionNameSnapshot: '微辣',
-                  extraPriceFen: 0,
-                  sortOrder: 0,
-                },
-              ],
-            },
-          ],
         },
       ]);
     prisma.clubVoucherOrder.count.mockResolvedValue(1);
@@ -363,21 +411,6 @@ describe('VoucherOrdersService', () => {
       usedScanOrderId: 99,
       usedScanOrderNo: 'SO-99',
       usedByStaffName: '收银员',
-      packageItems: [
-        {
-          menuProductName: '牛肉面',
-          quantityPerPack: 2,
-          purchaseQuantity: 2,
-          totalQuantity: 4,
-          lineOriginalAmountFen: 8000,
-          specs: [
-            {
-              specGroupName: '口味',
-              specOptionName: '微辣',
-            },
-          ],
-        },
-      ],
     });
 
     prisma.clubVoucherOrder.findFirst.mockResolvedValue(

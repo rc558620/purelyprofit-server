@@ -166,6 +166,54 @@ describe('SpacePrintDataService.loadOrder', () => {
     );
   });
 
+  it('团购券支付方式按开台团购平台展示（美团团购），不再只显示「团购券」', async () => {
+    prismaService.saleOrder.findFirst.mockResolvedValue({
+      ...saleOrder,
+      paymentMethod: 'groupon_voucher',
+      voucherPlatform: null,
+      grouponPlatform: null,
+      spaceSession: {
+        ...saleOrder.spaceSession,
+        prepaidVoucherPlatform: 'meituan',
+      },
+    });
+
+    const order = await service.loadOrder(11, 1);
+
+    expect(order.paymentMethodLabel).toBe('美团团购');
+  });
+
+  it('团购券缺少平台信息时回退展示「团购券」', async () => {
+    prismaService.saleOrder.findFirst.mockResolvedValue({
+      ...saleOrder,
+      paymentMethod: 'groupon_voucher',
+      voucherPlatform: null,
+      grouponPlatform: null,
+      spaceSession: {
+        ...saleOrder.spaceSession,
+        prepaidVoucherPlatform: null,
+        prepaidGrouponPlatform: null,
+      },
+    });
+
+    const order = await service.loadOrder(11, 1);
+
+    expect(order.paymentMethodLabel).toBe('团购券');
+  });
+
+  it('非四个指定平台的团购券保持平台原名，不追加「团购」', async () => {
+    prismaService.saleOrder.findFirst.mockResolvedValue({
+      ...saleOrder,
+      paymentMethod: 'groupon_voucher',
+      voucherPlatform: 'eleme',
+      grouponPlatform: null,
+    });
+
+    const order = await service.loadOrder(11, 1);
+
+    expect(order.paymentMethodLabel).toBe('饿了么');
+  });
+
   it('真实商品名恰好叫「预付款」时按普通商品计入，不被当作抵扣', async () => {
     // 商家自建商品可能叫「预付款」：它是真实商品（数字 productId），
     // 明细会打印它，抵扣与合计就不能再按名称把它扣一次，否则票面自相矛盾。

@@ -5,6 +5,7 @@ import type { ClubNewCustomerQuotaService } from '../shared/club-new-customer-qu
 import type { ClubOrderIdempotencyService } from '../shared/club-order-idempotency.service';
 import type { ClubOrderPreviewBreakdownService } from '../orders/club-order-preview-breakdown.service';
 import type { ClubWechatJsapiService } from '../payments/club-wechat-jsapi.service';
+import type { ClubWechatTransactionService } from '../payments/club-wechat-transaction.service';
 import type { ClubWechatOpenidService } from '../payments/club-wechat-openid.service';
 import type { ClubPaymentModeService } from '../payments/club-payment-mode.service';
 import type { CacheInvalidatorService } from '../../redis/cache-invalidator.service';
@@ -20,6 +21,12 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
   const prisma = {
     // findMany：落账事务外的券码批量查重（一次 IN 查询挑候选码）
     clubVoucherOrder: { findFirst: jest.fn(), findMany: jest.fn() },
+    clubVoucherOrderIntent: {
+      upsert: jest.fn(),
+      createMany: jest.fn(),
+      updateMany: jest.fn(),
+      findUnique: jest.fn(),
+    },
     // 落账走 $transaction，这里只用于证明确实进入了落账流程
     $transaction: jest.fn(),
   };
@@ -31,6 +38,9 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
   };
   const clubWechatJsapiService = {
     createJsapiPaymentParams: jest.fn(),
+  };
+  const clubWechatTransactionService = {
+    closeOrder: jest.fn(),
   };
   const breakdownService = { build: jest.fn() };
   const realtimeService = { emitVoucherOrderPaid: jest.fn() };
@@ -65,6 +75,17 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(prisma),
+    );
+    prisma.clubVoucherOrderIntent.upsert.mockResolvedValue({
+      status: 'active',
+    });
+    prisma.clubVoucherOrderIntent.createMany.mockResolvedValue({ count: 1 });
+    prisma.clubVoucherOrderIntent.updateMany.mockResolvedValue({ count: 1 });
+    prisma.clubVoucherOrderIntent.findUnique.mockResolvedValue({
+      status: 'terminated',
+    });
     // 券码候选全部可用：事务外一次批量查重即可确定
     prisma.clubVoucherOrder.findMany.mockResolvedValue([]);
     // 算价与落账已拆到独立 service：与下单服务共用同一批 mock，
@@ -88,8 +109,155 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
       idempotencyService as unknown as ClubOrderIdempotencyService,
       draftService,
       settlementServiceInstance,
+      clubWechatTransactionService as unknown as ClubWechatTransactionService,
     );
     settlementService = settlementServiceInstance;
+  });
+
+  it('按幂等键只读查询本人订单：命中返回订单号与状态，未命中返回 null', async () => {
+    idempotencyService.normalizeKey.mockReturnValue('idem-lookup-001');
+    prisma.clubVoucherOrder.findFirst.mockResolvedValueOnce({
+      orderNo: 'VC20261217000011',
+      status: 'unpaid',
+      paidAmountFen: 9900,
+      voucherCode: null,
+    });
+
+    await expect(
+      service.findOrderByIdempotencyKey(7, 'idem-lookup-001'),
+    ).resolves.toEqual({ orderNo: 'VC20261217000011', status: 'unpaid' });
+
+    idempotencyService.normalizeKey.mockReturnValue('idem-lookup-002');
+    prisma.clubVoucherOrder.findFirst.mockResolvedValueOnce(null);
+    await expect(
+      service.findOrderByIdempotencyKey(7, 'idem-lookup-002'),
+    ).resolves.toBeNull();
+
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    await expect(
+      service.findOrderByIdempotencyKey(7, 'bad'),
+    ).resolves.toBeNull();
+  });
+
+  it('终止旧意图：无订单时持久化 terminated 状态并返回 terminated=true，迟到请求被挡在落库前', async () => {
+    idempotencyService.normalizeKey.mockReturnValue('idem-terminate-001');
+    prisma.clubVoucherOrder.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      service.terminateOrderIntent(7, 'idem-terminate-001'),
+    ).resolves.toEqual({ found: false, terminated: true });
+    expect(prisma.clubVoucherOrderIntent.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          userId: 7,
+          idempotencyKey: 'idem-terminate-001',
+          status: 'terminated',
+        },
+      ],
+      skipDuplicates: true,
+    });
+    expect(prisma.clubVoucherOrderIntent.updateMany).toHaveBeenCalledWith({
+      where: {
+        userId: 7,
+        idempotencyKey: 'idem-terminate-001',
+        status: 'active',
+      },
+      data: { status: 'terminated' },
+    });
+
+    // 迟到的旧请求即使带着原键，也在算价/落库前被数据库中的终止状态挡住
+    prisma.clubVoucherOrderIntent.upsert.mockResolvedValueOnce({
+      status: 'terminated',
+    });
+    await expect(
+      service.createVoucherOrder(currentContext, dto, 'idem-terminate-001'),
+    ).rejects.toThrow('本次下单已终止');
+    expect(contextService.resolveContext).not.toHaveBeenCalled();
+  });
+
+  it('终止旧意图时已有订单则返回原单，不写终止状态', async () => {
+    idempotencyService.normalizeKey.mockReturnValue('idem-terminate-002');
+    prisma.clubVoucherOrder.findFirst.mockResolvedValueOnce({
+      orderNo: 'VC20261217000021',
+      status: 'pending',
+      paidAmountFen: 9900,
+      voucherCode: 'V123456789',
+    });
+
+    await expect(
+      service.terminateOrderIntent(7, 'idem-terminate-002'),
+    ).resolves.toEqual({
+      found: true,
+      terminated: false,
+      orderNo: 'VC20261217000021',
+      status: 'pending',
+    });
+    expect(prisma.clubVoucherOrderIntent.createMany).not.toHaveBeenCalled();
+    expect(prisma.clubVoucherOrderIntent.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('终止请求等待持锁的建单事务提交：看到已落单后返回原单而非 terminated', async () => {
+    idempotencyService.normalizeKey.mockReturnValue('idem-lock-001');
+    // 第一次查无订单；条件更新等持锁建单提交后 count=0；复查读到已提交订单
+    prisma.clubVoucherOrder.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        orderNo: 'VC20261217000031',
+        status: 'unpaid',
+      });
+    prisma.clubVoucherOrderIntent.updateMany.mockResolvedValueOnce({
+      count: 0,
+    });
+
+    await expect(
+      service.terminateOrderIntent(7, 'idem-lock-001'),
+    ).resolves.toEqual({
+      found: true,
+      terminated: false,
+      orderNo: 'VC20261217000031',
+      status: 'unpaid',
+    });
+  });
+
+  it('旧请求建单事务发现意图已终止：在预占库存前回滚，不完成余额结算', async () => {
+    idempotencyService.normalizeKey.mockReturnValue('idem-aborted-001');
+    jest.spyOn(draftService, 'prepare').mockResolvedValue(draftPlan as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 905 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      clubVoucherOrderIntent: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findUnique: jest.fn().mockResolvedValue({ status: 'terminated' }),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+    const completeSpy = jest
+      .spyOn(settlementService, 'completePayment')
+      .mockResolvedValue({
+        id: 'VC20261129000010',
+        orderNo: 'VC20261129000010',
+        status: 'pending',
+        voucherCode: 'V123456789',
+        amountFen: 9900,
+      });
+
+    await expect(
+      service.createVoucherOrder(currentContext, dto, 'idem-aborted-001'),
+    ).rejects.toThrow('本次下单已终止');
+
+    expect(tx.clubVoucherOrderIntent.updateMany).toHaveBeenCalled();
+    expect(tx.clubVoucherOrder.create).not.toHaveBeenCalled();
+    expect(tx.marketingProduct.updateMany).not.toHaveBeenCalled();
+    expect(completeSpy).not.toHaveBeenCalled();
   });
 
   it('幂等键命中已建订单时直接复用，不再算价与微信下单', async () => {
@@ -171,6 +339,7 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
           originalPrice: 6000,
           costPrice: null,
           categoryName: '餐饮',
+          packageVersion: 0,
         },
         customer: { id: 3 },
       },
@@ -223,7 +392,14 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
       }),
     );
     expect(tx.marketingProduct.updateMany).toHaveBeenCalledWith({
-      where: { id: 21, storeId: 11, stock: { gte: 2 } },
+      where: {
+        id: 21,
+        storeId: 11,
+        isActive: true,
+        price: 5000,
+        packageVersion: 0,
+        stock: { gte: 2 },
+      },
       data: { stock: { decrement: 2 } },
     });
   });
@@ -353,6 +529,69 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
       },
       marketingProduct: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findUnique: jest.fn().mockResolvedValue({
+          isActive: true,
+          packageVersion: 0,
+          price: 5000,
+          stock: 1,
+        }),
+      },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+
+    await expect(
+      service.createVoucherOrder(currentContext, dto),
+    ).rejects.toThrow('商品库存不足');
+
+    tx.marketingProduct.findUnique.mockResolvedValueOnce({
+      isActive: false,
+      packageVersion: 0,
+      price: 5000,
+      stock: 1,
+    });
+    await expect(
+      service.createVoucherOrder(currentContext, dto),
+    ).rejects.toThrow('商品不存在或已下架');
+
+    tx.marketingProduct.findUnique.mockResolvedValueOnce({
+      isActive: true,
+      packageVersion: 2,
+      price: 5000,
+      stock: 1,
+    });
+    await expect(
+      service.createVoucherOrder(currentContext, dto),
+    ).rejects.toThrow('商品价格或套餐已变化');
+
+    expect(clubWechatTransactionService.closeOrder).not.toHaveBeenCalled();
+  });
+
+  it('微信预下单后库存预留失败时关闭已发起的微信预下单', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    jest.spyOn(draftService, 'prepare').mockResolvedValue({
+      ...draftPlan,
+      paymentParams: {
+        timeStamp: '1',
+        nonceStr: 'n',
+        package: 'prepay_id=wx1',
+        signType: 'RSA',
+        paySign: 's',
+      },
+    } as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 901 }),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findUnique: jest.fn().mockResolvedValue({
+          isActive: false,
+          packageVersion: 2,
+          price: 5000,
+          stock: 1,
+        }),
       },
     };
     prisma.$transaction.mockImplementation(
@@ -362,6 +601,11 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
     await expect(
       service.createVoucherOrder(currentContext, dto),
     ).rejects.toBeInstanceOf(BadRequestException);
+
+    expect(clubWechatTransactionService.closeOrder).toHaveBeenCalledWith({
+      storeId: 11,
+      orderNo: 'VC20261129000010',
+    });
   });
 
   it('积分抵扣在建单时原子预占，并写下预占标记', async () => {

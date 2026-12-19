@@ -1,5 +1,6 @@
 // 桌台手工补录单读取：一次性拉取各桌录入单并按桌台分组（新链路 scan_orders + 老数据 saleOrder 兜底）
 import type { PrismaService } from '../../../prisma/prisma.service';
+import { readManualEntryChannelValue } from './scan-ordering-order.mapper';
 
 /** 手工补录单在桌台列表中的统一展示行 */
 export interface ManualEntryOrderRow {
@@ -24,10 +25,7 @@ const readVoucherMeta = (
     metadata && typeof metadata === 'object'
       ? (metadata as Record<string, unknown>)
       : null;
-  const sourceChannel =
-    typeof meta?.sourceChannel === 'string' && meta.sourceChannel.trim() !== ''
-      ? meta.sourceChannel.trim()
-      : null;
+  const sourceChannel = readManualEntryChannelValue(true, metadata);
   const voucherOrderNo =
     typeof meta?.voucherOrderNo === 'string' &&
     meta.voucherOrderNo.trim() !== ''

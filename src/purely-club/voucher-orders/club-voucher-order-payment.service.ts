@@ -14,7 +14,12 @@ import {
   CLUB_VOUCHER_ERROR_CODE,
   clubVoucherError,
 } from './club-voucher-orders.errors';
-import { CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE } from './club-voucher-orders.constants';
+import {
+  CLUB_VOUCHER_INTENT_TERMINATED_MESSAGE,
+  CLUB_VOUCHER_PRODUCT_NOT_FOUND_MESSAGE,
+  CLUB_VOUCHER_QUOTE_CHANGED_MESSAGE,
+  CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE,
+} from './club-voucher-orders.constants';
 import { Prisma } from '@prisma/client';
 import { PrismaService, TX_TIMEOUT_MEDIUM } from '../../prisma/prisma.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
@@ -31,6 +36,7 @@ import type {
   VoucherOrderCollectionIdentity,
 } from './club-voucher-order-payment.types';
 import { ClubVoucherOrderSettlementService } from './club-voucher-order-settlement.service';
+import { ClubWechatTransactionService } from '../payments/club-wechat-transaction.service';
 import { deductPointsForSettlement } from '../orders/club-order-settlement-points.utils';
 import { releaseUnpaidVoucherByOrderNo } from './club-voucher-unpaid-release.helper';
 import type {
@@ -41,6 +47,11 @@ import type {
 /** 团购券订单的幂等作用域（与服务购买订单区分开） */
 const VOUCHER_ORDER_IDEMPOTENCY_SCOPE = 'club:voucher-order:create';
 
+/** 团购券下单意图状态：处理中 / 已建单 / 已终止 */
+const INTENT_STATUS_ACTIVE = 'active';
+const INTENT_STATUS_COMPLETED = 'completed';
+const INTENT_STATUS_TERMINATED = 'terminated';
+
 @Injectable()
 export class ClubVoucherOrderPaymentService {
   private readonly logger = new Logger(ClubVoucherOrderPaymentService.name);
@@ -50,6 +61,7 @@ export class ClubVoucherOrderPaymentService {
     private readonly idempotencyService: ClubOrderIdempotencyService,
     private readonly draftService: ClubVoucherOrderDraftService,
     private readonly settlementService: ClubVoucherOrderSettlementService,
+    private readonly clubWechatTransactionService: ClubWechatTransactionService,
   ) {}
 
   /** 创建团购券订单草稿：校验商品/算价 → JSAPI 下单 → 落库 unpaid */
@@ -70,6 +82,14 @@ export class ClubVoucherOrderPaymentService {
       );
       if (existing) {
         return existing;
+      }
+      // 幂等意图持久化在数据库：已终止的直接拒绝；已完成但订单未命中的按处理中拒绝
+      const prepared = await this.prepareIntent(
+        currentContext.user.id,
+        idempotency,
+      );
+      if (prepared) {
+        return prepared;
       }
     }
 
@@ -108,6 +128,158 @@ export class ClubVoucherOrderPaymentService {
     params: { amountFen: number; transactionId?: string; paidAtMs?: number },
   ): Promise<ClubVoucherOrderDraftView> {
     return this.settlementService.confirmOrderPaidByCallback(orderNo, params);
+  }
+
+  /**
+   * 保证幂等意图记录存在且处于 active：用于下单请求开始阶段。
+   *
+   * - 记录不存在：创建 active 记录；
+   * - 已 terminated：拒绝（旧意图已被终止）；
+   * - 已 completed：复查订单并复用（并发同键请求已落单），查不到按处理中拒绝。
+   */
+  private async prepareIntent(
+    userId: number,
+    idempotency: string,
+  ): Promise<ClubVoucherOrderResponseDto | null> {
+    const intent = await this.prisma.clubVoucherOrderIntent.upsert({
+      where: {
+        userId_idempotencyKey: { userId, idempotencyKey: idempotency },
+      },
+      create: {
+        userId,
+        idempotencyKey: idempotency,
+        status: INTENT_STATUS_ACTIVE,
+      },
+      update: {},
+      select: { status: true },
+    });
+    if (intent.status === INTENT_STATUS_TERMINATED) {
+      throw this.buildIntentTerminatedError();
+    }
+    if (intent.status === INTENT_STATUS_COMPLETED) {
+      const existing = await this.findReusableOrder(userId, idempotency);
+      if (existing) {
+        return existing;
+      }
+      throw new ConflictException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.STATUS_ORDER_PROCESSING,
+          '订单正在处理，请稍后在订单列表查看',
+        ),
+      );
+    }
+    return null;
+  }
+
+  /** 旧购买意图已终止的业务异常 */
+  private buildIntentTerminatedError(): ConflictException {
+    return new ConflictException(
+      clubVoucherError(
+        CLUB_VOUCHER_ERROR_CODE.RULE_INTENT_TERMINATED,
+        CLUB_VOUCHER_INTENT_TERMINATED_MESSAGE,
+      ),
+    );
+  }
+
+  /**
+   * 终止旧购买意图：在同一事务内锁定该幂等意图记录并置为 terminated。
+   *
+   * 与建单事务更新同一条意图记录互斥：
+   * - 建单事务先持有记录锁：终止事务等待其提交，随后看到订单存在返回原单；
+   * - 终止事务先置 terminated：建单事务在预占库存前就失败回滚，不会占住库存；
+   * - 无订单且无进行中建单：返回 terminated=true，迟到的旧请求不能再建单/扣款。
+   */
+  async terminateOrderIntent(
+    userId: number,
+    idempotencyKey?: string,
+  ): Promise<{
+    found: boolean;
+    terminated: boolean;
+    orderNo?: string;
+    status?: string;
+  }> {
+    const normalized = this.idempotencyService.normalizeKey(idempotencyKey);
+    if (!normalized) {
+      return { found: false, terminated: false };
+    }
+
+    return this.prisma.$transaction(
+      async (tx) => {
+        const existing = await tx.clubVoucherOrder.findFirst({
+          where: { userId, idempotencyKey: normalized },
+          select: { orderNo: true, status: true },
+        });
+        if (existing) {
+          return {
+            found: true,
+            terminated: false,
+            orderNo: existing.orderNo,
+            status: existing.status,
+          };
+        }
+
+        // 无记录时直接写入 terminated；已有记录时由下方条件更新尝试抢占
+        await tx.clubVoucherOrderIntent.createMany({
+          data: [
+            {
+              userId,
+              idempotencyKey: normalized,
+              status: INTENT_STATUS_TERMINATED,
+            },
+          ],
+          skipDuplicates: true,
+        });
+        await tx.clubVoucherOrderIntent.updateMany({
+          where: {
+            userId,
+            idempotencyKey: normalized,
+            status: INTENT_STATUS_ACTIVE,
+          },
+          data: { status: INTENT_STATUS_TERMINATED },
+        });
+
+        // 等待持锁的建单事务提交/回滚后复查：已落单则返回原单，不误报 terminated
+        const order = await tx.clubVoucherOrder.findFirst({
+          where: { userId, idempotencyKey: normalized },
+          select: { orderNo: true, status: true },
+        });
+        if (order) {
+          return {
+            found: true,
+            terminated: false,
+            orderNo: order.orderNo,
+            status: order.status,
+          };
+        }
+
+        const intent = await tx.clubVoucherOrderIntent.findUnique({
+          where: {
+            userId_idempotencyKey: { userId, idempotencyKey: normalized },
+          },
+          select: { status: true },
+        });
+        if (intent?.status === INTENT_STATUS_TERMINATED) {
+          return { found: false, terminated: true };
+        }
+        return { found: false, terminated: false };
+      },
+      { timeout: TX_TIMEOUT_MEDIUM },
+    );
+  }
+
+  /** 按「用户 + 幂等键」只读查询已创建的订单（用于前端确认未确认购买意图的原单状态）。
+   * 不创建订单、不触发算价；不存在时返回 null。
+   */
+  async findOrderByIdempotencyKey(
+    userId: number,
+    idempotencyKey?: string,
+  ): Promise<{ orderNo: string; status: string } | null> {
+    const normalized = this.idempotencyService.normalizeKey(idempotencyKey);
+    if (!normalized) {
+      return null;
+    }
+    const order = await this.findReusableOrder(userId, normalized);
+    return order ? { orderNo: order.orderNo, status: order.status } : null;
   }
 
   // ─── 幂等闸门 ─────────────────────────────────────────────────────────────
@@ -201,6 +373,15 @@ export class ClubVoucherOrderPaymentService {
         paymentParams: plan.paymentParams,
       };
     } catch (error) {
+      // 微信预下单已在 prepare 中发起：订单落库失败（库存/下架/版本变化等）时
+      // 尽力关闭微信侧预下单，避免留下可支付的孤儿单
+      if (plan.paymentParams) {
+        await this.closeWechatPrepayQuietly(
+          plan.draft.context.store.id,
+          plan.draft.orderNo,
+        );
+      }
+
       // 唯一键兜底命中：说明并发的另一笔请求已经提交成功，直接返回它，
       // 不能把「重复提交」报成 500，也不能让用户看到两笔订单
       if (idempotency && this.isUniqueConstraintError(error)) {
@@ -271,6 +452,43 @@ export class ClubVoucherOrderPaymentService {
   ): Promise<{ id: number }> {
     return this.prisma.$transaction(
       async (tx) => {
+        // 先锁定/消费幂等意图记录：与 terminateOrderIntent 的事务互斥。
+        // 必须在任何库存/积分预占之前执行——若旧意图已终止，直接抛错让整单回滚，
+        // 不预占库存；若建单事务先拿到记录锁，终止事务会等本事务提交后再读订单。
+        if (idempotency) {
+          const claimed = await tx.clubVoucherOrderIntent.updateMany({
+            where: {
+              userId: currentContext.user.id,
+              idempotencyKey: idempotency,
+              status: INTENT_STATUS_ACTIVE,
+            },
+            data: {
+              status: INTENT_STATUS_COMPLETED,
+              orderNo: draft.orderNo,
+            },
+          });
+          if (claimed.count !== 1) {
+            const intent = await tx.clubVoucherOrderIntent.findUnique({
+              where: {
+                userId_idempotencyKey: {
+                  userId: currentContext.user.id,
+                  idempotencyKey: idempotency,
+                },
+              },
+              select: { status: true },
+            });
+            if (intent?.status === INTENT_STATUS_TERMINATED) {
+              throw this.buildIntentTerminatedError();
+            }
+            throw new ConflictException(
+              clubVoucherError(
+                CLUB_VOUCHER_ERROR_CODE.STATUS_ORDER_PROCESSING,
+                '订单正在处理，请稍后在订单列表查看',
+              ),
+            );
+          }
+        }
+
         const order = await tx.clubVoucherOrder.create({
           data: {
             ...buildVoucherOrderCreateInput({
@@ -315,29 +533,91 @@ export class ClubVoucherOrderPaymentService {
   }
 
   /**
-   * 原子预留库存：`stock >= 数量` 与扣减写进同一条 UPDATE，
-   * 并发下只有一单能抢到最后一件；失败抛业务异常让整个事务回滚。
+   * 尽力关闭已发起的微信预下单；失败只告警不覆盖原始业务错误，
+   * 未支付单仍有超时关单扫描兜底。
+   */
+  private async closeWechatPrepayQuietly(
+    storeId: number,
+    orderNo: string,
+  ): Promise<void> {
+    try {
+      const result = await this.clubWechatTransactionService.closeOrder({
+        storeId,
+        orderNo,
+      });
+      if (result === 'paid') {
+        this.logger.warn(
+          `建单回滚时发现微信预下单已支付，需人工核对落账: orderNo=${orderNo}`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `建单回滚后关闭微信预下单失败，等待超时关单兜底: orderNo=${orderNo}, reason=${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  /**
+   * 原子预留库存：`stock >= 数量`、商品仍上架且套餐版本/售价与报价一致
+   * 全部写进同一条条件 UPDATE，并发下只有一单能抢到最后一件；
+   * 条件不满足时按实际原因抛业务异常让整个事务回滚。
    */
   private async reserveStock(
     tx: Prisma.TransactionClient,
     draft: VoucherOrderDraftPreparation,
   ): Promise<void> {
+    const product = draft.context.product;
     const reserved = await tx.marketingProduct.updateMany({
       where: {
-        id: draft.context.product.id,
+        id: product.id,
         storeId: draft.context.store.id,
+        isActive: true,
+        price: product.price,
+        packageVersion: product.packageVersion,
         stock: { gte: draft.quantity },
       },
       data: { stock: { decrement: draft.quantity } },
     });
-    if (reserved.count !== 1) {
+    if (reserved.count === 1) {
+      return;
+    }
+
+    const current = await tx.marketingProduct.findUnique({
+      where: { id: product.id },
+      select: {
+        isActive: true,
+        packageVersion: true,
+        price: true,
+        stock: true,
+      },
+    });
+    if (!current || !current.isActive) {
       throw new BadRequestException(
         clubVoucherError(
-          CLUB_VOUCHER_ERROR_CODE.RULE_STOCK_NOT_ENOUGH,
-          CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE,
+          CLUB_VOUCHER_ERROR_CODE.RESOURCE_PRODUCT_NOT_FOUND,
+          CLUB_VOUCHER_PRODUCT_NOT_FOUND_MESSAGE,
         ),
       );
     }
+    if (
+      current.packageVersion !== product.packageVersion ||
+      current.price !== product.price
+    ) {
+      throw new BadRequestException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.RULE_QUOTE_CHANGED,
+          CLUB_VOUCHER_QUOTE_CHANGED_MESSAGE,
+        ),
+      );
+    }
+    throw new BadRequestException(
+      clubVoucherError(
+        CLUB_VOUCHER_ERROR_CODE.RULE_STOCK_NOT_ENOUGH,
+        CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE,
+      ),
+    );
   }
 
   /**

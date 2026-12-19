@@ -151,10 +151,13 @@ describe('ClubScanOrderingOrderService.create 安全防护', () => {
       updateMany: jest.fn(),
     },
     scanOrderingSession: { update: jest.fn(), findFirst: jest.fn() },
-    scanOrders: { create: jest.fn() },
+    scanOrders: { create: jest.fn(), count: jest.fn() },
     scanOrderStatusHistory: { create: jest.fn() },
     scanOrderingCartItem: { updateMany: jest.fn() },
-  } as Record<string, Record<string, jest.Mock>>;
+    $executeRaw: jest.fn(),
+  } as unknown as Record<string, Record<string, jest.Mock>> & {
+    $executeRaw: jest.Mock;
+  };
 
   const user = { id: 7 } as AuthenticatedUser;
 
@@ -289,6 +292,8 @@ describe('ClubScanOrderingOrderService.create 安全防护', () => {
       paymentExpiresAt: new Date(),
       version: 1,
     });
+    tx.scanOrders.count.mockResolvedValue(0);
+    tx.$executeRaw.mockResolvedValue(0);
     tx.scanOrderStatusHistory.create.mockResolvedValue({});
     // 购物车行原子消费：行数必须与定价快照一致，默认 1 行
     tx.scanOrderingCartItem.updateMany.mockResolvedValue({ count: 1 });
@@ -541,6 +546,7 @@ describe('ClubScanOrderingOrderService.create 安全防护', () => {
     expect(tx.scanOrders.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
+          orderNo: expect.stringMatching(/^#M-\d{8}-001$/),
           sessionId: 10,
           guestCount: 1,
           pricingVersion: 'pv-1',

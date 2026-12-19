@@ -58,7 +58,7 @@ model Space {
 
 /// 空间二维码。
 ///
-/// 库里**不存明文 token**（见 docs/club-scan-ordering/03-scan-first-login-plan.md §7）：
+/// 库里**不存明文 token**：
 /// - `tokenHash`：解析查表用的 sha256 摘要，DB 泄漏也拿不到可用凭证；
 /// - `tokenCiphertext`：加密留存的明文，供商家端「预览 / 下载」重新出图
 ///   （只存摘要就无法重建二维码内容，而每次预览都换新 token 等于让已印物料作废）；

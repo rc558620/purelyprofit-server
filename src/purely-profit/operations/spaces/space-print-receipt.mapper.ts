@@ -50,6 +50,29 @@ type SpaceReceiptSession = NonNullable<SpaceReceiptSaleOrder['spaceSession']>;
 
 type SpaceReceiptSessionItem = SpaceReceiptSession['sessionItems'][number];
 
+/** 取首个非空文本：团购平台在销售单 / 会话预付快照间存在多套兼容字段。 */
+const firstNonEmpty = (
+  ...values: Array<string | null | undefined>
+): string | null => {
+  for (const value of values) {
+    const trimmed = value?.trim();
+    if (trimmed) return trimmed;
+  }
+  return null;
+};
+
+/** 票面支付方式所用团购平台：优先结账落库字段，回退开台/续费预付快照。 */
+const resolveReceiptGrouponPlatform = (
+  saleOrder: SpaceReceiptSaleOrder,
+  session: SpaceReceiptSession,
+): string | null =>
+  firstNonEmpty(
+    saleOrder.voucherPlatform,
+    saleOrder.grouponPlatform,
+    session.prepaidVoucherPlatform,
+    session.prepaidGrouponPlatform,
+  );
+
 /** 分转元：票面所有金额都以元为单位下发。 */
 const toYuan = (fen: number): number => fen / 100;
 
@@ -209,7 +232,10 @@ const mapReceiptAmounts = (
   // 小票明细加总（88）与合计（276.70）对不上。
   totalAmount: toYuan(totals.net),
   paymentMethod: saleOrder.paymentMethod,
-  paymentMethodLabel: resolvePaymentMethodLabel(saleOrder.paymentMethod),
+  paymentMethodLabel: resolvePaymentMethodLabel(
+    saleOrder.paymentMethod,
+    resolveReceiptGrouponPlatform(saleOrder, session),
+  ),
 });
 
 /**

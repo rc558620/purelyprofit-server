@@ -308,4 +308,31 @@ describe('ClubVoucherOrderDraftService 预下单收款主体', () => {
       } as unknown as CreateClubVoucherOrderDto),
     ).rejects.toThrow('商品库存不足');
   });
+
+  it('报价凭证缺失或与实时算价不一致时拒绝，不进入预下单/落库', async () => {
+    stubDraft({
+      quoteVersion: 'v1:current',
+      paymentMethod: 'balance',
+      pricing: {
+        paidAmountFen: 8800,
+      } as VoucherOrderDraftPreparation['pricing'],
+    } as Partial<VoucherOrderDraftPreparation>);
+
+    await expect(
+      service.prepare(currentContext, {
+        ...dto,
+        quoteVersion: 'v1:stale',
+        paymentMethod: 'balance',
+      } as unknown as CreateClubVoucherOrderDto),
+    ).rejects.toThrow('商品价格或套餐已变化');
+    expect(jsapiService.createJsapiPaymentParams).not.toHaveBeenCalled();
+
+    await expect(
+      service.prepare(currentContext, {
+        ...dto,
+        quoteVersion: 'v1:current',
+        paymentMethod: 'balance',
+      } as unknown as CreateClubVoucherOrderDto),
+    ).resolves.toBeDefined();
+  });
 });

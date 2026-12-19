@@ -67,12 +67,17 @@ export function buildSpaceCloudTicketContent(
   lines.push(`<CB>${storeName ?? '门店'}</CB><BR>`);
   lines.push('<C>消费小票</C><BR>');
   lines.push(`空间：${order.spaceName}<BR>`);
+  // 顾客与人数合并一行：顾客在前、人数在后，中间留两个半角空格作间距
+  const guestInfoParts: string[] = [];
   if (order.guestName) {
-    lines.push(`顾客：${order.guestName}<BR>`);
+    guestInfoParts.push(`顾客：${order.guestName}`);
   }
   if (order.guestCount != null) {
     // 数字与汉字之间不留半角空格：热敏机中文模式下空格按全角宽度出纸，会拉出一个字的缝
-    lines.push(`人数：${order.guestCount}人<BR>`);
+    guestInfoParts.push(`人数：${order.guestCount}人`);
+  }
+  if (guestInfoParts.length > 0) {
+    lines.push(`${guestInfoParts.join('  ')}<BR>`);
   }
   lines.push(`开台：${order.startTimeLabel}<BR>`);
   lines.push(`结账：${order.endTimeLabel}<BR>`);

@@ -234,22 +234,32 @@ export class ClubVoucherOrderQueryService {
           },
         ];
       } else if (status === 'pending') {
-        // 对称地：「待使用」要排除已到有效期但尚未翻转的单，避免首页混入已过期券
+        // 「待使用」：未使用的 pending 券 + 顾客已自核销、待商家录单的餐饮券
+        // （与商家端待处理口径一致）；均排除已到有效期但尚未翻转的券，避免混入已过期券
+        const awaitingEntry = {
+          status: 'used' as ClubVoucherOrderStatus,
+          usage: 'scan_ordering' as const,
+          verifyAt: { not: null },
+          usedAt: null,
+          usedSessionId: null,
+          usedScanOrderId: null,
+        };
         base.OR = [
           { status: 'pending' as ClubVoucherOrderStatus, expiresAt: null },
           {
             status: 'pending' as ClubVoucherOrderStatus,
             expiresAt: { gte: now },
           },
+          { ...awaitingEntry, expiresAt: null },
+          { ...awaitingEntry, expiresAt: { gte: now } },
         ];
       } else if (status === 'used') {
-        // 「已使用」排除顾客已确认但未履约且已过期的券（它们展示派生为 expired）
+        // 「已使用」：仅店员已完成履约的 used 券；顾客自核销未履约的餐饮券
+        // 在「待使用」（未过期）或「已过期」Tab 中展示，不在这里重复出现
         base.AND = [
           { status: 'used' as ClubVoucherOrderStatus },
           {
             OR: [
-              { expiresAt: null },
-              { expiresAt: { gte: now } },
               { usage: 'space' },
               { verifyAt: null },
               { usedAt: { not: null } },

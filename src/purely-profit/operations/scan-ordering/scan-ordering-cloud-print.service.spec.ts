@@ -6,6 +6,10 @@ import { ScanOrderingPrintSettingsService } from './scan-ordering-print-settings
 import { ScanOrderingPrintDataService } from './scan-ordering-print-data.service';
 import { FeiePrintService } from './feie-print.service';
 import { ScanOrderingCloudPrintService } from './scan-ordering-cloud-print.service';
+import {
+  measureReceiptDisplayWidth,
+  rightAlignReceiptAmount,
+} from './scan-ordering-receipt-layout.utils';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 
 describe('ScanOrderingCloudPrintService', () => {
@@ -62,12 +66,14 @@ describe('ScanOrderingCloudPrintService', () => {
     prismaService.store.findUnique.mockResolvedValue({ name: '测试门店' });
     printDataService.loadOrder.mockResolvedValue({
       orderNo: 'SO-001',
+      receiptTitle: '扫码点餐订单',
       createdAtLabel: '2026-08-17 15:45',
       pickupNumberLabel: '005',
       tableName: 'A01',
       remark: '不要辣',
       itemOriginalAmount: 50,
       specificationExtraAmount: 5,
+      originalAmount: '55.00',
       payableAmount: '37.00',
       discountAmount: 18,
       pointsDeductAmount: 2,
@@ -133,6 +139,10 @@ describe('ScanOrderingCloudPrintService', () => {
     );
     expect(feiePrintService.printMessage).toHaveBeenCalledWith(
       'KITCHEN-SN',
+      expect.stringContaining('桌台：A01  取餐号：005<BR>'),
+    );
+    expect(feiePrintService.printMessage).toHaveBeenCalledWith(
+      'KITCHEN-SN',
       expect.stringContaining('牛肉面 x2'),
     );
     expect(feiePrintService.printMessage).toHaveBeenCalledWith(
@@ -141,23 +151,23 @@ describe('ScanOrderingCloudPrintService', () => {
     );
   });
 
-  it('纯利宝团购券核销单收银云打印：展示纯利宝团购/已支付/到店无需再收款，不打印完整券码与手机号', async () => {
+  it('纯利宝团购券核销单收银云打印：标题为纯利宝团购，不打印来源/支付状态/到店无需再收款与完整券码手机号', async () => {
     printDataService.loadOrder.mockResolvedValue({
       orderNo: '#M-20261215-001',
+      receiptTitle: '纯利宝团购',
       createdAtLabel: '2026-12-15 12:00',
       pickupNumberLabel: '003',
       tableName: 'A01',
       remark: '少辣',
       itemOriginalAmount: 128,
       specificationExtraAmount: 0,
+      originalAmount: '128.00',
       payableAmount: '88.00',
       discountAmount: 40,
       pointsDeductAmount: 0,
-      discountItems: [],
-      sourceChannel: 'chunlibao',
-      paymentStatus: 'paid',
-      voucherOrderNo: 'VO202612150001',
-      noFurtherPayment: true,
+      discountItems: [
+        { label: '团购优惠', amount: -40, isStrikethrough: false },
+      ],
       items: [
         {
           name: '招牌牛肉面',
@@ -180,13 +190,139 @@ describe('ScanOrderingCloudPrintService', () => {
     });
 
     const content = feiePrintService.printMessage.mock.calls[0][1] as string;
-    expect(content).toContain('纯利宝团购');
-    expect(content).toContain('支付状态：已支付');
-    expect(content).toContain('到店无需再收款');
+    expect(content).toContain('<C>纯利宝团购</C>');
+    expect(content).toContain('订单号：#M-20261215-001<BR>');
+    expect(content).toContain('桌台：A01  取餐号：003<BR>');
+    expect(content).toContain('优惠清单<BR>');
+    expect(content).toContain('团购优惠  -￥40.00<BR>');
+    expect(content).toContain('合计：￥128.00<BR>');
+    expect(content.indexOf('优惠清单<BR>')).toBeLessThan(
+      content.indexOf('合计：￥128.00<BR>'),
+    );
+    expect(content.indexOf('合计：￥128.00<BR>')).toBeLessThan(
+      content.indexOf('已优惠：￥40.00 元'),
+    );
+    expect(content).not.toContain('取餐号：003<BR>桌台');
+    expect(content).not.toContain('来源：纯利宝团购');
+    expect(content).not.toContain('支付状态：已支付');
+    expect(content).not.toContain('到店无需再收款');
     expect(content).toContain('招牌牛肉面 x4');
+    expect(content).toContain(
+      `${rightAlignReceiptAmount('招牌牛肉面 x4', '￥88.00')}<BR>`,
+    );
     expect(content).toContain('大份');
     expect(content).not.toContain('123456789012');
     expect(content).not.toContain('13800138000');
+  });
+
+  it('收银云打印：商品明细金额右对齐到 32 列，优惠清单保持原样式', async () => {
+    printDataService.loadOrder.mockResolvedValue({
+      orderNo: 'SO-006',
+      receiptTitle: '扫码点餐订单',
+      createdAtLabel: '2026-12-18 18:18',
+      pickupNumberLabel: null,
+      tableName: 'A01',
+      remark: null,
+      itemOriginalAmount: 14.05,
+      specificationExtraAmount: 0,
+      originalAmount: '14.05',
+      payableAmount: '6.05',
+      discountAmount: 8,
+      pointsDeductAmount: 0,
+      discountItems: [{ label: '满50减8', amount: -8, isStrikethrough: false }],
+      items: [
+        {
+          name: '招牌水煮鱼',
+          quantity: 1,
+          unitPrice: 0.05,
+          lineTotalAmount: 0.05,
+          payableLineAmount: 0.05,
+          specs: [],
+        },
+        {
+          name: '烤鸡翅',
+          quantity: 1,
+          unitPrice: 8,
+          lineTotalAmount: 8,
+          payableLineAmount: 8,
+          specs: [],
+        },
+      ],
+    });
+    feiePrintService.printMessage.mockResolvedValue('order-align');
+
+    await service.printSnapshot({
+      storeId: 11,
+      settings: { ...settings, cashierCloudPrinterSn: 'CASHIER-SN' },
+      target: 'cashier',
+      orderId: 1,
+    });
+
+    const content = feiePrintService.printMessage.mock.calls[0][1] as string;
+    const firstItemLine = rightAlignReceiptAmount('招牌水煮鱼 x1', '￥0.05');
+    const secondItemLine = rightAlignReceiptAmount('烤鸡翅 x1', '￥8.00');
+    expect(content).toContain(`${firstItemLine}<BR>`);
+    expect(content).toContain(`${secondItemLine}<BR>`);
+    expect(measureReceiptDisplayWidth(firstItemLine)).toBe(32);
+    expect(measureReceiptDisplayWidth(secondItemLine)).toBe(32);
+    // 优惠清单金额不参与右对齐，普通扫码点餐小票同样在已优惠上方输出合计
+    expect(content).toContain('满50减8  -￥8.00<BR>');
+    expect(content).toContain('合计：￥14.05<BR>');
+    expect(content.indexOf('合计：￥14.05')).toBeLessThan(
+      content.indexOf('已优惠：￥8.00 元'),
+    );
+  });
+
+  it('团购小票优惠清单展示会员等级折扣并跳过划线活动项', async () => {
+    printDataService.loadOrder.mockResolvedValue({
+      orderNo: '#M-20261217-024',
+      receiptTitle: '纯利宝团购',
+      createdAtLabel: '2026-12-18 21:23',
+      pickupNumberLabel: '024',
+      tableName: 'A01',
+      remark: null,
+      itemOriginalAmount: 50.06,
+      specificationExtraAmount: 0,
+      originalAmount: '50.06',
+      payableAmount: '26.40',
+      discountAmount: 23.66,
+      pointsDeductAmount: 0,
+      discountItems: [
+        { label: '团购优惠', amount: -17.06, isStrikethrough: false },
+        { label: '会员等级折扣 8折', amount: -6.6, isStrikethrough: false },
+        { label: '活动折扣 8.2折', amount: -5.94, isStrikethrough: true },
+      ],
+      items: [
+        {
+          name: '招牌水煮鱼',
+          quantity: 1,
+          unitPrice: 0.05,
+          lineTotalAmount: 0.05,
+          payableLineAmount: 0.05,
+          specs: [],
+        },
+      ],
+    });
+    feiePrintService.printMessage.mockResolvedValue('order-groupon-discount');
+
+    await service.printSnapshot({
+      storeId: 11,
+      settings: { ...settings, cashierCloudPrinterSn: 'CASHIER-SN' },
+      target: 'cashier',
+      orderId: 1,
+    });
+
+    const content = feiePrintService.printMessage.mock.calls[0][1] as string;
+    expect(content).toContain('优惠清单<BR>');
+    expect(content).toContain('团购优惠  -￥17.06<BR>');
+    expect(content).toContain('会员等级折扣 8折  -￥6.60<BR>');
+    expect(content).not.toContain('活动折扣');
+    expect(content.indexOf('优惠清单<BR>')).toBeLessThan(
+      content.indexOf('合计：￥50.06<BR>'),
+    );
+    expect(content.indexOf('合计：￥50.06<BR>')).toBeLessThan(
+      content.indexOf('已优惠：￥23.66 元<BR>'),
+    );
   });
 
   it('订单不存在时抛 404', async () => {

@@ -1,5 +1,9 @@
 // 餐饮固定套餐营销商品写编排：校验套餐/售价并在单事务内写商品、不可变版本与激活校验
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+} from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -77,6 +81,12 @@ export class MarketingProductsCateringService {
     dto: UpdateMarketingProductDto,
   ): Promise<MarketingProductResponseDto> {
     assertCateringProductFields(dto);
+    if (
+      dto.packageVersionBase !== undefined &&
+      product.packageVersion !== dto.packageVersionBase
+    ) {
+      throw new ConflictException('商品套餐已被其他店员更新，请刷新后重试');
+    }
     const effective = resolveCateringEffectiveFields(product, dto);
     assertOriginalPriceNotLessThanPrice(
       effective.priceYuan,
@@ -218,15 +228,30 @@ export class MarketingProductsCateringService {
       ? product.packageVersion + 1
       : undefined;
     const data = buildCateringUpdateData(dto, effective, nextVersion);
+    const hasStockCondition = dto.stock != null && dto.stockBase !== undefined;
+    const hasVersionCondition = dto.packageVersionBase !== undefined;
     let saved: MarketingProductRecord;
-    if (dto.stock != null && dto.stockBase !== undefined) {
+    if (hasStockCondition || hasVersionCondition) {
+      const where: Prisma.MarketingProductWhereInput = { id: product.id };
+      if (hasStockCondition) where.stock = dto.stockBase;
+      if (hasVersionCondition) where.packageVersion = dto.packageVersionBase;
       const { stock: _stock, ...rest } = data;
+      const updateData: Prisma.MarketingProductUncheckedUpdateManyInput = {
+        ...rest,
+      };
+      if (hasStockCondition && dto.stock != null) {
+        updateData.stock = dto.stock;
+      }
       const updated = await tx.marketingProduct.updateMany({
-        where: { id: product.id, stock: dto.stockBase },
-        data: { ...rest, stock: dto.stock },
+        where,
+        data: updateData,
       });
       if (updated.count !== 1) {
-        throw new ConflictException('商品库存已变化，请刷新后重试');
+        throw new ConflictException(
+          hasStockCondition
+            ? '商品库存已变化，请刷新后重试'
+            : '商品套餐已被其他店员更新，请刷新后重试',
+        );
       }
       saved = await tx.marketingProduct.findUniqueOrThrow({
         where: { id: product.id },

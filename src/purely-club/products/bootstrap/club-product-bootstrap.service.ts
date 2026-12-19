@@ -125,9 +125,10 @@ export class ClubProductBootstrapService {
           storeId,
           productId: Number(product.id),
           quantity: INITIAL_QUANTITY,
-          // 团购券默认人数取商品配置，与前端 INITIAL 规格一致
+          // 团购券默认人数取商品配置，与前端 INITIAL 规格一致；
+          // 前端默认不使用积分，报价凭证必须与下单实际 usePoints 同源
           personCount: product.personCount ?? INITIAL_QUANTITY,
-          usePoints: true,
+          usePoints: false,
         },
       );
     } catch (error) {

@@ -7,7 +7,7 @@
  */
 import type { Prisma } from '@prisma/client';
 import type { CreateClubScanOrderDto } from './dto/club-scan-ordering.dto';
-import { createScanOrderNo } from './club-scan-ordering-order.utils';
+import { generateScanOrderNo } from './club-scan-ordering-order.utils';
 import type {
   OrderAmountBreakdown,
   PricedCartItem,
@@ -101,6 +101,7 @@ export const createScanOrderRow = async (
   input: CreateScanOrderRowInput,
 ): Promise<CreatedScanOrderResponse> => {
   const { session, dto, pricing, items } = input;
+  const orderNo = await generateScanOrderNo(tx, session.storeId);
   const order = await tx.scanOrders.create({
     data: {
       storeId: session.storeId,
@@ -108,7 +109,7 @@ export const createScanOrderRow = async (
       sessionId: session.id,
       clubUserId: input.clubUserId,
       diningRoundId: session.diningRoundId,
-      orderNo: createScanOrderNo(),
+      orderNo,
       guestCount: dto.guestCount,
       remark: dto.remark,
       idempotencyKey: input.idempotencyKey,

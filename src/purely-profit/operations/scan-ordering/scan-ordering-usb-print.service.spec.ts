@@ -61,12 +61,14 @@ describe('ScanOrderingUsbPrintService', () => {
     prismaService.store.findUnique.mockResolvedValue({ name: '测试门店' });
     printDataService.loadOrder.mockResolvedValue({
       orderNo: 'SO-001',
+      receiptTitle: '扫码点餐订单',
       createdAtLabel: '2026-08-17 15:45',
       pickupNumberLabel: '005',
       tableName: 'A01',
       remark: '不要辣',
       itemOriginalAmount: 50,
       specificationExtraAmount: 5,
+      originalAmount: '55.00',
       payableAmount: '37.00',
       discountAmount: 18,
       pointsDeductAmount: 2,
@@ -132,9 +134,73 @@ describe('ScanOrderingUsbPrintService', () => {
     expect(device).toBeUndefined();
     const text = data.toString('utf8');
     expect(text).toContain('扫码点餐订单');
+    expect(text).toContain('合计：￥55.00');
+    expect(text.indexOf('合计：￥55.00')).toBeLessThan(
+      text.indexOf('已优惠：¥18.00 元'),
+    );
     expect(text).toContain('实付：￥37.00');
     expect(text).toContain('操作员：张三');
     expect(text).toContain('谢谢惠顾，欢迎再次光临');
+  });
+
+  it('收银台 USB 打印：录入单团购小票使用渠道标题且不打印来源/支付状态/到店无需再收款', async () => {
+    usbPrintService.printRaw.mockResolvedValue('Cashier80');
+    printDataService.loadOrder.mockResolvedValue({
+      orderNo: '#M-20261215-001',
+      receiptTitle: '纯利宝团购',
+      createdAtLabel: '2026-12-15 12:00',
+      pickupNumberLabel: '003',
+      tableName: 'A01',
+      remark: null,
+      itemOriginalAmount: 128,
+      specificationExtraAmount: 0,
+      originalAmount: '128.00',
+      payableAmount: '88.00',
+      discountAmount: 40,
+      pointsDeductAmount: 0,
+      discountItems: [
+        { label: '团购优惠', amount: -40, isStrikethrough: false },
+      ],
+      items: [
+        {
+          name: '招牌牛肉面',
+          quantity: 4,
+          unitPrice: 22,
+          lineTotalAmount: 88,
+          payableLineAmount: 88,
+          specs: [{ name: '大份' }],
+        },
+      ],
+    });
+
+    await service.printSnapshot({
+      storeId: 11,
+      settings: {
+        ...kitchenSettings,
+        cashierPrintChannel: 'usb',
+        kitchenPrintChannel: 'off',
+        cashierUsbPrinter: 'Cashier80',
+        kitchenUsbPrinter: null,
+      },
+      target: 'cashier',
+      orderId: 1,
+      operatorName: '店长小李',
+    });
+
+    const [data] = usbPrintService.printRaw.mock.calls[0];
+    const text = data.toString('utf8');
+    expect(text).toContain('纯利宝团购');
+    expect(text).toContain('桌台：A01  取餐号：003');
+    expect(text).toContain('优惠清单');
+    expect(text).toContain('团购优惠  -￥40.00');
+    expect(text).toContain('合计：￥128.00');
+    expect(text.indexOf('合计：￥128.00')).toBeLessThan(
+      text.indexOf('已优惠：¥40.00 元'),
+    );
+    expect(text).not.toContain('扫码点餐订单');
+    expect(text).not.toContain('来源：纯利宝团购');
+    expect(text).not.toContain('支付状态：已支付');
+    expect(text).not.toContain('到店无需再收款');
   });
 
   it('测试 USB 打印：下发测试小票到目标打印机', async () => {

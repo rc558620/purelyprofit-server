@@ -30,8 +30,10 @@ import {
   ClubVoucherOrderResponseDto,
   ClubVoucherOrderStatusQueryDto,
   CreateClubVoucherOrderDto,
+  FindClubVoucherOrderByIdempotencyKeyQueryDto,
   ListClubVoucherOrdersQueryDto,
   PreviewClubVoucherOrderDto,
+  TerminateClubVoucherOrderIntentDto,
 } from './dto/club-voucher-order.dto';
 
 @ApiTags('Club / Voucher Orders')
@@ -103,6 +105,64 @@ export class ClubVoucherOrdersController {
     );
   }
 
+  @Get('by-idempotency-key')
+  @ApiOperation({
+    summary: '按幂等键查询我创建的 purely-club 团购券订单',
+    description:
+      '只读查询本人使用该幂等键创建过的订单；不存在返回 found=false。用于下单结果未知时确认原单结果，不创建新订单。',
+  })
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      properties: {
+        found: { type: 'boolean' },
+        orderNo: { type: 'string' },
+        status: { type: 'string' },
+      },
+    },
+  })
+  findVoucherOrderByIdempotencyKey(
+    @CurrentClubContext() currentContext: ClubCurrentContext,
+    @Query() query: FindClubVoucherOrderByIdempotencyKeyQueryDto,
+  ): Promise<{ found: boolean; orderNo?: string; status?: string }> {
+    return this.clubVoucherOrdersService.findVoucherOrderByIdempotencyKey(
+      currentContext,
+      query.idempotencyKey,
+    );
+  }
+
+  @Post('terminate-intent')
+  @ApiOperation({
+    summary: '终止旧的 purely-club 团购券购买意图',
+    description:
+      '按幂等键中止旧购买意图：无订单时写入中止标记并返回 terminated=true，迟到的旧请求不能再继续建单/扣款；已存在订单时返回原单状态由前端按原单处理。',
+  })
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      properties: {
+        found: { type: 'boolean' },
+        terminated: { type: 'boolean' },
+        orderNo: { type: 'string' },
+        status: { type: 'string' },
+      },
+    },
+  })
+  terminateVoucherOrderIntent(
+    @CurrentClubContext() currentContext: ClubCurrentContext,
+    @Body() dto: TerminateClubVoucherOrderIntentDto,
+  ): Promise<{
+    found: boolean;
+    terminated: boolean;
+    orderNo?: string;
+    status?: string;
+  }> {
+    return this.clubVoucherOrdersService.terminateVoucherOrderIntent(
+      currentContext,
+      dto.idempotencyKey,
+    );
+  }
+
   @Get(':orderNo')
   @ApiOperation({
     summary: '查询 purely-club 团购券订单详情',
@@ -119,6 +179,32 @@ export class ClubVoucherOrdersController {
       currentContext,
       orderNo,
       query,
+    );
+  }
+
+  @Post(':orderNo/cancel')
+  @ApiOperation({
+    summary: '取消未支付的 purely-club 团购券订单',
+    description:
+      '顾客取消微信支付后调用：关闭微信侧订单并释放建单时预占的库存与积分，仅处理本人未支付订单。',
+  })
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      properties: {
+        orderNo: { type: 'string' },
+        released: { type: 'boolean' },
+        status: { type: 'string' },
+      },
+    },
+  })
+  cancelUnpaidVoucherOrder(
+    @CurrentClubContext() currentContext: ClubCurrentContext,
+    @Param('orderNo') orderNo: string,
+  ): Promise<{ orderNo: string; released: boolean; status: string }> {
+    return this.clubVoucherOrdersService.cancelUnpaidVoucherOrder(
+      currentContext,
+      orderNo,
     );
   }
 

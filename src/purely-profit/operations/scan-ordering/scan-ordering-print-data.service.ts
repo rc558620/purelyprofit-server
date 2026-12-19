@@ -4,13 +4,22 @@ import {
   computeOrderDiscountAmountFen,
   fenToYuan,
   pointsDeductAmountFen,
-  toDiscountItems,
 } from '../../../purely-club/scan-ordering/club-scan-ordering-order.mapper';
 import type { OrderDiscountItem } from '../../../purely-club/scan-ordering/club-scan-ordering-order.mapper';
+import {
+  extractVoucherDiscountItemsFromBreakdown,
+  resolveManualEntryChannelLabel,
+  resolveOrderDiscountItems,
+} from './scan-ordering-order.mapper';
+
+/** 普通扫码点餐/线下收款录入单的小票默认标题。 */
+const DEFAULT_RECEIPT_TITLE = '扫码点餐订单';
 
 /** 扫码点餐订单的打印归一结构（云打印与 USB 打印共用）。 */
 export interface ScanOrderingPrintOrder {
   orderNo: string;
+  /** 小票标题：录入单平台结算（团购/外卖）取选中渠道名，现金/微信/支付宝/刷卡保持「扫码点餐订单」。 */
+  receiptTitle: string;
   /** 下单时间（Asia/Shanghai，格式 YYYY-MM-DD HH:mm，与前端预览一致）。 */
   createdAtLabel: string;
   pickupNumberLabel: string | null;
@@ -20,6 +29,8 @@ export interface ScanOrderingPrintOrder {
   itemOriginalAmount: number;
   /** 规格加价合计（元）。 */
   specificationExtraAmount: number;
+  /** 商品原价合计（元，两位小数文本）：商品原价 + 规格加价，用于小票「合计」行。 */
+  originalAmount: string;
   /** 应付金额（元，两位小数文本）。 */
   payableAmount: string;
   /** 已优惠总额（元，后端按减法口径计算）。 */
@@ -28,14 +39,6 @@ export interface ScanOrderingPrintOrder {
   pointsDeductAmount: number;
   /** 优惠清单明细（后端从营销快照组装，负数为减免）。 */
   discountItems: OrderDiscountItem[];
-  /** 来源渠道（chunlibao=纯利宝团购券核销单） */
-  sourceChannel: string | null;
-  /** 支付状态（券核销单为 paid，收银票展示「已支付」） */
-  paymentStatus: string;
-  /** 关联购券订单号（非敏感标识，不打印完整券码/手机号） */
-  voucherOrderNo: string | null;
-  /** 是否到店无需再收款（纯利宝团购券已线上实付） */
-  noFurtherPayment: boolean;
   items: Array<{
     name: string;
     quantity: number;
@@ -71,22 +74,20 @@ export class ScanOrderingPrintDataService {
     });
     if (!order) throw new NotFoundException('扫码点餐订单不存在');
     const cents = (value: number): string => (value / 100).toFixed(2);
-    const meta =
-      order.manualEntry && order.manualEntryMetadata
-        ? (order.manualEntryMetadata as Record<string, unknown>)
-        : null;
-    const sourceChannel =
-      typeof meta?.sourceChannel === 'string' &&
-      meta.sourceChannel.trim() !== ''
-        ? meta.sourceChannel.trim()
-        : null;
-    const voucherOrderNo =
-      typeof meta?.voucherOrderNo === 'string' &&
-      meta.voucherOrderNo.trim() !== ''
-        ? meta.voucherOrderNo.trim()
-        : null;
+    const manualEntryMetadata = await this.resolvePrintManualEntryMetadata(order);
+    const receiptTitle =
+      resolveManualEntryChannelLabel(
+        Boolean(order.manualEntry),
+        manualEntryMetadata,
+      ) ?? DEFAULT_RECEIPT_TITLE;
+    const discountItems = resolveOrderDiscountItems({
+      ...order,
+      manualEntry: Boolean(order.manualEntry),
+      manualEntryMetadata,
+    });
     return {
       orderNo: order.orderNo,
+      receiptTitle,
       createdAtLabel: this.formatOrderTime(order.createdAt),
       pickupNumberLabel: order.pickupNumber
         ? String(order.pickupNumber).padStart(3, '0')
@@ -95,16 +96,15 @@ export class ScanOrderingPrintDataService {
       remark: order.remark,
       itemOriginalAmount: fenToYuan(order.itemOriginalAmount),
       specificationExtraAmount: fenToYuan(order.specificationExtraAmount),
+      originalAmount: cents(
+        order.itemOriginalAmount + order.specificationExtraAmount,
+      ),
       payableAmount: cents(order.payableAmount),
       discountAmount: fenToYuan(computeOrderDiscountAmountFen(order)),
       pointsDeductAmount: fenToYuan(
         pointsDeductAmountFen(order.marketingSnapshot),
       ),
-      discountItems: toDiscountItems(order.marketingSnapshot),
-      sourceChannel,
-      paymentStatus: order.paymentStatus,
-      voucherOrderNo,
-      noFurtherPayment: sourceChannel === 'chunlibao',
+      discountItems,
       items: order.items.map((item) => ({
         name: item.productNameSnapshot,
         quantity: item.quantity,
@@ -115,6 +115,39 @@ export class ScanOrderingPrintDataService {
           name: spec.specOptionNameSnapshot,
         })),
       })),
+    };
+  }
+
+  /**
+   * 补全打印用录单元数据：历史纯利宝团购单未固化优惠拆解时，
+   * 按绑定的购券订单回查 breakdownItems，保证会员等级折扣等优惠行在小票可展示。
+   */
+  private async resolvePrintManualEntryMetadata(
+    order: {
+      manualEntry?: boolean | null;
+      manualEntryMetadata?: unknown;
+    },
+  ): Promise<unknown> {
+    const metadata = order.manualEntryMetadata;
+    if (!order.manualEntry || !metadata || typeof metadata !== 'object') {
+      return metadata;
+    }
+    const meta = metadata as Record<string, unknown>;
+    if (Array.isArray(meta.voucherDiscountItems)) return metadata;
+    const voucherOrderId = meta.voucherOrderId;
+    if (typeof voucherOrderId !== 'number' || !Number.isFinite(voucherOrderId)) {
+      return metadata;
+    }
+    const voucherOrder = await this.prisma.clubVoucherOrder.findUnique({
+      where: { id: voucherOrderId },
+      select: { breakdownItems: true },
+    });
+    if (!voucherOrder) return metadata;
+    return {
+      ...meta,
+      voucherDiscountItems: extractVoucherDiscountItemsFromBreakdown(
+        voucherOrder.breakdownItems,
+      ),
     };
   }
 

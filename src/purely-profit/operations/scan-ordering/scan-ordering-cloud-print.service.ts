@@ -5,10 +5,14 @@ import type { ScanOrderingPrintSettings } from './scan-ordering-print-settings.s
 import { ScanOrderingPrintSettingsService } from './scan-ordering-print-settings.service';
 import { ScanOrderingPrintDataService } from './scan-ordering-print-data.service';
 import { FeiePrintService } from './feie-print.service';
+import { rightAlignReceiptAmount } from './scan-ordering-receipt-layout.utils';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 
 /** 云打印目标：收银台顾客票 / 后厨制作单。 */
 export type CloudPrintTarget = 'cashier' | 'kitchen';
+
+/** 同一行字段间距（两个半角空格，与空间消费小票「顾客 / 人数」间距一致）。 */
+const RECEIPT_FIELD_GAP = '  ';
 
 /**
  * 扫码点餐云打印下发服务（飞鹅通道）。
@@ -88,7 +92,7 @@ export class ScanOrderingCloudPrintService {
     return this.feiePrintService.printMessage(sn, content);
   }
 
-  /** 组装后厨制作单内容：门店/标题/桌台/取餐号/订单号/下单时间/商品表头/商品+规格/操作员/备注（对齐浏览器预览）。 */
+  /** 组装后厨制作单内容：门店/标题/订单号/桌台+取餐号同行/下单时间/商品表头/商品+规格/操作员/备注。 */
   private async buildKitchenTicketContent(
     storeId: number,
     orderId: number,
@@ -104,10 +108,9 @@ export class ScanOrderingCloudPrintService {
     // 标题：不加粗、常规字号（与顾客票一致，标题后不留空行）
     lines.push('<C>后厨制作单</C><BR>');
     lines.push(`订单号：${order.orderNo}<BR>`);
-    if (order.pickupNumberLabel) {
-      lines.push(`取餐号：${order.pickupNumberLabel}<BR>`);
-    }
-    lines.push(`桌台：${order.tableName}<BR>`);
+    lines.push(
+      `${this.buildTableWithPickupText(order.tableName, order.pickupNumberLabel)}<BR>`,
+    );
     if (order.createdAtLabel) {
       lines.push(`下单时间：${order.createdAtLabel}<BR>`);
     }
@@ -134,7 +137,7 @@ export class ScanOrderingCloudPrintService {
     return lines.join('');
   }
 
-  /** 组装收银台顾客票内容：门店/标题/订单号/取餐号/桌台/下单时间/商品表头/商品+规格/备注/优惠清单/已优惠/实付/操作员/页脚（对齐浏览器预览）。 */
+  /** 组装收银台顾客票内容：门店/标题/订单号/桌台+取餐号同行/下单时间/商品表头/商品+规格/备注/优惠清单/已优惠/实付/操作员/页脚。 */
   private async buildCashierReceiptContent(
     storeId: number,
     orderId: number,
@@ -148,27 +151,24 @@ export class ScanOrderingCloudPrintService {
     const lines: string[] = [];
     lines.push(`<CB>${store?.name ?? '门店'}</CB><BR>`);
     // 标题：不加粗、常规字号（门店名与标题间不留空行，压缩顶部间距）
-    lines.push('<C>扫码点餐订单</C><BR>');
+    // 录入单平台结算（纯利宝团购/其他团购/外卖）由订单标题给出选中渠道名
+    lines.push(`<C>${order.receiptTitle}</C><BR>`);
     lines.push(`订单号：${order.orderNo}<BR>`);
-    if (order.pickupNumberLabel) {
-      lines.push(`取餐号：${order.pickupNumberLabel}<BR>`);
-    }
-    lines.push(`桌台：${order.tableName}<BR>`);
+    // 取餐号紧随桌台号同行展示（浏览器打印模式除外）
+    lines.push(
+      `${this.buildTableWithPickupText(order.tableName, order.pickupNumberLabel)}<BR>`,
+    );
     if (order.createdAtLabel) {
       lines.push(`下单时间：${order.createdAtLabel}<BR>`);
-    }
-    if (order.noFurtherPayment) {
-      // 纯利宝团购券已线上支付：收银票展示来源与支付状态，不输出完整券码/手机号
-      lines.push('来源：纯利宝团购<BR>');
-      lines.push('支付状态：已支付<BR>');
-      lines.push('到店无需再收款<BR>');
     }
     lines.push('--------------------------------<BR>');
     lines.push('商品明细<BR>');
     order.items.forEach((item) => {
       const displayAmount = item.lineTotalAmount ?? item.payableLineAmount;
-      const priceText = `  ￥${displayAmount.toFixed(2)}`;
-      lines.push(`${item.name} x${item.quantity}${priceText}<BR>`);
+      const priceText = `￥${displayAmount.toFixed(2)}`;
+      lines.push(
+        `${rightAlignReceiptAmount(`${item.name} x${item.quantity}`, priceText)}<BR>`,
+      );
       if (item.specs.length > 0) {
         // 同一商品的多个规格用顿号合并展示
         lines.push(`  ${item.specs.map((spec) => spec.name).join('、')}<BR>`);
@@ -194,6 +194,8 @@ export class ScanOrderingCloudPrintService {
       }
       lines.push('--------------------------------<BR>');
     }
+    // 在「已优惠」上方输出商品原价合计
+    lines.push(`合计：￥${order.originalAmount}<BR>`);
     if (order.discountAmount > 0) {
       // 全角 ￥：半角 ¥（U+00A5）在飞鹅云端转码会丢失，导致票面看不到货币符号
       lines.push(`已优惠：￥${order.discountAmount.toFixed(2)} 元<BR>`);
@@ -206,6 +208,17 @@ export class ScanOrderingCloudPrintService {
     lines.push('<C>谢谢惠顾，欢迎再次光临</C><BR>');
     lines.push('<CUT>');
     return lines.join('');
+  }
+
+  /** 拼装「桌台 + 取餐号」同行文本：取餐号在桌台号之后，中间留两个半角空格。 */
+  private buildTableWithPickupText(
+    tableName: string,
+    pickupNumberLabel: string | null,
+  ): string {
+    const pickupText = pickupNumberLabel
+      ? `${RECEIPT_FIELD_GAP}取餐号：${pickupNumberLabel}`
+      : '';
+    return `桌台：${tableName}${pickupText}`;
   }
 
   private async resolveMerchantStoreId(

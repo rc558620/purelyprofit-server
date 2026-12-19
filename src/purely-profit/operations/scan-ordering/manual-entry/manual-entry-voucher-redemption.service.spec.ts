@@ -195,6 +195,10 @@ describe('ManualEntryVoucherRedemptionService.prepare', () => {
       voucherPaidAmountFen: 8800,
       fulfillmentSalesFen: 8800,
       inStoreReceivableFen: 0,
+      voucherDiscountItems: [
+        { label: '会员等级折扣 8折', amountFen: 2000, isStrikethrough: false },
+        { label: '活动折扣 8.2折', amountFen: 1800, isStrikethrough: true },
+      ],
     });
     // prepare 用传入的事务客户端读券与查菜单，而不是主库实例
     expect(prisma.clubVoucherOrder.findFirst).toHaveBeenCalledWith(

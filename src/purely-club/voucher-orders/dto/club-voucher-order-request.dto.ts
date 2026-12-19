@@ -31,6 +31,31 @@ export class ClubVoucherOrderStatusQueryDto {
   verify?: boolean;
 }
 
+/** 按幂等键查询已创建订单的入参 */
+export class FindClubVoucherOrderByIdempotencyKeyQueryDto {
+  @ApiPropertyOptional({
+    example: 'voucher-20261217-abc123',
+    description:
+      '建单时使用的 Idempotency-Key（原样回传）；用于确认未确定结果的购买意图是否已生成订单',
+  })
+  @IsOptional()
+  @IsString({ message: '幂等键必须是字符串' })
+  @MaxLength(128, { message: '幂等键最长 128 个字符' })
+  idempotencyKey?: string;
+}
+
+/** 终止旧购买意图入参：确认旧幂等键不再继续建单/结算 */
+export class TerminateClubVoucherOrderIntentDto {
+  @ApiProperty({
+    example: 'voucher-20261217-abc123',
+    description:
+      '要终止的旧购买意图幂等键（原样回传）；终止后迟到的旧请求不能再继续建单或扣款',
+  })
+  @IsString({ message: '幂等键必须是字符串' })
+  @MaxLength(128, { message: '幂等键最长 128 个字符' })
+  idempotencyKey: string;
+}
+
 /** 团购券订单列表筛选入参 */
 export class ListClubVoucherOrdersQueryDto {
   @ApiPropertyOptional({

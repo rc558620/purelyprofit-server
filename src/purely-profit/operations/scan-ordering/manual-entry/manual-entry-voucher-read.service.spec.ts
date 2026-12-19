@@ -232,4 +232,50 @@ describe('ManualEntryVoucherService.readVoucher', () => {
     expect(response.message).toContain('套餐不可履约');
     expect(response.message).toContain('已下架');
   });
+
+  it('菜品后来新增必选规格组时，已售旧券仍可读取（不套用新规则）', async () => {
+    const menuProducts = buildManualEntryVoucherMenuProducts();
+    menuProducts[0].specGroups.push({
+      id: 203,
+      name: '餐具',
+      selectionType: 'single',
+      minSelections: 1,
+      maxSelections: 1,
+      isActive: true,
+      sortOrder: 1,
+      options: [
+        {
+          id: 401,
+          name: '需要餐具',
+          extraPrice: 0,
+          isActive: true,
+          sortOrder: 0,
+        },
+      ],
+    });
+    const { service } = createManualEntryVoucherHarness(
+      buildManualEntryVoucherTestOrder(),
+      { menuProducts },
+    );
+
+    const result = await service.readVoucher(user, {
+      grouponCode: '123456789012',
+    });
+
+    expect(result.voucherCode).toBe('123456789012');
+  });
+
+  it('旧券快照引用的规格已停用时仍按不可履约拒绝', async () => {
+    const menuProducts = buildManualEntryVoucherMenuProducts();
+    menuProducts[0].specGroups[0].options[0].isActive = false;
+    const { service } = createManualEntryVoucherHarness(
+      buildManualEntryVoucherTestOrder(),
+      { menuProducts },
+    );
+
+    await expectManualEntryVoucherError(
+      service.readVoucher(user, { grouponCode: '123456789012' }),
+      MANUAL_ENTRY_VOUCHER_ERROR_CODE.PACKAGE_FEASIBILITY,
+    );
+  });
 });

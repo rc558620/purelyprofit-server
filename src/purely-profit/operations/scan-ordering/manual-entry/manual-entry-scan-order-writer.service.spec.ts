@@ -234,4 +234,82 @@ describe('ManualEntryScanOrderWriter.create 纯利宝核销单', () => {
       pickupNumberLabel: '003',
     });
   });
+
+  const buildNormalCreateInput = (
+    dtoOverrides: Partial<CreateManualEntryOrderDto>,
+  ) => ({
+    storeId: 1,
+    actorId: 9,
+    dto: {
+      items: [{ productId: 12, quantity: 1 }],
+      diningMode: 'dineIn',
+      paymentMethod: 'cash',
+      sourceChannel: 'meituan',
+      tableId: 1,
+      ...dtoOverrides,
+    } as CreateManualEntryOrderDto,
+    idempotencyKey: 'key-12345678',
+    pricedItems: [
+      {
+        menuProductId: 12,
+        productName: '招牌牛肉面',
+        categoryId: null,
+        categoryName: '主食',
+        imageUrl: null,
+        sortOrder: 1,
+        inventoryProductId: null,
+        specOptionIds: [],
+        specNames: [],
+        specExtraPricesCents: [],
+        displayName: '招牌牛肉面',
+        basePriceCents: 1000,
+        unitPriceCents: 1000,
+        quantity: 1,
+        lineTotalCents: 1000,
+      },
+    ],
+    amounts: { itemsTotalCents: 1000, discountCents: 0, payableCents: 1000 },
+  });
+
+  it('现金/微信/支付宝/刷卡录入单不落来源渠道（历史前端会残留 sourceChannel）', async () => {
+    const { writer } = createHarness();
+    const tx = buildVoucherTx();
+
+    await writer.create(
+      tx as unknown as Prisma.TransactionClient,
+      buildNormalCreateInput({ paymentMethod: 'cash' }),
+    );
+
+    const orderCreateArgs = tx.scanOrders.create.mock.calls[0][0] as {
+      data: { manualEntryMetadata: Record<string, unknown> };
+    };
+    expect(orderCreateArgs.data.manualEntryMetadata).toMatchObject({
+      diningMode: 'dineIn',
+      paymentMethod: 'cash',
+    });
+    expect(orderCreateArgs.data.manualEntryMetadata).not.toHaveProperty(
+      'sourceChannel',
+    );
+  });
+
+  it('平台结算录入单保留来源渠道（团购/外卖）', async () => {
+    const { writer } = createHarness();
+    const tx = buildVoucherTx();
+
+    await writer.create(
+      tx as unknown as Prisma.TransactionClient,
+      buildNormalCreateInput({
+        paymentMethod: 'platform',
+        sourceChannel: 'meituanVoucher',
+      }),
+    );
+
+    const orderCreateArgs = tx.scanOrders.create.mock.calls[0][0] as {
+      data: { manualEntryMetadata: Record<string, unknown> };
+    };
+    expect(orderCreateArgs.data.manualEntryMetadata).toMatchObject({
+      paymentMethod: 'platform',
+      sourceChannel: 'meituanVoucher',
+    });
+  });
 });

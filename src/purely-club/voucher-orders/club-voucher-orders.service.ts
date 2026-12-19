@@ -100,7 +100,42 @@ export class ClubVoucherOrdersService {
       memberDiscountRate: pricing.memberDiscountRate,
       breakdownItems,
       quoteVersion,
+      packageVersion: context.product.packageVersion,
     };
+  }
+
+  /** 按幂等键只读查询本人已创建的团购券订单（前端确认原单结果使用，不创建新单） */
+  async findVoucherOrderByIdempotencyKey(
+    currentContext: ClubCurrentContext,
+    idempotencyKey?: string,
+  ): Promise<{ found: boolean; orderNo?: string; status?: string }> {
+    const order = await this.paymentService.findOrderByIdempotencyKey(
+      currentContext.user.id,
+      idempotencyKey,
+    );
+    if (!order) {
+      return { found: false };
+    }
+    return { found: true, orderNo: order.orderNo, status: order.status };
+  }
+
+  /**
+   * 终止旧购买意图：标记旧幂等键已中止并复查是否已有订单。
+   * 前端在查不到原单、准备换新键重新下单前调用，避免迟到的旧请求继续扣款。
+   */
+  terminateVoucherOrderIntent(
+    currentContext: ClubCurrentContext,
+    idempotencyKey?: string,
+  ): Promise<{
+    found: boolean;
+    terminated: boolean;
+    orderNo?: string;
+    status?: string;
+  }> {
+    return this.paymentService.terminateOrderIntent(
+      currentContext.user.id,
+      idempotencyKey,
+    );
   }
 
   /** 创建团购券订单草稿（支付成功后生成券码） */
@@ -180,6 +215,20 @@ export class ClubVoucherOrdersService {
     }
 
     return this.queryService.getVoucherOrderDetail(currentContext, orderNo);
+  }
+
+  /**
+   * 顾客取消未支付订单：关闭微信侧订单并释放库存/积分预占，
+   * 让顾客立即重试时不会被原单占住最后一份库存；返回原单最新状态供前端判断结局。
+   */
+  cancelUnpaidVoucherOrder(
+    currentContext: ClubCurrentContext,
+    orderNo: string,
+  ): Promise<{ orderNo: string; released: boolean; status: string }> {
+    return this.wechatVerifyService.cancelUnpaidForUser(
+      currentContext.user.id,
+      orderNo,
+    );
   }
 
   /** 用户端立即核销 */
