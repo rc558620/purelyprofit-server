@@ -13,6 +13,11 @@ import type {
   SpaceDashboardReservationSummaryDto,
 } from './dto/space.dto';
 import { getTodayRange } from './space-reservations.shared';
+import {
+  isSpacePackagePolicyValue,
+  type SpacePackagePolicyValue,
+} from '../../marketing/marketing-space-package.constants';
+import { calcSpacePackageFeeFen } from './space-session-package-settlement.shared';
 
 export interface DashboardSpaceSummaryBundle {
   activeSessionSummaryBySpaceId: Map<
@@ -65,6 +70,20 @@ export class SpaceDashboardSummaryService {
           prepaidGrouponCode: true,
           prepaidNote: true,
           prepaidAmount: true,
+          // 空间套餐：卡片展示套餐标识/规则/已含剩余超时时间与现场待收
+          voucherOrderId: true,
+          packageSpacePolicy: true,
+          packageIncludedMinutes: true,
+          packageHourlyRateFen: true,
+          packagePaidAmountFen: true,
+          packageNameSnapshot: true,
+          sessionItems: {
+            select: {
+              sourceType: true,
+              salePrice: true,
+              quantity: true,
+            },
+          },
         },
         orderBy: [{ startTime: 'desc' }, { id: 'desc' }],
       }),
@@ -99,7 +118,7 @@ export class SpaceDashboardSummaryService {
 
       activeSessionSummaryBySpaceId.set(
         session.spaceId,
-        this.toSpaceDashboardActiveSessionSummary(session),
+        this.toSpaceDashboardActiveSessionSummary(session, now),
       );
     }
 
@@ -186,24 +205,39 @@ export class SpaceDashboardSummaryService {
     };
   }
 
-  private toSpaceDashboardActiveSessionSummary(session: {
-    id: number;
-    spaceId: number;
-    guestName: string | null;
-    guestPhone: string | null;
-    guestCount: number | null;
-    billingMode: PrismaSpaceBillingMode;
-    startTime: Date;
-    hourlyRate: number | null;
-    countdownMinutes: number | null;
-    itemsCost: number;
-    _count: { sessionRenewRecords: number };
-    autoCheckout: boolean | null;
-    prepaidPaymentMethod: SalesPaymentMethodValue | null;
-    prepaidGrouponCode: string | null;
-    prepaidNote: string | null;
-    prepaidAmount: number | null;
-  }): SpaceDashboardActiveSessionSummaryDto {
+  private toSpaceDashboardActiveSessionSummary(
+    session: {
+      id: number;
+      spaceId: number;
+      guestName: string | null;
+      guestPhone: string | null;
+      guestCount: number | null;
+      billingMode: PrismaSpaceBillingMode;
+      startTime: Date;
+      hourlyRate: number | null;
+      countdownMinutes: number | null;
+      itemsCost: number;
+      _count: { sessionRenewRecords: number };
+      autoCheckout: boolean | null;
+      prepaidPaymentMethod: SalesPaymentMethodValue | null;
+      prepaidGrouponCode: string | null;
+      prepaidNote: string | null;
+      prepaidAmount: number | null;
+      voucherOrderId?: number | null;
+      packageSpacePolicy?: string | null;
+      packageIncludedMinutes?: number | null;
+      packageHourlyRateFen?: number | null;
+      packagePaidAmountFen?: number | null;
+      packageNameSnapshot?: string | null;
+      sessionItems?: Array<{
+        sourceType?: string | null;
+        salePrice: number;
+        quantity: number;
+      }>;
+    },
+    now: number,
+  ): SpaceDashboardActiveSessionSummaryDto {
+    const packageSummary = this.buildPackageSummary(session, now);
     return {
       sessionId: String(session.id),
       ...(session.guestName ? { guestName: session.guestName } : {}),
@@ -238,6 +272,108 @@ export class SpaceDashboardSummaryService {
             ).toOutputYuan(),
           }
         : {}),
+      ...packageSummary,
+    };
+  }
+
+  /**
+   * 空间套餐看板摘要：标识、规则、已含/剩余/超时分钟、已付与现场待收。
+   * 时间口径与结账一致（不足 1 分钟按 1 分钟；恰好到点超时为 0）；
+   * 现场待收 = 未支付的套餐外加购 + 当前空间费（套餐已付不抵现场应收）。
+   */
+  private buildPackageSummary(
+    session: {
+      itemsCost: number;
+      startTime: Date;
+      voucherOrderId?: number | null;
+      packageSpacePolicy?: string | null;
+      packageIncludedMinutes?: number | null;
+      packageHourlyRateFen?: number | null;
+      packagePaidAmountFen?: number | null;
+      packageNameSnapshot?: string | null;
+      sessionItems?: Array<{
+        sourceType?: string | null;
+        salePrice: number;
+        quantity: number;
+      }>;
+    },
+    now: number,
+  ): Partial<SpaceDashboardActiveSessionSummaryDto> {
+    const isPackage =
+      session.voucherOrderId != null || session.packageSpacePolicy != null;
+    if (!isPackage) {
+      return {};
+    }
+    const policy: SpacePackagePolicyValue | null =
+      session.packageSpacePolicy &&
+      isSpacePackagePolicyValue(session.packageSpacePolicy)
+        ? session.packageSpacePolicy
+        : null;
+    const elapsedMinutes = Math.max(
+      0,
+      Math.ceil((now - session.startTime.getTime()) / 60_000),
+    );
+    const includedMinutes =
+      policy === 'included_minutes'
+        ? (session.packageIncludedMinutes ?? null)
+        : null;
+    const fee = policy
+      ? calcSpacePackageFeeFen({
+          policy,
+          includedMinutes: session.packageIncludedMinutes ?? null,
+          hourlyRateFen: session.packageHourlyRateFen ?? null,
+          startTimeMs: session.startTime.getTime(),
+          checkoutAtMs: now,
+        })
+      : { chargedMinutes: 0, feeFen: 0 };
+    const overtimeMinutes =
+      policy === 'included_minutes'
+        ? includedMinutes !== null
+          ? Math.max(0, elapsedMinutes - includedMinutes)
+          : 0
+        : policy === 'separately_timed'
+          ? elapsedMinutes
+          : 0;
+    const selfOrderDeductionCents = (session.sessionItems ?? [])
+      .filter((item) => item.sourceType === 'member_self_order')
+      .reduce((sum, item) => sum + item.salePrice * item.quantity, 0);
+    const extraItemsCents = Math.max(
+      0,
+      session.itemsCost - selfOrderDeductionCents,
+    );
+    const paidCents = Math.max(0, session.packagePaidAmountFen ?? 0);
+
+    return {
+      packageKind: 'space_fixed',
+      ...(session.packageNameSnapshot
+        ? { packageName: session.packageNameSnapshot }
+        : {}),
+      ...(policy ? { packageSpacePolicy: policy } : {}),
+      ...(includedMinutes !== null
+        ? { packageIncludedMinutes: includedMinutes }
+        : {}),
+      ...(session.packageHourlyRateFen != null
+        ? {
+            packageHourlyRate: Money.fromDbCents(
+              session.packageHourlyRateFen,
+            ).toOutputYuan(),
+          }
+        : {}),
+      packagePaidAmount: Money.fromDbCents(paidCents).toOutputYuan(),
+      packageElapsedMinutes: elapsedMinutes,
+      ...(policy === 'included_minutes' && includedMinutes !== null
+        ? {
+            packageRemainingMinutes: Math.max(
+              0,
+              includedMinutes - elapsedMinutes,
+            ),
+          }
+        : {}),
+      packageOvertimeMinutes: overtimeMinutes,
+      spaceFee: Money.fromDbCents(fee.feeFen).toOutputYuan(),
+      onSitePayable: Money.fromDbCents(
+        extraItemsCents + fee.feeFen,
+      ).toOutputYuan(),
     };
   }
 

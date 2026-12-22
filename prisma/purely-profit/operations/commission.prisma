@@ -16,6 +16,7 @@ model CommissionService {
   createdAt         DateTime  @default(now()) @map("created_at")
   updatedAt         DateTime  @updatedAt @map("updated_at")
   store             Store     @relation(fields: [storeId], references: [id])
+  spacePackageLines MarketingProductSpacePackageLine[]
 
   @@unique([storeId, name], map: "commission_services_store_id_name_key_active", where: raw("(deleted_at IS NULL)"))
   @@index([storeId, enabled, sortOrder], where: raw("(deleted_at IS NULL)"))

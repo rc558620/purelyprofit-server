@@ -1,8 +1,11 @@
 import { Prisma, SpaceSessionStatus } from '@prisma/client';
+import { SELF_ORDER_DEDUCTION_PRODUCT_ID } from '../../commerce/commerce.sales-item.utils';
 
 export const SALE_ORDER_ITEM_SELECT = {
   id: true,
   productName: true,
+  // 分类名：识别空间套餐消费父行（「团购套餐」系统分类，避免误伤同名商品）
+  categoryName: true,
   salePrice: true,
   quantity: true,
   product: {
@@ -138,6 +141,8 @@ export const SALE_ORDER_ITEM_SELECT = {
 export const PAYMENT_ORDER_ITEM_SELECT = {
   id: true,
   productName: true,
+  // 分类名：识别空间套餐消费父行（「团购套餐」系统分类，避免误伤同名商品）
+  categoryName: true,
   salePrice: true,
   quantity: true,
   order: {
@@ -194,6 +199,16 @@ export const SETTLED_SPACE_SESSION_SELECT = {
   id: true,
   timeCost: true,
   itemsCost: true,
+  // 空间套餐券单真实已付（分）：本班营业额按实际已付计入一次，不计入本班现金实收
+  packagePaidAmountFen: true,
+  // 自助下单已在线支付商品（结账落库的抵扣冲减行）：itemsCost 含该部分，
+  // 计算本班空间营收时需扣除，避免与自助下单自身销售单重复计入。
+  sessionItems: {
+    where: { productId: SELF_ORDER_DEDUCTION_PRODUCT_ID },
+    select: { salePrice: true, quantity: true },
+  },
+  voucherOrderId: true,
+  packageNameSnapshot: true,
   prepaidAmount: true,
   prepaidGrouponCode: true,
   prepaidCustomerPaymentMethod: true,

@@ -18,6 +18,12 @@ import {
   type ClubVoucherPackageSnapshot,
 } from './club-voucher-order-package.helper';
 import {
+  buildSpacePackageOrderLineCreates,
+  buildSpacePackageOrderTypeCreates,
+  resolveSpacePackageCostFen,
+  type ClubVoucherSpacePackageSnapshot,
+} from './club-voucher-order-space-package.helper';
+import {
   CLUB_VOUCHER_GUEST_TYPE,
   CLUB_VOUCHER_PLATFORM,
 } from './club-voucher-orders.types';
@@ -104,7 +110,9 @@ export interface BuildVoucherOrderCreateInputParams {
   collectionIdentity?: VoucherOrderCollectionIdentity | null;
   /** 餐饮固定套餐模板快照：存在时冻结用途/版本/明细/有效期并生成订单明细快照 */
   packageSnapshot?: ClubVoucherPackageSnapshot | null;
-  /** 餐饮固定套餐定价依据快照 */
+  /** 非餐饮空间套餐版本快照（与 packageSnapshot 互斥）：冻结空间规则、明细、适用空间类型与成本 */
+  spacePackageSnapshot?: ClubVoucherSpacePackageSnapshot | null;
+  /** 套餐定价依据快照 */
   pricingBasisSnapshot?: Prisma.InputJsonValue | null;
 }
 
@@ -166,7 +174,41 @@ export function buildVoucherOrderCreateInput(
             ),
           },
         }
-      : {}),
+      : params.spacePackageSnapshot
+        ? {
+            usage: 'space' as const,
+            packageVersionId: params.spacePackageSnapshot.versionId,
+            packageVersion: params.spacePackageSnapshot.version,
+            packageName: params.spacePackageSnapshot.packageName,
+            rightsDescription: params.spacePackageSnapshot.rightsDescription,
+            validDaysSnapshot: params.spacePackageSnapshot.validDays,
+            pricingBasisSnapshot: params.pricingBasisSnapshot ?? {},
+            // 空间规则冻结列：结账/开台/对账以此为准，不读现售模板
+            spacePolicy: params.spacePackageSnapshot.spacePolicy,
+            spaceIncludedMinutes: params.spacePackageSnapshot.includedMinutes,
+            spaceHourlyRateFen: params.spacePackageSnapshot.hourlyRateFen,
+            spaceReferencePriceFen:
+              params.spacePackageSnapshot.referenceSpacePriceFen,
+            // 整单成本（分）：整份成本优先，否则实物单位成本汇总，按购买份数乘开
+            spacePackageCostFen: resolveSpacePackageCostFen({
+              snapshot: params.spacePackageSnapshot,
+              purchaseQuantity: params.quantity,
+              explicitPackCostFen: params.product.costPrice,
+            }),
+            spaceUsageNotes: params.spacePackageSnapshot.usageNotes,
+            spacePackageLines: {
+              create: buildSpacePackageOrderLineCreates(
+                params.spacePackageSnapshot,
+                params.quantity,
+              ),
+            },
+            spacePackageSpaceTypes: {
+              create: buildSpacePackageOrderTypeCreates(
+                params.spacePackageSnapshot,
+              ),
+            },
+          }
+        : {}),
   };
 }
 

@@ -10,6 +10,9 @@ interface BuildOrderOverrides {
   prepaidAmount?: number | null;
   prepaidPaymentMethod?: string | null;
   prepaidCustomerPaymentMethod?: string | null;
+  voucherOrderId?: number | null;
+  packageSpacePolicy?: string | null;
+  packagePaidAmountFen?: number | null;
 }
 
 const buildOrder = (overrides: BuildOrderOverrides = {}): SaleOrderWithItems =>
@@ -30,6 +33,9 @@ const buildOrder = (overrides: BuildOrderOverrides = {}): SaleOrderWithItems =>
       prepaidPaymentMethod: overrides.prepaidPaymentMethod ?? null,
       prepaidCustomerPaymentMethod:
         overrides.prepaidCustomerPaymentMethod ?? null,
+      voucherOrderId: overrides.voucherOrderId ?? null,
+      packageSpacePolicy: overrides.packageSpacePolicy ?? null,
+      packagePaidAmountFen: overrides.packagePaidAmountFen ?? null,
       sessionRenewRecords: [],
     },
   }) as unknown as SaleOrderWithItems;
@@ -93,6 +99,45 @@ describe('buildSalesRecordPaymentEvents 开台预付', () => {
         amount: 55,
         direction: 'in',
       },
+    ]);
+  });
+});
+
+describe('buildSalesRecordPaymentEvents 空间套餐', () => {
+  it('套餐已付记开台券（纯利宝团购），现场加购/超时只记结账补差', () => {
+    const events = buildSalesRecordPaymentEvents(
+      buildOrder({
+        voucherOrderId: 501,
+        packageSpacePolicy: 'included_minutes',
+        packagePaidAmountFen: 39800,
+      }),
+      452,
+    );
+
+    expect(events).toEqual([
+      {
+        kind: 'open_voucher',
+        method: 'groupon_voucher',
+        platform: 'chunlibao',
+        amount: 398,
+        direction: 'in',
+      },
+      { kind: 'checkout_due', method: 'cash', amount: 54, direction: 'in' },
+    ]);
+  });
+
+  it('0 元套餐只记现场尾款，不漏算也不造负数退款', () => {
+    const events = buildSalesRecordPaymentEvents(
+      buildOrder({
+        voucherOrderId: 501,
+        packageSpacePolicy: 'waived',
+        packagePaidAmountFen: 0,
+      }),
+      24,
+    );
+
+    expect(events).toEqual([
+      { kind: 'checkout_due', method: 'cash', amount: 24, direction: 'in' },
     ]);
   });
 });

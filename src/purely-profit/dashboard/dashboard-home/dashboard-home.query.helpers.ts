@@ -1,6 +1,11 @@
 import { Prisma } from '@prisma/client';
 import { getShanghaiDayStartMs } from '../../../shared/shanghai-time.utils';
 import type { PrismaService } from '../../../prisma/prisma.service';
+import {
+  SALES_ITEM_EXCLUDED_WHERE_SQL,
+  SALES_ITEM_PROFIT_CENTS_SQL,
+  SALES_ITEM_REVENUE_CENTS_SQL,
+} from '../../commerce/sales-item-sql';
 import { DAY_MS } from './dashboard-home.constants';
 import type {
   DashboardHomeActivitiesData,
@@ -87,22 +92,22 @@ export async function loadDashboardHomeSalesCompare(
     SELECT
       COALESCE(SUM(
         CASE WHEN so.date >= ${currentStart} AND so.date <= ${currentEnd}
-        THEN soi.sale_price * soi.quantity ELSE 0 END
+        THEN ${SALES_ITEM_REVENUE_CENTS_SQL} ELSE 0 END
       ), 0) AS current_revenue,
       COALESCE(SUM(
         CASE WHEN so.date >= ${currentStart} AND so.date <= ${currentEnd}
-        THEN soi.profit * soi.quantity ELSE 0 END
+        THEN ${SALES_ITEM_PROFIT_CENTS_SQL} ELSE 0 END
       ), 0) AS current_profit,
       COUNT(DISTINCT so.id) FILTER (
         WHERE so.date >= ${currentStart} AND so.date <= ${currentEnd}
       ) AS current_order_count,
       COALESCE(SUM(
         CASE WHEN so.date >= ${compareStart} AND so.date <= ${compareEnd}
-        THEN soi.sale_price * soi.quantity ELSE 0 END
+        THEN ${SALES_ITEM_REVENUE_CENTS_SQL} ELSE 0 END
       ), 0) AS compare_revenue,
       COALESCE(SUM(
         CASE WHEN so.date >= ${compareStart} AND so.date <= ${compareEnd}
-        THEN soi.profit * soi.quantity ELSE 0 END
+        THEN ${SALES_ITEM_PROFIT_CENTS_SQL} ELSE 0 END
       ), 0) AS compare_profit,
       COUNT(DISTINCT so.id) FILTER (
         WHERE so.date >= ${compareStart} AND so.date <= ${compareEnd}
@@ -116,7 +121,7 @@ export async function loadDashboardHomeSalesCompare(
       AND soi.store_id = ${storeId}
       AND so.date >= ${new Date(queryRange.start)}
       AND so.date <= ${new Date(queryRange.end)}
-      AND soi.product_name NOT IN ('预付抵扣', '预付款', '续费抵扣')
+      AND ${SALES_ITEM_EXCLUDED_WHERE_SQL}
   `;
 
   return rows[0];

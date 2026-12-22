@@ -31,6 +31,7 @@ import { ProductSpecPricingService } from '../../goods/products/product-spec-pri
 import { CacheInvalidatorService } from '../../../redis/invalidator';
 import type { SpaceSessionItemDto } from './dto/space-session-items.request.dto';
 import { buildSpaceAddItemInventoryNote } from './spaces.constants';
+import { SPACE_SESSION_PACKAGE_ITEMS_INCLUDE } from './space-session-package-include.shared';
 
 @Injectable()
 export class SpaceSessionWriteService {
@@ -128,6 +129,7 @@ export class SpaceSessionWriteService {
             sessionRenewRecords: {
               orderBy: { id: 'asc' },
             },
+            packageItems: SPACE_SESSION_PACKAGE_ITEMS_INCLUDE,
           },
         });
 
@@ -162,6 +164,7 @@ export class SpaceSessionWriteService {
             sortOrder: index,
             // 保留来源标记（自助下单等），结算时据此生成抵扣防重复收费
             sourceType: item.sourceType ?? null,
+            sourceChannel: item.sourceChannel ?? null,
             sourceOrderNo: item.sourceOrderNo ?? null,
             sourceOrderItemId: item.sourceOrderItemId ?? null,
             specSignature: item.specSignature ?? null,
@@ -237,6 +240,7 @@ export class SpaceSessionWriteService {
             sessionRenewRecords: {
               orderBy: { id: 'asc' },
             },
+            packageItems: SPACE_SESSION_PACKAGE_ITEMS_INCLUDE,
           },
         });
       },

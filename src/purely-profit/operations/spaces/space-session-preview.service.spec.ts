@@ -95,6 +95,7 @@ describe('SpaceSessionPreviewService.getLivePreview（elapsed 分钟桶缓存）
                 startTime: fullRow.startTime,
                 status: sessionStatus,
                 prepaidVoucherCode: fullRow.prepaidVoucherCode,
+                voucherOrderId: fullRow.voucherOrderId ?? null,
               }
             : fullRow,
         ),
@@ -238,7 +239,58 @@ describe('SpaceSessionPreviewService.getLivePreview（elapsed 分钟桶缓存）
         startTime: true,
         status: true,
         prepaidVoucherCode: true,
+        voucherOrderId: true,
       },
     });
+  });
+
+  it('空间套餐含时实时预览不走分钟桶：正好 180 分钟收 0，180 分钟+1 毫秒收 1 元', async () => {
+    fullRow = makeTimedRow({
+      billingMode: SpaceBillingMode.mixed,
+      hourlyRate: 6000,
+      sessionItems: [],
+      voucherOrderId: 501,
+      packageSpacePolicy: 'included_minutes',
+      packageIncludedMinutes: 180,
+      packageHourlyRateFen: 6000,
+      packagePaidAmountFen: 39800,
+      packageCostFen: 12000,
+      packageNameSnapshot: '欢聚套餐',
+    });
+
+    setNow(new Date(2026, 5, 4, 13, 0, 0, 0).getTime());
+    const exactly = await service.getLivePreview(user, 9);
+    expect(exactly.timeCost).toBe(0);
+    expect(exactly.totalAmount).toBe(0);
+    expect(exactly.packageConsumption).toBe(398);
+
+    setNow(new Date(2026, 5, 4, 13, 0, 0, 1).getTime());
+    const over = await service.getLivePreview(user, 9);
+    expect(over.timeCost).toBe(1);
+    expect(over.totalAmount).toBe(1);
+    expect(over.packageConsumption).toBe(398);
+
+    // 套餐实时预览不写分钟桶缓存，避免整点前提前计入超时
+    expect(refreshableCache.getOrLoadRefreshableJson).not.toHaveBeenCalled();
+  });
+
+  it('空间套餐会话续费预览直接返回无效（禁止旧续费抵扣）', async () => {
+    fullRow = makeTimedRow({
+      billingMode: SpaceBillingMode.mixed,
+      hourlyRate: 6000,
+      voucherOrderId: 501,
+      packageSpacePolicy: 'included_minutes',
+      packageIncludedMinutes: 180,
+      packageHourlyRateFen: 6000,
+      packagePaidAmountFen: 39800,
+      packageCostFen: 12000,
+      packageNameSnapshot: '欢聚套餐',
+    });
+
+    const result = await service.getRenewPreview(user, 9, 60);
+
+    expect(result.valid).toBe(false);
+    expect(result.reason).toContain('空间套餐会话不支持续费');
+    expect(result.addedMinutes).toBe(0);
   });
 });

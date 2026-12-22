@@ -20,6 +20,7 @@ describe('ClubVoucherOrderDraftService 预下单收款主体', () => {
   const contextService = {
     resolveContext: jest.fn(),
     resolvePricing: jest.fn(),
+    assertSpacePackageOrderable: jest.fn(),
   };
   const breakdownService = { build: jest.fn() };
   const quotaService = { assertAvailableForOrder: jest.fn() };
@@ -77,6 +78,7 @@ describe('ClubVoucherOrderDraftService 预下单收款主体', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    contextService.assertSpacePackageOrderable.mockResolvedValue(undefined);
     breakdownService.build.mockReturnValue([]);
     clubPaymentModeService.isManualConfirmPaidAllowed.mockResolvedValue(false);
     openidService.resolveOpenid.mockResolvedValue('openid-1');
@@ -307,6 +309,131 @@ describe('ClubVoucherOrderDraftService 预下单收款主体', () => {
         paymentMethod: 'balance',
       } as unknown as CreateClubVoucherOrderDto),
     ).rejects.toThrow('商品库存不足');
+  });
+
+  const buildSpaceContext = () => ({
+    store: { id: 11, name: '测试门店' },
+    customer: { id: 3, balance: 100_000 },
+    clubUserId: 7,
+    phone: '13800000000',
+    product: {
+      id: 21,
+      name: '欢聚套餐',
+      categoryName: '套餐',
+      price: 39800,
+      originalPrice: 50000,
+      costPrice: null,
+      image: null,
+      stock: 10,
+      personCount: 4,
+      validDays: 30,
+      usage: 'space' as const,
+      packageVersion: 2,
+      packageVersionId: 9,
+      packageKind: 'space_fixed' as const,
+      packageSnapshot: null,
+      spacePackageSnapshot: {
+        versionId: 9,
+        version: 2,
+        usage: 'space' as const,
+        packageName: '欢聚套餐',
+        rightsDescription: null,
+        personCount: 4,
+        validDays: 30,
+        originalAmountFen: 50000,
+        spacePolicy: 'waived' as const,
+        includedMinutes: null,
+        hourlyRateFen: null,
+        referenceSpacePriceFen: 10000,
+        usageNotes: '整券一次核销',
+        applicableSpaceTypes: [
+          { spaceTypeId: 3, spaceTypeNameSnapshot: '小包' },
+        ],
+        lines: [
+          {
+            kind: 'goods' as const,
+            productId: 12,
+            productName: '嘉士伯',
+            unit: '瓶',
+            categoryName: '啤酒',
+            imageUrl: null,
+            quantityPerPack: 20,
+            unitPriceFen: 1200,
+            unitCostFen: 600,
+            serviceMinutes: null,
+            commissionServiceId: null,
+            commissionServiceName: null,
+            lineAmountFen: 24000,
+            sortOrder: 0,
+          },
+        ],
+      },
+    },
+  });
+
+  it('空间套餐：先做限购/可履约校验，冻结空间规则、成本与定价依据快照', async () => {
+    const pricing = buildCateringPricing();
+    contextService.resolveContext.mockResolvedValue(buildSpaceContext());
+    quotaService.assertAvailableForOrder.mockResolvedValue(undefined);
+    contextService.resolvePricing.mockResolvedValue(pricing);
+    const quoteVersion = buildVoucherOrderQuoteVersion({
+      storeId: 11,
+      productId: 21,
+      productPrice: 39800,
+      packageVersionId: 9,
+      packageVersion: 2,
+      quantity: 1,
+      personCount: 4,
+      usePoints: false,
+      pricing,
+    });
+
+    const plan = await service.prepare(currentContext, {
+      ...dto,
+      quantity: 1,
+      paymentMethod: 'balance',
+      quoteVersion,
+    } as unknown as CreateClubVoucherOrderDto);
+
+    expect(contextService.assertSpacePackageOrderable).toHaveBeenCalledWith(
+      expect.objectContaining({
+        product: expect.objectContaining({ packageKind: 'space_fixed' }),
+      }),
+      1,
+    );
+    expect(plan.draft.personCount).toBe(4);
+    expect(plan.draft.pricingBasisSnapshot).toMatchObject({
+      usage: 'space',
+      packageVersionId: 9,
+      packageVersion: 2,
+      packageOriginalAmountFen: 50000,
+      spacePolicy: 'waived',
+      spaceIncludedMinutes: null,
+      spaceHourlyRateFen: null,
+      spaceReferencePriceFen: 10000,
+      spacePackageCostFen: 12000,
+      validDaysSnapshot: 30,
+      priceFen: 39800,
+      personCount: 4,
+      quantity: 1,
+    });
+  });
+
+  it('空间套餐：限购校验失败时不进入算价', async () => {
+    contextService.resolveContext.mockResolvedValue(buildSpaceContext());
+    quotaService.assertAvailableForOrder.mockResolvedValue(undefined);
+    contextService.assertSpacePackageOrderable.mockRejectedValue(
+      new Error('该空间套餐每单限购 1 份，整券一次核销'),
+    );
+
+    await expect(
+      service.prepare(currentContext, {
+        ...dto,
+        quantity: 2,
+        paymentMethod: 'balance',
+      } as unknown as CreateClubVoucherOrderDto),
+    ).rejects.toThrow('该空间套餐每单限购 1 份，整券一次核销');
+    expect(contextService.resolvePricing).not.toHaveBeenCalled();
   });
 
   it('报价凭证缺失或与实时算价不一致时拒绝，不进入预下单/落库', async () => {

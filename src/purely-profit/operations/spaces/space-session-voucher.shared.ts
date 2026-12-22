@@ -13,6 +13,82 @@ export const VOUCHER_STORE_MISMATCH_MESSAGE =
 export const VOUCHER_CATERING_SCAN_ONLY_MESSAGE =
   '该团购券为餐饮套餐券，请在扫码点餐录入页核销';
 
+/** 读券返回的套餐明细行结构（与响应 DTO 字段一致，避免跨文件类型解析漂移） */
+export interface ReadVoucherPackageLine {
+  lineId: number;
+  kind: 'goods' | 'service';
+  productId?: string;
+  productName: string;
+  unit?: string;
+  categoryName?: string;
+  imageUrl?: string;
+  quantityPerPack: number;
+  purchaseQuantity: number;
+  totalQuantity: number;
+  unitOriginalPriceFen: number;
+  lineOriginalAmountFen: number;
+  serviceMinutes?: number;
+  commissionServiceId?: number;
+  commissionServiceName?: string;
+  sortOrder: number;
+}
+
+/** 读券返回的适用空间类型 */
+export interface ReadVoucherApplicableSpaceType {
+  spaceTypeId: string;
+  name: string;
+}
+
+/** 读券返回的空间套餐冻结快照 */
+export interface ReadVoucherPackage {
+  versionId: number;
+  version: number;
+  packageName: string;
+  personCount: number | null;
+  validDays: number | null;
+  spacePolicy: 'no_fee' | 'waived' | 'included_minutes' | 'separately_timed';
+  spacePolicyLabel: string;
+  feeDescription: string;
+  includedMinutes?: number;
+  hourlyRateFen?: number;
+  referenceSpacePriceFen: number;
+  usageNotes?: string;
+  applicableSpaceTypes: ReadVoucherApplicableSpaceType[];
+  originalAmountFen: number;
+  lines: ReadVoucherPackageLine[];
+}
+
+/** 读券返回的适用性/可履约问题项 */
+export interface ReadVoucherIssue {
+  kind: string;
+  message: string;
+  productId?: string;
+  requiredQuantity?: number;
+  availableStock?: number;
+}
+
+/** 读券返回的目标空间适用性 */
+export interface ReadVoucherApplicability {
+  spaceId: number;
+  applicable: boolean;
+  issues: ReadVoucherIssue[];
+}
+
+/** 读券返回的实物商品只读可履约检查 */
+export interface ReadVoucherFeasibility {
+  feasible: boolean;
+  issues: ReadVoucherIssue[];
+}
+
+/** 读券返回的开台计费预配置 */
+export interface ReadVoucherBillingConfig {
+  billingMode: string;
+  hourlyRateFen: number | null;
+  countdownMinutes: number | null;
+  countdownPriceFen: number | null;
+  autoCheckout: boolean;
+}
+
 /** 商家读取券码返回的团购券信息 */
 export interface ReadVoucherResult {
   /** 团购平台（当前固定纯利宝） */
@@ -41,18 +117,23 @@ export interface ReadVoucherResult {
    * 开台计费预配置（来自券对应的团购券商品；
    * 商品不存在 / 非团购券商品时为空，前端保持默认计费方式）。
    */
-  billing?: {
-    /** 计费方式：items=纯消费 timed=纯计时 mixed=混合 countdown=倒计时 */
-    billingMode: string;
-    /** 计时单价（分，billingMode=timed/mixed 时有效） */
-    hourlyRateFen: number | null;
-    /** 预设时长（分钟，billingMode=countdown 时有效） */
-    countdownMinutes: number | null;
-    /** 台位费（分，billingMode=countdown 时有效） */
-    countdownPriceFen: number | null;
-    /** 到时自动结账（billingMode=countdown 时有效） */
-    autoCheckout: boolean;
-  };
+  billing?: ReadVoucherBillingConfig;
+  /** 套餐类型：none=普通券 / space_fixed=非餐饮空间套餐 / catering_fixed=餐饮固定套餐 */
+  packageKind: 'none' | 'space_fixed' | 'catering_fixed';
+  /** 空间套餐券单 ID（开台确认回传 voucherOrderId） */
+  voucherOrderId?: number;
+  /** 券单业务订单号 */
+  orderNo?: string;
+  /** 空间套餐冻结快照（仅 space_fixed 返回） */
+  spacePackage?: ReadVoucherPackage | null;
+  /** 空间套餐开台凭证（绑定券单版本 + 目标空间） */
+  openQuoteVersion?: string | null;
+  /** 目标空间适用性（仅空间套餐且传 spaceId 时返回） */
+  applicability?: ReadVoucherApplicability | null;
+  /** 实物商品只读可履约检查（仅空间套餐返回） */
+  feasibility?: ReadVoucherFeasibility | null;
+  /** 套餐计费是否已锁定（套餐为 true） */
+  billingLocked?: boolean;
 }
 
 /**
@@ -82,6 +163,20 @@ export async function assertVoucherReadable(
   quantity: number;
   usage?: string;
   usedScanOrderId?: number | null;
+  storeId: number;
+  orderNo: string;
+  packageVersionId: number | null;
+  packageVersion: number | null;
+  packageName: string | null;
+  spacePolicy: string | null;
+  spaceIncludedMinutes: number | null;
+  spaceHourlyRateFen: number | null;
+  spaceReferencePriceFen: number | null;
+  spacePackageCostFen: number | null;
+  spaceUsageNotes: string | null;
+  expiresAt: Date | null;
+  refundNo: string | null;
+  usedAt: Date | null;
 }> {
   const order = await tx.clubVoucherOrder.findFirst({
     where: { voucherCode, storeId },
@@ -127,6 +222,8 @@ export interface BindVoucherResult {
   bound: boolean;
   orderNo?: string;
   voucherCode?: string;
+  /** 数据库写入的核销时间 ISO（套餐事务内核销时返回，供实时事件复用同一时刻） */
+  usedAt?: string;
 }
 
 /**

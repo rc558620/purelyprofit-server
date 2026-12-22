@@ -17,6 +17,9 @@ export interface VoucherOrderPrismaMock {
     findFirst: jest.Mock;
     update: jest.Mock;
   };
+  clubVoucherOrderSpacePackageLine: {
+    findMany: jest.Mock;
+  };
 }
 
 /** 测试用服务实例与依赖 mock */
@@ -43,6 +46,9 @@ export const createVoucherOrdersTestService =
         count: jest.fn().mockResolvedValue(0),
         findFirst: jest.fn(),
         update: jest.fn(),
+      },
+      clubVoucherOrderSpacePackageLine: {
+        findMany: jest.fn().mockResolvedValue([]),
       },
     };
     const realtime = {

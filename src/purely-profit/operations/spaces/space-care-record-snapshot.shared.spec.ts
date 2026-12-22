@@ -55,6 +55,71 @@ describe('buildCareRecordSnapshot', () => {
     );
     expect(snapshot.serviceName).toBe('场地结账');
   });
+
+  it('空间套餐：只记真实服务项目与分配技师，不重复写套餐名/酒水/空间费', () => {
+    const snapshot = buildCareRecordSnapshot({
+      session: {
+        sessionItems: [
+          { productId: '201', productName: '百威啤酒' },
+          {
+            productId: 'SYS_PACKAGE_SPACE_FEE',
+            productName: '空间费用 30分钟',
+          },
+          {
+            productId: 'SYS_PACKAGE_CONSUMPTION',
+            productName: '欢聚套餐（团购套餐）',
+          },
+        ],
+        commissionAssignments: null,
+        voucherOrderId: 501,
+        packageSpacePolicy: 'separately_timed',
+        packageItems: [
+          {
+            kind: 'goods',
+            productNameSnapshot: '精油',
+            sortOrder: 0,
+          },
+          {
+            kind: 'service',
+            productNameSnapshot: '针灸',
+            sortOrder: 1,
+            assignments: [
+              { technicianId: 8, technicianNameSnapshot: '技师甲', times: 1 },
+            ],
+          },
+          {
+            kind: 'service',
+            productNameSnapshot: '按摩',
+            sortOrder: 2,
+            assignments: [
+              { technicianId: 9, technicianNameSnapshot: '技师乙', times: 1 },
+            ],
+          },
+        ],
+      },
+      salesOrder: { totalRevenue: 428 },
+    });
+    expect(snapshot.serviceName).toBe('针灸、按摩');
+    expect(snapshot.technicianName).toBe('技师甲、技师乙');
+    expect(snapshot.amountYuan).toBe(428);
+  });
+
+  it('纯实物套餐：无服务行时兜底场地结账，不把酒水当护理项目', () => {
+    const snapshot = buildCareRecordSnapshot({
+      session: {
+        sessionItems: [{ productId: '201', productName: '百威啤酒' }],
+        commissionAssignments: null,
+        voucherOrderId: 501,
+        packageSpacePolicy: 'waived',
+        packageItems: [
+          { kind: 'goods', productNameSnapshot: '百威啤酒', sortOrder: 0 },
+        ],
+      },
+      salesOrder: { totalRevenue: 398 },
+    });
+    expect(snapshot.serviceName).toBe('场地结账');
+    expect(snapshot.technicianName).toBeNull();
+  });
 });
 
 describe('isTableFeeOnlyServiceName', () => {

@@ -20,6 +20,7 @@ import {
 } from 'class-validator';
 import { MARKETING_PACKAGE_MAX_ITEMS } from '../marketing-package.constants';
 import { MarketingProductPackageItemInputDto } from './marketing-product-package.dto';
+import { MarketingProductSpacePackageInputDto } from './marketing-product-space-package.dto';
 import {
   MARKETING_PRODUCT_BILLING_MODE_VALUES,
   MARKETING_PRODUCT_MAX_DURATION_MINUTES,
@@ -283,4 +284,26 @@ export class UpdateMarketingProductDto {
   @ValidateNested({ each: true })
   @Type(() => MarketingProductPackageItemInputDto)
   packageItems?: MarketingProductPackageItemInputDto[];
+
+  @ApiPropertyOptional({
+    type: MarketingProductSpacePackageInputDto,
+    description:
+      '非餐饮空间套餐配置（商品+服务行、空间规则、适用空间类型、使用说明）；与餐饮 packageItems 互斥',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => MarketingProductSpacePackageInputDto)
+  spacePackage?: MarketingProductSpacePackageInputDto;
+
+  @ApiPropertyOptional({
+    example: true,
+    description:
+      '非餐饮空间套餐转回普通团购券：清空当前套餐版本绑定（历史版本保留用于已售券追溯）',
+  })
+  @Transform(transformRawBoolean)
+  @ValidateIf(
+    (o: UpdateMarketingProductDto) => o.clearSpacePackage !== undefined,
+  )
+  @IsBoolean({ message: '清空空间套餐标记必须是布尔值（true / false）' })
+  clearSpacePackage?: boolean;
 }

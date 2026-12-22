@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsNumber } from 'class-validator';
 
 export class LivePreviewResponseDto {
   @ApiProperty({
@@ -38,6 +39,14 @@ export class LivePreviewResponseDto {
       '券面同时记一条等额负向已付行，两行相消后合计恒等于本次现场消费金额',
   })
   voucherConsumption: number;
+
+  @ApiProperty({
+    example: 398,
+    description:
+      '空间套餐真实已付金额（元）：仅套餐会话 > 0，只计入营业额口径，不抵现场应收',
+  })
+  @IsNumber()
+  packageConsumption: number;
 
   @ApiProperty({ example: 84, description: '待付总金额（元）' })
   totalAmount: number;

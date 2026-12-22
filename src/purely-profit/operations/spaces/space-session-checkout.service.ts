@@ -40,6 +40,7 @@ import {
   type SpacePrintSettings,
 } from './space-print-settings.service';
 import { resolveGrouponVoucherFacts } from './space-care-record-snapshot.shared';
+import { assertSpacePackageCheckoutPayload } from './space-session-package-settlement.shared';
 import type { SpaceSessionRecord } from './space-sessions.types';
 import type { SpaceStatusValue } from './spaces.constants';
 
@@ -78,6 +79,13 @@ export class SpaceSessionCheckoutService {
 
     const lockedAt = Date.now();
     const payload = normalizeCheckoutPreviewPayload(dto);
+    assertSpacePackageCheckoutPayload({
+      session,
+      payload: {
+        timeFeeMode: payload.timeFeeMode,
+        countdownFeeMode: payload.countdownFeeMode,
+      },
+    });
     const renewRecords = mapRenewRecordRows(session.sessionRenewRecords);
     // 纯消费模式开台用券时，券面会额外生成一条正向消费行，
     // 展示名取团购商品名、利润按「券面 - 商品成本快照」计算
@@ -122,12 +130,9 @@ export class SpaceSessionCheckoutService {
         prepaidDeduction: settlement.prepaidDeduction,
         selfOrderDeduction: settlement.selfOrderDeduction,
         voucherConsumption: settlement.voucherConsumption,
+        packageConsumption: settlement.packageConsumption,
         totalAmount: settlement.totalAmount,
-        ...resolveCheckoutPreviewFeeMode(
-          session.billingMode,
-          payload,
-          renewRecords,
-        ),
+        ...resolveCheckoutPreviewFeeMode(session, payload, renewRecords),
       },
     };
   }
@@ -152,6 +157,7 @@ export class SpaceSessionCheckoutService {
     }
 
     const payload = normalizeCheckoutPayload(dto);
+    assertSpacePackageCheckoutPayload({ session, payload });
     const lockPayload = await this.resolveCheckoutLockPayload(session, payload);
     // 设计意图：结账计费时间使用锁单时刻（lockedAt）而非真实结账时刻，
     // 这是为了避免用户预览结账后因操作耗时（最长锁 TTL=5min）

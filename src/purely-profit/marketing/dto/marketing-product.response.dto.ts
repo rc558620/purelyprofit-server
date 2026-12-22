@@ -13,6 +13,7 @@ import {
   type VoucherUsageValue,
 } from '../marketing.utils';
 import { MarketingProductPackageItemDto } from './marketing-product-package.dto';
+import { MarketingProductSpacePackageDto } from './marketing-product-space-package.dto';
 
 /**
  * 自动计算费率入参：售价 + 时长 → 元/小时 或 元/次
@@ -160,6 +161,20 @@ export class MarketingProductDto {
     description: '当前套餐模板明细（非套餐商品为空数组）',
   })
   packageItems: MarketingProductPackageItemDto[];
+
+  @ApiProperty({
+    example: 'none',
+    enum: ['none', 'space_fixed', 'catering_fixed'],
+    description:
+      '套餐类型（服务端由权威数据派生）：none=普通券 / space_fixed=空间套餐 / catering_fixed=餐饮固定套餐',
+  })
+  packageKind: 'none' | 'space_fixed' | 'catering_fixed';
+
+  @ApiPropertyOptional({
+    type: MarketingProductSpacePackageDto,
+    description: '当前空间套餐模板快照（仅 packageKind=space_fixed 返回）',
+  })
+  spacePackage?: MarketingProductSpacePackageDto;
 
   @ApiPropertyOptional({ example: 7, description: '团购券有效天数' })
   validDays?: number;

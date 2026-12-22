@@ -36,7 +36,12 @@ import {
   SmsWalletConfig,
   TencentSmsConfig,
 } from './sms.configuration';
-import { resolveSpaceConfig, SpaceConfig } from './space.configuration';
+import {
+  resolveSpaceConfig,
+  resolveSpacePackageConfig,
+  SpaceConfig,
+  SpacePackageConfig,
+} from './space.configuration';
 import {
   resolveTencentCosConfig,
   TencentCosConfig,
@@ -64,6 +69,7 @@ export interface AppConfiguration {
   scanOrdering: ScanOrderingConfig;
   newCustomerQuota: NewCustomerQuotaConfig;
   space: SpaceConfig;
+  spacePackage: SpacePackageConfig;
   printAgent: PrintAgentConfig;
   feiePrint: FeiePrintConfig;
   usbPrint: UsbPrintConfig;
@@ -90,6 +96,7 @@ const buildConfiguration = (): AppConfiguration => ({
   scanOrdering: resolveScanOrderingConfig(),
   newCustomerQuota: resolveNewCustomerQuotaConfig(),
   space: resolveSpaceConfig(),
+  spacePackage: resolveSpacePackageConfig(),
   // printAgent / feiePrint / usbPrint
   ...resolvePrintConfig(),
 

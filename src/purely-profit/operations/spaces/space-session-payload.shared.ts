@@ -29,6 +29,8 @@ export const normalizeOpenSessionPayload = (
   const prepaidVoucherCode = dto.prepaidVoucherCode?.trim();
   const prepaidVoucherPlatform = dto.prepaidVoucherPlatform?.trim();
   const prepaidNote = dto.prepaidNote?.trim();
+  const openQuoteVersion = dto.openQuoteVersion?.trim();
+  const idempotencyKey = dto.idempotencyKey?.trim();
 
   // 派生字段：从旧字段（prepaidGrouponCode/Platform）或通用字段（prepaidAmount）推导，
   // 确保校验阶段和落库阶段使用相同的值，避免校验通过但字段以 null 落库。
@@ -104,6 +106,22 @@ export const normalizeOpenSessionPayload = (
       ? {
           commissionAssignments: normalizeCommissionAssignmentsPayload(
             dto.commissionAssignments,
+          ),
+        }
+      : {}),
+    ...(dto.voucherOrderId !== undefined
+      ? { voucherOrderId: dto.voucherOrderId }
+      : {}),
+    ...(openQuoteVersion ? { openQuoteVersion } : {}),
+    ...(idempotencyKey ? { idempotencyKey } : {}),
+    ...(dto.packageServiceAssignments !== undefined
+      ? {
+          packageServiceAssignments: dto.packageServiceAssignments.map(
+            (assignment) => ({
+              lineId: assignment.lineId,
+              technicianId: assignment.technicianId,
+              times: assignment.times,
+            }),
           ),
         }
       : {}),

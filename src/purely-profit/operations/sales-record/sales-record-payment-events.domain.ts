@@ -14,6 +14,38 @@ interface VoucherPrepaidSource {
   spaceSession?: { prepaidCustomerPaymentMethod?: string | null } | null;
 }
 
+/** 空间套餐会话判定与已付金额来源 */
+interface PackageSessionSource {
+  spaceSession?: {
+    voucherOrderId?: number | null;
+    packageSpacePolicy?: string | null;
+    packagePaidAmountFen?: number | null;
+  } | null;
+}
+
+/** 纯利宝（purelyClub）团购券平台标识：套餐券购券来源 */
+const PACKAGE_VOUCHER_PLATFORM = 'chunlibao';
+
+/** 是否为空间套餐会话（普通券/无券会话冻结字段均为空） */
+export function isPackageSessionOrder(order: PackageSessionSource): boolean {
+  const session = order.spaceSession;
+  if (!session) return false;
+  return session.voucherOrderId != null || session.packageSpacePolicy != null;
+}
+
+/** 空间套餐券单真实已付金额（分，含 0 元） */
+function resolvePackagePaidMoney(order: PackageSessionSource): Money {
+  const paidFen = order.spaceSession?.packagePaidAmountFen;
+  if (
+    typeof paidFen !== 'number' ||
+    !Number.isSafeInteger(paidFen) ||
+    paidFen <= 0
+  ) {
+    return Money.zero();
+  }
+  return Money.fromDbCents(paidFen);
+}
+
 /**
  * 是否真的用了团购券（开台券口径）。
  *
@@ -41,6 +73,7 @@ export interface SalesRecordPaymentEvent {
   /**
    * 事件类型：
    * - 团购券结算单：voucher_table_fee 券抵台位费 + checkout_due 结账（到店补付）
+   * - 空间套餐单（资金流口径）：open_voucher 套餐已付（纯利宝团购）+ checkout_due 现场加购/超时结账补差
    * - 其余订单（资金流口径）：open_voucher 开台券 / prepaid 开台预付（现金等非券方式）
    *   / renew 续费 / checkout_due 结账补差 / checkout_refund 结账退款
    */
@@ -167,33 +200,48 @@ function buildFundFlowEvents(
   const events: SalesRecordPaymentEvent[] = [];
   let collected = Money.zero();
 
-  // ① 开台预付：团购券按券面记「开台券」，其余方式按实收金额记「开台预付」
-  const faceAmount =
-    order.voucherFaceAmount == null
-      ? Money.zero()
-      : Money.fromDbCents(order.voucherFaceAmount);
-  if (faceAmount.isPositive() && isVoucherPrepaidOrder(order)) {
+  // ① 开台预付：空间套餐按券单真实已付记「开台券」（不抵现场加购/超时），
+  //    普通团购券按券面记「开台券」，其余方式按实收金额记「开台预付」
+  const packagePaidMoney = isPackageSessionOrder(order)
+    ? resolvePackagePaidMoney(order)
+    : Money.zero();
+  if (packagePaidMoney.isPositive()) {
     events.push({
       kind: 'open_voucher',
       method: 'groupon_voucher',
-      ...buildPlatformField(order),
-      amount: faceAmount.toOutputYuan(),
+      platform: PACKAGE_VOUCHER_PLATFORM,
+      amount: packagePaidMoney.toOutputYuan(),
       direction: 'in',
     });
-    collected = collected.add(faceAmount);
+    collected = collected.add(packagePaidMoney);
   } else {
-    // 现金 / 微信 / 支付宝 / 刷卡等预付：开台已收款，必须单独成行，
-    // 否则「结账」金额会等于全部消费，与实际结账只收差额对不上
-    const prepaidFen = order.spaceSession?.prepaidAmount ?? 0;
-    if (prepaidFen > 0) {
-      const prepaidMoney = Money.fromDbCents(prepaidFen);
+    const faceAmount =
+      order.voucherFaceAmount == null
+        ? Money.zero()
+        : Money.fromDbCents(order.voucherFaceAmount);
+    if (faceAmount.isPositive() && isVoucherPrepaidOrder(order)) {
       events.push({
-        kind: 'prepaid',
-        method: String(order.spaceSession?.prepaidPaymentMethod ?? 'cash'),
-        amount: prepaidMoney.toOutputYuan(),
+        kind: 'open_voucher',
+        method: 'groupon_voucher',
+        ...buildPlatformField(order),
+        amount: faceAmount.toOutputYuan(),
         direction: 'in',
       });
-      collected = collected.add(prepaidMoney);
+      collected = collected.add(faceAmount);
+    } else {
+      // 现金 / 微信 / 支付宝 / 刷卡等预付：开台已收款，必须单独成行，
+      // 否则「结账」金额会等于全部消费，与实际结账只收差额对不上
+      const prepaidFen = order.spaceSession?.prepaidAmount ?? 0;
+      if (prepaidFen > 0) {
+        const prepaidMoney = Money.fromDbCents(prepaidFen);
+        events.push({
+          kind: 'prepaid',
+          method: String(order.spaceSession?.prepaidPaymentMethod ?? 'cash'),
+          amount: prepaidMoney.toOutputYuan(),
+          direction: 'in',
+        });
+        collected = collected.add(prepaidMoney);
+      }
     }
   }
 

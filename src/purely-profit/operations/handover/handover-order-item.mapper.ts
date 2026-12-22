@@ -30,6 +30,10 @@ import {
 import type { HandoverOrderItemDto } from './dto/handover-shared.dto';
 import { Money } from '../../../shared/money.utils';
 import {
+  isSpacePackageConsumptionItemName,
+  PACKAGE_PAID_PRODUCT_NAME,
+} from '../../commerce/commerce.utils';
+import {
   toDisplayName,
   dbCentsToOutputYuan,
   resolveOperatorRole,
@@ -176,6 +180,20 @@ export const resolveOrderItemPaymentDisplay = (
   const paymentMethod = resolveOrderItemPaymentMethod(item);
   const spaceSession = item.order.spaceSession;
 
+  // 空间套餐：消费父行与已付标记行均由 purelyClub 券单支付（纯利宝团购）
+  if (
+    isSpacePackageConsumptionItemName(
+      item.productName,
+      item.categoryName ?? undefined,
+    ) ||
+    item.productName === PACKAGE_PAID_PRODUCT_NAME
+  ) {
+    return {
+      paymentLabel: buildGrouponLabel('chunlibao'),
+      paymentColor: GROUPON_VOUCHER_DISPLAY.color,
+    };
+  }
+
   // 开台项（预付款 / 台位费）+ 顾客支付方式为团购 → 显示「美团团购」「抖音团购」等
   if (
     isSessionStartItem(item.productName) &&
@@ -246,7 +264,8 @@ export const mapOrderItem = (
   // 此处统一取绝对值，确保前端直接展示，无需任何业务计算。
   const isDeduction =
     isPrepaidDeductionItem(item.productName) ||
-    item.productName === SPACE_RENEW_DEDUCTION_ITEM_NAME;
+    item.productName === SPACE_RENEW_DEDUCTION_ITEM_NAME ||
+    item.productName === PACKAGE_PAID_PRODUCT_NAME;
   const salePriceCents = isDeduction
     ? Math.abs(item.salePrice)
     : item.salePrice;

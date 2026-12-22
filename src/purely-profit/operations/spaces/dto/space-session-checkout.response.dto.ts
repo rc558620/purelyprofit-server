@@ -48,6 +48,13 @@ export class CheckoutSpaceSessionPreviewSummaryDto {
   })
   voucherConsumption: number;
 
+  @ApiProperty({
+    example: 398,
+    description:
+      '空间套餐真实已付金额（元）：仅套餐会话 > 0，只计入营业额口径，不抵现场应收',
+  })
+  packageConsumption: number;
+
   @ApiProperty({ example: 84, description: '待付总金额（元）' })
   totalAmount: number;
 

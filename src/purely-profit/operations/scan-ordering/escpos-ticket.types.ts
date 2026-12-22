@@ -103,6 +103,22 @@ export interface SpaceEscPosTicket {
   cardDeduction?: number;
   /** 团购券券面消费金额（元）：与「预付抵扣」等额成对展示。 */
   voucherConsumption?: number;
+  /** 空间套餐名称（非套餐会话缺省） */
+  packageName?: string | null;
+  /** 空间套餐已含履约明细（只读，不带价格） */
+  packageItems?: Array<{
+    name: string;
+    quantity: number;
+    kind?: 'goods' | 'service';
+    unit?: string | null;
+    specNames?: string[];
+  }>;
+  /** 空间套餐已付金额（元） */
+  packagePaid?: number;
+  /** 空间费用（元）：含时超时/另计空间费 */
+  spaceFee?: number;
+  /** 空间费用标签（如「超时 30分钟」） */
+  spaceFeeLabel?: string;
   /** 应付总额（元，可能为负数表示应退）。 */
   totalAmount: number;
   /** 支付方式中文标签。 */

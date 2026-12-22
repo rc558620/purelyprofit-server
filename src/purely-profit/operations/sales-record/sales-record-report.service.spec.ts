@@ -782,7 +782,14 @@ describe('SalesRecordReportService', () => {
             }),
           }),
           spaceSession: {
-            select: { hourlyRate: true, space: { select: { name: true } } },
+            select: {
+              hourlyRate: true,
+              voucherOrderId: true,
+              packageSpacePolicy: true,
+              packagePaidAmountFen: true,
+              packageNameSnapshot: true,
+              space: { select: { name: true } },
+            },
           },
         }),
       }),

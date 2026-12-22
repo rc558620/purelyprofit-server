@@ -1,5 +1,16 @@
 import type { PrismaService } from '../../../prisma/prisma.service';
-import { isGrouponVoucherItemName } from '../../commerce/commerce.utils';
+import {
+  isGrouponVoucherItemName,
+  isSpacePackageConsumptionItemName,
+  SPACE_FEE_NAME_RE,
+} from '../../commerce/commerce.utils';
+import {
+  SALES_ITEM_EXCLUDED_WHERE_SQL,
+  SALES_ITEM_PROFIT_CENTS_SQL,
+  SALES_ITEM_QUANTITY_SQL,
+  SALES_ITEM_REVENUE_CENTS_SQL,
+} from '../../commerce/sales-item-sql';
+import { isSelfOrderDeductionName } from '../../commerce/sales-item-pairing.utils';
 import type {
   BusinessAnalysisAccessibleRange,
   BusinessAnalysisCategoryRow,
@@ -85,7 +96,7 @@ export async function fetchBusinessAnalysisMetrics(
             CASE
               WHEN so.date >= ${new Date(currentRange.start)}
                 AND so.date <= ${new Date(currentRange.end)}
-              THEN soi.sale_price * soi.quantity
+              THEN ${SALES_ITEM_REVENUE_CENTS_SQL}
               ELSE 0
             END
           ),
@@ -102,7 +113,7 @@ export async function fetchBusinessAnalysisMetrics(
           CASE
             WHEN so.date >= ${new Date(currentRange.start)}
               AND so.date <= ${new Date(currentRange.end)}
-            THEN soi.profit * soi.quantity
+            THEN ${SALES_ITEM_PROFIT_CENTS_SQL}
             ELSE 0
           END
         ),
@@ -115,7 +126,7 @@ export async function fetchBusinessAnalysisMetrics(
       WHERE soi.store_id = ${storeId}
         AND so.date >= ${new Date(queryRange.start)}
         AND so.date <= ${new Date(queryRange.end)}
-        AND soi.product_name NOT IN ('预付抵扣', '预付款', '续费抵扣', '自助下单抵扣')
+        AND ${SALES_ITEM_EXCLUDED_WHERE_SQL}
         AND sor.id IS NULL
     `,
       // 日趋势 / 品类分布 / 商品排行共享一次 sale_order_items 扫描。
@@ -128,9 +139,9 @@ export async function fetchBusinessAnalysisMetrics(
         soi.category_name AS "categoryName",
         soi.product_id AS "productId",
         soi.product_name AS "productName",
-        COALESCE(SUM(soi.sale_price * soi.quantity), 0) AS revenue,
-        COALESCE(SUM(soi.profit * soi.quantity), 0) AS profit,
-        COALESCE(SUM(soi.quantity), 0)::int AS quantity,
+        COALESCE(SUM(${SALES_ITEM_REVENUE_CENTS_SQL}), 0) AS revenue,
+        COALESCE(SUM(${SALES_ITEM_PROFIT_CENTS_SQL}), 0) AS profit,
+        COALESCE(SUM(${SALES_ITEM_QUANTITY_SQL}), 0)::int AS quantity,
         MAX(NULLIF(soi.image, '')) AS image
       FROM sale_order_items soi
       INNER JOIN sale_orders so ON so.id = soi.order_id
@@ -138,7 +149,7 @@ export async function fetchBusinessAnalysisMetrics(
       WHERE soi.store_id = ${storeId}
         AND so.date >= ${new Date(currentRange.start)}
         AND so.date <= ${new Date(currentRange.end)}
-        AND soi.product_name NOT IN ('预付抵扣', '预付款', '续费抵扣', '自助下单抵扣')
+        AND ${SALES_ITEM_EXCLUDED_WHERE_SQL}
         AND sor.id IS NULL
       GROUP BY GROUPING SETS (
         (date_trunc('day', so.date + interval '8 hours') - interval '8 hours'),
@@ -192,9 +203,20 @@ export async function fetchBusinessAnalysisMetrics(
   const salesRankRows: BusinessAnalysisRankRow[] = [];
   for (const row of salesGroupedRows) {
     if (typeof row.productName === 'string') {
-      // 券面消费行不是真实商品：不进排行 / 品类；金额仍留在日趋势（SQL 不再排除）
+      // 券面消费行 / 空间套餐父行 / 空间费用行不是真实商品：不进排行 / 品类；
+      // 金额仍留在日趋势（SQL 不排除）
       if (
-        isGrouponVoucherItemName(row.productName, row.categoryName ?? undefined)
+        isGrouponVoucherItemName(
+          row.productName,
+          row.categoryName ?? undefined,
+        ) ||
+        isSpacePackageConsumptionItemName(
+          row.productName,
+          row.categoryName ?? undefined,
+        ) ||
+        SPACE_FEE_NAME_RE.test(row.productName) ||
+        // 自助下单抵扣行是冲减载体，不是真实商品：不进排行/品类
+        isSelfOrderDeductionName(row.productName)
       ) {
         continue;
       }

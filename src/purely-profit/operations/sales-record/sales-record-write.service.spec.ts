@@ -857,6 +857,21 @@ describe('SalesRecordWriteService', () => {
     });
   });
 
+  it('remove 阻止删除已履约空间套餐销售记录，避免回滚实物出库并抹掉履约事实', async () => {
+    prismaService.saleOrder.findUnique.mockResolvedValue({
+      id: 11,
+      storeId: 18,
+      totalRevenue: 39800,
+      spaceSession: { voucherOrderId: 501, packageSpacePolicy: 'waived' },
+    });
+
+    await expect(service.remove(user, 11)).rejects.toThrow(
+      '已履约空间套餐的销售记录不可删除',
+    );
+    expect(inventoryService.revertSaleDeduction).not.toHaveBeenCalled();
+    expect(prismaService.$transaction).not.toHaveBeenCalled();
+  });
+
   it('remove 在记录不存在时抛出 NotFoundException', async () => {
     prismaService.saleOrder.findUnique.mockResolvedValue(null);
 

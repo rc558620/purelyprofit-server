@@ -84,6 +84,9 @@ export class MarketingProductPackageItemDto {
   @ApiProperty({ example: '招牌牛肉面', description: '菜品名称快照' })
   menuProductName: string;
 
+  @ApiPropertyOptional({ description: '菜品图片快照' })
+  imageUrl?: string;
+
   @ApiPropertyOptional({ example: '主食', description: '分类名称快照' })
   categoryName?: string;
 

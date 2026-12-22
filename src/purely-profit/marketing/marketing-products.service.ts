@@ -34,6 +34,7 @@ import {
   resolveUpdatedProductBilling,
 } from './marketing-products.billing';
 import { MarketingProductsCateringService } from './marketing-products-catering.service';
+import { MarketingProductsSpaceService } from './marketing-products-space.service';
 import {
   throwOnProductDeleteError,
   throwOnProductWriteError,
@@ -62,6 +63,7 @@ export class MarketingProductsService {
     private readonly marketingSharedService: MarketingSharedService,
     private readonly storeBusinessCapabilityService: StoreBusinessCapabilityService,
     private readonly cateringService: MarketingProductsCateringService,
+    private readonly spaceProductsService: MarketingProductsSpaceService,
   ) {}
 
   async listProducts(
@@ -121,6 +123,10 @@ export class MarketingProductsService {
       if ((dto.packageItems?.length ?? 0) > 0) {
         throw new BadRequestException('仅餐饮门店可配置固定套餐内容');
       }
+      const rawSpacePackage = this.readRawSpacePackage(dto);
+      if (rawSpacePackage !== undefined && rawSpacePackage !== null) {
+        return this.spaceProductsService.createSpaceProduct(user, storeId, dto);
+      }
       return this.createSpaceProduct(storeId, dto);
     }
     return this.cateringService.createCateringProduct(user, storeId, dto);
@@ -147,7 +153,19 @@ export class MarketingProductsService {
       if ((dto.packageItems?.length ?? 0) > 0) {
         throw new BadRequestException('仅餐饮门店可配置固定套餐内容');
       }
-      return this.updateSpaceProduct(product, dto);
+      const rawSpacePackage = this.readRawSpacePackage(dto);
+      if (product.packageKind === 'none') {
+        if (rawSpacePackage !== undefined && rawSpacePackage !== null) {
+          // 普通团购券 → 团购套餐：编排层转交空间套餐服务生成首个套餐版本
+          return this.spaceProductsService.updateSpaceProduct(
+            user,
+            product,
+            dto,
+          );
+        }
+        return this.updateSpaceProduct(product, dto);
+      }
+      return this.spaceProductsService.updateSpaceProduct(user, product, dto);
     }
     return this.cateringService.updateCateringProduct(user, product, dto);
   }
@@ -194,6 +212,9 @@ export class MarketingProductsService {
     this.assertProductUsage(product, usage);
     if (usage === 'scan_ordering' && dto.isActive) {
       await this.cateringService.assertCateringProductListable(product);
+    }
+    if (usage === 'space' && dto.isActive) {
+      await this.spaceProductsService.assertSpaceProductListable(product);
     }
     const updated = await this.prisma.marketingProduct.update({
       where: { id: productId },
@@ -265,6 +286,12 @@ export class MarketingProductsService {
     } catch (error: unknown) {
       throwOnProductWriteError(error);
     }
+  }
+
+  private readRawSpacePackage(
+    dto: CreateMarketingProductDto | UpdateMarketingProductDto,
+  ): unknown {
+    return (dto as { spacePackage?: unknown }).spacePackage;
   }
 
   private assertProductUsage(

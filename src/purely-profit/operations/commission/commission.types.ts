@@ -19,6 +19,11 @@ export interface CommissionAssignmentRecord {
   commission: number;
   /** 每服务提成金额（分，与 serviceIds 对齐）。结账重算时生成，用于提成记录拆分展示。 */
   serviceCommissions?: number[];
+  /**
+   * 每服务累计服务次数（与 serviceIds 对齐；套餐服务行按「履约行 + 人员 + 次数」聚合，
+   * 普通手选提成无此字段）。用于显式表达多次服务，避免重复塞 serviceIds 或折成一次。
+   */
+  serviceQuantities?: number[];
 }
 
 /** 提成服务配置行（业务视图，金额为分）。 */

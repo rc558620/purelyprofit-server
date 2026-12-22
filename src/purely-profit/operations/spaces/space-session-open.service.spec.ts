@@ -43,6 +43,12 @@ describe('SpaceSessionOpenService', () => {
     staff: {
       findUnique: jest.fn(),
     },
+    clubVoucherOrder: {
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
+    spaceSessionOpenIdempotency: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
     $transaction: jest.fn(),
   };
 

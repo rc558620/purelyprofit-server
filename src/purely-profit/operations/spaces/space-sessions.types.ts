@@ -22,6 +22,33 @@ import type {
 import type { SalesPaymentMethodValue } from '../sales-record/sales-record.types';
 
 /**
+ * space_session_package_items 表行类型（含人员分配；只读履约行，不参与追加合并）
+ */
+export interface SpaceSessionPackageItemRow {
+  id: number;
+  sessionId: number;
+  voucherOrderSpaceLineId: number;
+  kind: string;
+  productId: number | null;
+  productNameSnapshot: string;
+  unitSnapshot: string | null;
+  specSignature?: string;
+  specsSnapshot?: unknown;
+  totalQuantity: number;
+  unitPriceFen: number;
+  unitCostFen: number | null;
+  serviceMinutes: number | null;
+  commissionServiceId: number | null;
+  commissionServiceNameSnapshot: string | null;
+  sortOrder: number;
+  assignments?: Array<{
+    technicianId: number;
+    technicianNameSnapshot: string | null;
+    times: number;
+  }>;
+}
+
+/**
  * space_session_items 表行类型（Prisma include 返回）
  */
 export interface SpaceSessionItemRow {
@@ -173,6 +200,17 @@ export interface SpaceSessionRecord {
   commissionAssignments: Prisma.JsonValue | null;
   /// Step 8.1: renewRecords 已拆到 space_session_renew_records 表，通过 include 查询
   sessionRenewRecords: SpaceSessionRenewRecordRow[];
+  /// 本次开台绑定的空间套餐券单 ID（普通券/无券为空）
+  voucherOrderId?: number | null;
+  /// 空间套餐锁定规则：no_fee | waived | included_minutes | separately_timed
+  packageSpacePolicy?: string | null;
+  packageIncludedMinutes?: number | null;
+  packageHourlyRateFen?: number | null;
+  packagePaidAmountFen?: number | null;
+  packageCostFen?: number | null;
+  packageNameSnapshot?: string | null;
+  /// 空间套餐履约行（只读）
+  packageItems?: SpaceSessionPackageItemRow[] | null;
   status: PrismaSpaceSessionStatus;
   saleOrderId: number | null;
   createdAt: Date;
@@ -276,6 +314,18 @@ export interface NormalizedOpenSessionPayload {
   prepaidVoucherFaceAmount?: number;
   /** 服务人员提成分配（开台时录入，仅非餐饮门店；金额为元，缺省由后端解析） */
   commissionAssignments?: CommissionAssignmentInput[];
+  /** 空间套餐券单 ID（读券返回；普通券/手工券为空） */
+  voucherOrderId?: number;
+  /** 空间套餐开台凭证（读券按券单版本 + 目标空间签发） */
+  openQuoteVersion?: string;
+  /** 开台请求幂等键（同键同参回放原结果，同键异参拒绝） */
+  idempotencyKey?: string;
+  /** 空间套餐服务人员分配（按冻结行 + 技师 + 次数） */
+  packageServiceAssignments?: Array<{
+    lineId: number;
+    technicianId: number;
+    times: number;
+  }>;
 }
 
 export interface NormalizedRenewPayload {
@@ -306,6 +356,11 @@ export interface SpaceSessionSettlement {
    * 本字段供账单展示「券面消费」行与护理档案核对使用，非 items 模式恒为 0。
    */
   voucherConsumption: number;
+  /**
+   * 空间套餐真实已付金额（元，含 0 元），仅套餐会话 > 0；
+   * 与等额已付行相消，只计入营业额/利润口径，不抵加购与空间费。
+   */
+  packageConsumption: number;
   /**
    * 会员卡抵扣台位费金额（元，正数），无卡抵扣时恒为 0。
    *

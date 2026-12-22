@@ -38,6 +38,8 @@ import { MarketingPointsRecordsService } from './marketing-points-records.servic
 import { MarketingPackageService } from './marketing-package.service';
 import { MarketingProductCategoriesService } from './marketing-product-categories.service';
 import { MarketingProductsCateringService } from './marketing-products-catering.service';
+import { MarketingProductsSpaceService } from './marketing-products-space.service';
+import { MarketingSpacePackageService } from './marketing-space-package.service';
 import { MarketingProductsService } from './marketing-products.service';
 import { MarketingPromotionsService } from './marketing-promotions.service';
 import { MarketingRechargesService } from './marketing-recharges.service';
@@ -101,6 +103,8 @@ import { MarketingSharedService } from './marketing-shared.service';
     MarketingPackageService,
     MarketingProductCategoriesService,
     MarketingProductsCateringService,
+    MarketingSpacePackageService,
+    MarketingProductsSpaceService,
     MarketingProductsService,
     ClubMemberProfileService,
     ClubMemberLevelsService,

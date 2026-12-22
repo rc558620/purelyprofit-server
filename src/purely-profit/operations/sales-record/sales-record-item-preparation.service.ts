@@ -225,13 +225,21 @@ export class SalesRecordItemPreparationService {
       return { salePrice, profit };
     }
 
-    // ⚠️ 手动项利润由服务端从售价推导（无成本价时利润 = 售价），
+    // ⚠️ 手动项利润默认由服务端从售价推导（无成本价时利润 = 售价），
     //    前端传入的 profit 字段一律忽略，杜绝金额篡改风险。
     //    与商品目录 deriveProductProfit(price, costPrice) 语义一致。
+    //    例外：空间会话结账等可信服务端链路传 preserveCallerPrices，
+    //    需保留其已算好的利润（如套餐父行「已付 - 整包成本」）。
     const salePrice = normalizeSignedMoney(
       item.salePrice,
       '销售单价格式不正确',
     );
+    if (options.preserveCallerPrices) {
+      return {
+        salePrice,
+        profit: normalizeSignedMoney(item.profit, '单件利润格式不正确'),
+      };
+    }
 
     return { salePrice, profit: deriveProductProfit(salePrice, null) };
   }

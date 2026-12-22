@@ -1,5 +1,9 @@
 import { Money } from '../../../shared/money.utils';
 import { PrismaService } from '../../../prisma/prisma.service';
+import {
+  SALES_ITEM_EXCLUDED_WHERE_SQL,
+  SALES_ITEM_REVENUE_CENTS_SQL,
+} from '../../commerce/sales-item-sql';
 import { normalizeRawBucketAt } from './dashboard-home.activities.query';
 import {
   DASHBOARD_HOME_STORE_SELECT,
@@ -73,7 +77,7 @@ export async function loadDashboardHomeTrendRows(
   const rows = await prisma.$queryRaw<DashboardHomeTrendRevenueRow[]>`
     SELECT
       date_trunc(${sqlGranularity}, so.date + interval '8 hours') - interval '8 hours' AS "bucketAt",
-      COALESCE(SUM(soi.sale_price * soi.quantity), 0) AS revenue
+      COALESCE(SUM(${SALES_ITEM_REVENUE_CENTS_SQL}), 0) AS revenue
     FROM sale_order_items soi
     INNER JOIN sale_orders so ON so.id = soi.order_id
     WHERE so.store_id = ${params.storeId}
@@ -82,7 +86,7 @@ export async function loadDashboardHomeTrendRows(
       AND soi.store_id = ${params.storeId}
       AND so.date >= ${new Date(trendStart)}
       AND so.date <= ${new Date(params.currentRange.end)}
-      AND soi.product_name NOT IN ('预付抵扣', '预付款', '续费抵扣')
+      AND ${SALES_ITEM_EXCLUDED_WHERE_SQL}
     GROUP BY 1
     ORDER BY 1 ASC
   `;

@@ -113,9 +113,13 @@ export function aggregateReportRows(
         : resolveReportProductName(order, item);
       const rowId = buildReportRowId(dayStart, item, productName);
       const isTableFeeRow = TABLE_FEE_NAME_RE.test(item.productName);
-      const rawRevenue = Money.fromDbCents(item.salePrice).multiply(
-        item.quantity,
-      );
+      // 自助下单抵扣行落库为正数（占位冲减行），报表明细统一按负向冲减展示；
+      // 历史/测试数据若已是负数也按绝对值归一，避免出现 +抵扣 导致明细与汇总不一致
+      const rawRevenue = (
+        isSelfOrderDeductionRow(item.productName)
+          ? Money.fromDbCents(-Math.abs(Number(item.salePrice)))
+          : Money.fromDbCents(item.salePrice)
+      ).multiply(item.quantity);
       // 团购券订单：台位费行按「券实际抵扣 + 超时」计收，与汇总同口径
       const revenue = isTableFeeRow
         ? rawRevenue.multiply(tableFeeScale).toOutputYuan()

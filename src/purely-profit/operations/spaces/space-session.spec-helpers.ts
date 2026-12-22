@@ -116,6 +116,7 @@ export const createSettleSpaceSessionParams = (): SettleSpaceSessionParams => ({
     prepaidDeduction: 0,
     selfOrderDeduction: 0,
     voucherConsumption: 0,
+    packageConsumption: 0,
     cardDeduction: 0,
     totalAmount: 20,
     orderItems: [
@@ -179,6 +180,9 @@ export const createSpaceTransactionClient = () => ({
   spaceSessionRenewRecord: {
     findMany: jest.fn().mockResolvedValue([]),
     create: jest.fn(),
+  },
+  spaceSessionPackageItem: {
+    findMany: jest.fn().mockResolvedValue([]),
   },
   space: {
     findUnique: jest.fn(),

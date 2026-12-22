@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClubOrderPromotionsService } from '../orders/club-order-promotions.service';
@@ -14,12 +15,19 @@ import {
   CLUB_VOUCHER_PACKAGE_NOT_AVAILABLE_MESSAGE,
   CLUB_VOUCHER_PRODUCT_NOT_FOUND_MESSAGE,
   CLUB_VOUCHER_PRODUCT_NOT_VOUCHER_MESSAGE,
+  CLUB_VOUCHER_SPACE_PACKAGE_DISABLED_MESSAGE,
 } from './club-voucher-orders.constants';
 import {
   assertVoucherPackageFeasible,
   loadCurrentVoucherPackageSnapshot,
   type ClubVoucherPackageSnapshot,
 } from './club-voucher-order-package.helper';
+import {
+  assertSpacePackagePurchaseQuantity,
+  loadCurrentVoucherSpacePackageSnapshot,
+  type ClubVoucherSpacePackageSnapshot,
+} from './club-voucher-order-space-package.helper';
+import { assertSpacePackageFeasibleForOrder } from './club-voucher-order-space-package-feasibility.helper';
 import { resolveClubProductCatalogScope } from '../products/club-product-scope';
 import {
   CLUB_VOUCHER_ERROR_CODE,
@@ -52,8 +60,14 @@ export interface ClubVoucherOrderContext {
     usage: 'space' | 'scan_ordering';
     /** 当前套餐模板版本号（非套餐券为 0） */
     packageVersion: number;
-    /** 餐饮固定套餐模板快照（非套餐券为 null） */
+    /** 当前套餐模板版本记录 ID（非套餐券为空） */
+    packageVersionId: number | null;
+    /** 套餐类型：none=普通券 / space_fixed=空间套餐 / catering_fixed=餐饮固定套餐 */
+    packageKind: 'none' | 'space_fixed' | 'catering_fixed';
+    /** 餐饮固定套餐模板快照（非餐饮套餐/普通券为 null） */
     packageSnapshot: ClubVoucherPackageSnapshot | null;
+    /** 空间套餐版本快照（普通券/餐饮套餐为 null） */
+    spacePackageSnapshot: ClubVoucherSpacePackageSnapshot | null;
   };
 }
 
@@ -102,6 +116,7 @@ export class ClubVoucherOrderContextService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly clubOrderPromotionsService: ClubOrderPromotionsService,
+    private readonly configService: ConfigService,
   ) {}
 
   /**
@@ -231,7 +246,11 @@ export class ClubVoucherOrderContextService {
     }
 
     let packageSnapshot: ClubVoucherPackageSnapshot | null = null;
+    let spacePackageSnapshot: ClubVoucherSpacePackageSnapshot | null = null;
+    let packageKind: ClubVoucherOrderContext['product']['packageKind'] = 'none';
+    let packageVersionId: number | null = null;
     if (catalogScope.isCatering) {
+      packageKind = 'catering_fixed';
       const snapshot = await loadCurrentVoucherPackageSnapshot(
         this.prisma,
         product.id,
@@ -251,8 +270,28 @@ export class ClubVoucherOrderContextService {
         snapshot,
       );
       packageSnapshot = snapshot;
+      packageVersionId = snapshot.versionId;
+    } else if (product.usage === 'space' && product.packageVersion > 0) {
+      this.assertSpacePackageSaleEnabled();
+      packageKind = 'space_fixed';
+      const snapshot = await loadCurrentVoucherSpacePackageSnapshot(
+        this.prisma,
+        product.id,
+        product.packageVersion,
+      );
+      if (!snapshot) {
+        throw new BadRequestException(
+          clubVoucherError(
+            CLUB_VOUCHER_ERROR_CODE.RULE_PACKAGE_NOT_AVAILABLE,
+            CLUB_VOUCHER_PACKAGE_NOT_AVAILABLE_MESSAGE,
+          ),
+        );
+      }
+      spacePackageSnapshot = snapshot;
+      packageVersionId = snapshot.versionId;
     }
 
+    const effectivePackageSnapshot = packageSnapshot ?? spacePackageSnapshot;
     return {
       store: {
         id: currentContext.store.id,
@@ -270,13 +309,54 @@ export class ClubVoucherOrderContextService {
         costPrice: product.costPrice,
         image: product.image,
         stock: product.stock,
-        personCount: packageSnapshot?.personCount ?? product.personCount,
-        validDays: packageSnapshot?.validDays ?? product.validDays,
+        personCount:
+          effectivePackageSnapshot?.personCount ?? product.personCount,
+        validDays: effectivePackageSnapshot?.validDays ?? product.validDays,
         usage: product.usage,
         packageVersion: product.packageVersion,
+        packageVersionId,
+        packageKind,
         packageSnapshot,
+        spacePackageSnapshot,
       },
     };
+  }
+
+  /** 空间套餐总开关：关闭只拦新售（报价/下单），已售券查询/开台/核对/退款不受影响 */
+  private assertSpacePackageSaleEnabled(): void {
+    const enabled = this.configService.get<boolean>('spacePackage.enabled');
+    if (enabled === false) {
+      throw new BadRequestException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.RULE_PACKAGE_NOT_AVAILABLE,
+          CLUB_VOUCHER_SPACE_PACKAGE_DISABLED_MESSAGE,
+        ),
+      );
+    }
+  }
+
+  /**
+   * 空间套餐报价/购券前校验：限购份数 + 当前门店可履约性（只读预检，不预占实物库存）。
+   * 餐饮套餐与普通券不走这里，保持原链路。
+   */
+  async assertSpacePackageOrderable(
+    context: ClubVoucherOrderContext,
+    purchaseQuantity: number,
+  ): Promise<void> {
+    if (
+      context.product.packageKind !== 'space_fixed' ||
+      !context.product.spacePackageSnapshot
+    ) {
+      return;
+    }
+    const snapshot = context.product.spacePackageSnapshot;
+    assertSpacePackagePurchaseQuantity(snapshot, purchaseQuantity);
+    await assertSpacePackageFeasibleForOrder(
+      this.prisma,
+      context.store.id,
+      snapshot,
+      purchaseQuantity,
+    );
   }
 
   /** 计算团购券订单金额：原价 → 活动/会员折扣竞争 → 满减 → 积分抵扣，全部由后端权威计算 */

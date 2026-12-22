@@ -12,7 +12,7 @@ export interface VoucherOrderOperatorSnapshot {
 
 type VoucherOperatorPrismaClient = Pick<PrismaService, 'staff' | 'store'>;
 
-const resolveVoucherOperatorRole = (
+export const resolveVoucherOperatorRole = (
   user: AuthenticatedUser,
   storeOwnerId: number | null,
   staff: {

@@ -19,6 +19,7 @@ const buildSnapshot = (): ClubVoucherPackageSnapshot => ({
     {
       menuProductId: 12,
       menuProductName: '招牌牛肉面',
+      imageUrl: 'https://cdn.example.com/beef-noodles.jpg',
       categoryName: '主食',
       basePriceFen: 2200,
       specExtraAmountFen: 200,
@@ -100,6 +101,7 @@ describe('club-voucher-order-package.helper', () => {
         {
           menuProductId: 12,
           menuProductNameSnapshot: '招牌牛肉面',
+          imageUrlSnapshot: 'https://cdn.example.com/beef-noodles.jpg',
           categoryNameSnapshot: '主食',
           quantity: 2,
           basePriceFen: 2200,
@@ -199,6 +201,7 @@ describe('club-voucher-order-package.helper', () => {
     expect(creates[0]).toMatchObject({
       menuProductId: 12,
       menuProductNameSnapshot: '招牌牛肉面',
+      imageUrlSnapshot: 'https://cdn.example.com/beef-noodles.jpg',
       categoryNameSnapshot: '主食',
       quantityPerPack: 2,
       purchaseQuantity: 3,

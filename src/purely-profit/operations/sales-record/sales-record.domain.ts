@@ -8,9 +8,9 @@ import { Prisma } from '@prisma/client';
 import {
   isAmountDeductionSalesRecordRow,
   isNonQuantitySalesRecordRow,
-  SELF_ORDER_DEDUCTION_PRODUCT_NAME,
   TABLE_FEE_NAME_RE,
 } from '../../commerce/commerce.utils';
+import { resolveSelfOrderPairing } from '../../commerce/sales-item-pairing.utils';
 import { Money } from '../../../shared/money.utils';
 import {
   buildVisibleSalesRecordRows,
@@ -87,6 +87,11 @@ export type SaleOrderWithItems = Prisma.SaleOrderGetPayload<{
         startTime: true;
         // 自动结账会话由系统用户落单，结账操作员按此标记兜底为「空间自动结账」
         autoCheckout: true;
+        // 空间套餐冻结字段：收款事件把套餐在线已付与现场尾款分列
+        voucherOrderId: true;
+        packageSpacePolicy: true;
+        packagePaidAmountFen: true;
+        packageNameSnapshot: true;
         openOperatorNameSnapshot: true;
         openOperatorStaff: {
           select: {
@@ -171,39 +176,30 @@ export interface GrouponVoucherBreakdown {
  * 该笔消费已在小程序侧单独生成销售单（createForPaidOrder），本单不能再计一次营业额，
  * 因此这对行在金额上必须同时排除（正向行 +N 与抵扣行 −N 相加为 0）；
  * 只排除一侧都会造成重复计算（详见 listVisibleSaleOrderItems 注释）。
- * ⚠️ 件数仍按真实销量计入（正向行算 1 件），仅金额排除。
+ * 配对必须按「同商品名 + 行金额相等」精确匹配，不能只按商品名：手动加购同款
+ * 商品与会员自助已付同款并存时，按名排除会把手动加购行一起误排除。
+ * ⚠️ 件数仍计入配对正向行真实销量，仅金额排除。
  */
-function buildSelfOrderPairedNames(rows: SalesRecordItemRow[]): Set<string> {
-  const suffix = ` · ${SELF_ORDER_DEDUCTION_PRODUCT_NAME}`;
-  return new Set(
-    rows
-      .filter(({ item }) => item.productName.endsWith(suffix))
-      .map(({ item }) => item.productName.slice(0, -suffix.length)),
+function buildSelfOrderPairedPositiveIndexes(
+  rows: SalesRecordItemRow[],
+): Set<number> {
+  const pairing = resolveSelfOrderPairing(
+    rows.map(({ item }) => ({
+      productName: item.productName,
+      salePrice: Number(item.salePrice),
+      profit: Number(item.profit),
+      quantity: item.quantity,
+    })),
   );
-}
-
-/**
- * 判断商品行是否为某条自助下单抵扣行的配对正向行。
- * 规格行带「（规格）」后缀，抵扣行名称已剥离规格，故按「同名 + 括号后缀」匹配。
- */
-function isSelfOrderPairedRow(
-  productName: string,
-  pairedNames: Set<string>,
-): boolean {
-  if (pairedNames.size === 0) return false;
-  if (pairedNames.has(productName)) return true;
-  const bracketIndex = productName.indexOf('（');
-  return (
-    bracketIndex > 0 && pairedNames.has(productName.slice(0, bracketIndex))
-  );
+  return pairing.pairedPositiveIndexes;
 }
 
 /** 可见行 → 金额聚合入参（件数与金额分开判定） */
 export function buildAmountsPreparedItems(
   rows: SalesRecordItemRow[],
 ): PreparedSalesItem[] {
-  const selfOrderPairedNames = buildSelfOrderPairedNames(rows);
-  return rows.map(({ item }) => ({
+  const pairedPositiveIndexes = buildSelfOrderPairedPositiveIndexes(rows);
+  return rows.map(({ item }, index) => ({
     productId: item.productId,
     productName: item.productName,
     categoryName: item.categoryName,
@@ -223,7 +219,7 @@ export function buildAmountsPreparedItems(
     // - 与自助下单抵扣行配对的正向商品行同样不计入（已在线支付，净差为 0）。
     countsTowardAmounts:
       !isAmountDeductionSalesRecordRow(item.productName) &&
-      !isSelfOrderPairedRow(item.productName, selfOrderPairedNames),
+      !pairedPositiveIndexes.has(index),
     image: undefined as string | undefined,
   }));
 }

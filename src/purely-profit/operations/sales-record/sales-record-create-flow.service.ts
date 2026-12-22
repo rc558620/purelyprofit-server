@@ -1,7 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, type FinanceCashFlowPayment } from '@prisma/client';
 import { Money } from '../../../shared/money.utils';
-import { isDeductionItem } from '../../commerce/commerce.utils';
+import {
+  isDeductionItem,
+  isSpacePackageConsumptionItemName,
+} from '../../commerce/commerce.utils';
+import { resolveSelfOrderPairing } from '../../commerce/sales-item-pairing.utils';
 import { InventoryService } from '../../goods/inventory/inventory.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { addStoreMemberRevenue } from '../../member/platform-membership/store-member-metric.query';
@@ -229,6 +233,11 @@ export class SalesRecordCreateFlowService {
               // 开台信息：与列表接口同一 select 形状（新建单通常尚无会话，取 null）
               startTime: true,
               autoCheckout: true,
+              // 空间套餐冻结字段：与列表收款事件口径一致
+              voucherOrderId: true,
+              packageSpacePolicy: true,
+              packagePaidAmountFen: true,
+              packageNameSnapshot: true,
               openOperatorNameSnapshot: true,
               openOperatorStaff: {
                 select: {
@@ -294,20 +303,68 @@ export class SalesRecordCreateFlowService {
         });
       }
 
-      // 计算商品消费总额（排除抵扣项：预付款、续费抵扣）。
-      // 空间结账时抵扣项的 salePrice 已被 Math.abs() 转正，
-      // 必须通过 productName 而非 salePrice 符号来排除。
+      // 计算商品消费总额（排除抵扣项：预付款、续费抵扣、空间套餐已付，
+      // 以及自助下单已在线支付商品与抵扣行成对的两行——避免把已在线支付部分
+      // 再算进本班现金收入）。空间结账时抵扣项的 salePrice 已被 Math.abs() 转正，
+      // 必须通过 productName / 配对金额而非 salePrice 符号来排除。
       // P2b fix: 使用 systemProductId 优先判定抵扣项
-      const grossConsumptionCents = params.preparedItems
-        .filter((item) => !isDeductionItem(item))
-        .reduce(
+      const selfOrderPairing = resolveSelfOrderPairing(
+        params.preparedItems.map((item) => ({
+          productName: item.productName,
+          salePrice: item.salePrice.toDbCents(),
+          profit: item.profit.toDbCents(),
+          quantity: item.quantity,
+        })),
+      );
+      const nonDeductionItems = params.preparedItems.filter(
+        (item, index) =>
+          !isDeductionItem(item) &&
+          !selfOrderPairing.pairedPositiveIndexes.has(index) &&
+          !selfOrderPairing.deductionIndexes.has(index),
+      );
+      const sumItemCents = (items: PreparedSalesItem[]): number =>
+        items.reduce(
           (sum, item) => sum + item.salePrice.toDbCents() * item.quantity,
           0,
         );
+      const grossConsumptionCents = sumItemCents(nonDeductionItems);
+      // 空间套餐已付：券在 purelyClub 已在线支付，不是本班现金收入；
+      // 必须单独按平台来源落账，现场只把加购与空间费记到结账支付方式。
+      const packageConsumptionCents = sumItemCents(
+        nonDeductionItems.filter(
+          (item) =>
+            item.systemProductId === 'SYS_PACKAGE_CONSUMPTION' ||
+            isSpacePackageConsumptionItemName(
+              item.productName,
+              item.categoryName,
+            ),
+        ),
+      );
+      const onSiteConsumptionCents = Math.max(
+        0,
+        grossConsumptionCents - packageConsumptionCents,
+      );
+
+      if (packageConsumptionCents > 0) {
+        await transaction.financeCashFlowRecord.create({
+          data: {
+            storeId: params.storeId,
+            saleOrderId: createdOrder.id,
+            operatorStaffId: params.operatorStaffId,
+            direction: 'income',
+            category: 'sales',
+            title: `${createdOrder.orderNo} 空间套餐已付`,
+            amount: packageConsumptionCents,
+            payment: 'platform' as FinanceCashFlowPayment,
+            note: params.note,
+            date: params.orderDate,
+          },
+        });
+      }
 
       // 使用商品消费总额判断是否创建现金流水，
       // 而非净额 totalRevenue（可能因抵扣而为零）。
-      if (grossConsumptionCents > 0) {
+      if (onSiteConsumptionCents > 0) {
         // 团购券与手工补录的 platform（平台结算）均不在 FinanceCashFlowPayment 枚举内，
         // 统一按平台来源映射：美团系→meituan、抖音→douyin、其余→platform。
         const isGroupon =
@@ -335,7 +392,7 @@ export class SalesRecordCreateFlowService {
             direction: 'income',
             category: 'sales',
             title: `${createdOrder.orderNo} 销售收入`,
-            amount: grossConsumptionCents,
+            amount: onSiteConsumptionCents,
             payment: cashFlowPayment,
             note: params.note,
             date: params.orderDate,

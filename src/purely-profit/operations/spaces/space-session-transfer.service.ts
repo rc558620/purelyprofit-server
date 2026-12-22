@@ -18,6 +18,11 @@ import type {
 import { SpaceReservationsStateService } from './space-reservations-state.service';
 import { toSpaceSessionResponse } from './space-sessions.mapper';
 import type { SpaceStatusValue } from './spaces.constants';
+import {
+  assertPackageTargetSpaceAllowed,
+  extractPackageAllowedSpaceTypeIds,
+} from './space-session-package-transfer.shared';
+import { SPACE_SESSION_PACKAGE_ITEMS_INCLUDE } from './space-session-package-include.shared';
 
 @Injectable()
 export class SpaceSessionTransferService {
@@ -61,6 +66,7 @@ export class SpaceSessionTransferService {
         sessionRenewRecords: {
           orderBy: { id: 'asc' },
         },
+        packageItems: SPACE_SESSION_PACKAGE_ITEMS_INCLUDE,
       },
     });
 
@@ -111,12 +117,26 @@ export class SpaceSessionTransferService {
       throw new NotFoundException('目标空间不存在');
     }
 
+    const packageOrder =
+      session.voucherOrderId != null
+        ? await this.prisma.clubVoucherOrder.findUnique({
+            where: { id: session.voucherOrderId },
+            select: {
+              spacePackageSpaceTypes: { select: { spaceTypeId: true } },
+            },
+          })
+        : null;
+    const packageAllowedTypeIds = extractPackageAllowedSpaceTypeIds(
+      packageOrder,
+      session.voucherOrderId,
+    );
     ensureTransferTargetValid({
       sourceStoreId: session.storeId,
       sourceSpace: session.space,
       sourceSessionAutoCheckout: session.autoCheckout,
       targetSpace,
       hasTargetActiveSession: Boolean(targetSpaceActiveSession),
+      packageAllowedTypeIds,
     });
 
     const result = await this.prisma.$transaction(
@@ -175,6 +195,7 @@ export class SpaceSessionTransferService {
             sessionRenewRecords: {
               orderBy: { id: 'asc' },
             },
+            packageItems: SPACE_SESSION_PACKAGE_ITEMS_INCLUDE,
           },
         });
 
@@ -215,12 +236,26 @@ export class SpaceSessionTransferService {
           throw new NotFoundException('目标空间不存在或已删除');
         }
 
+        const latestPackageOrder =
+          latestSession.voucherOrderId != null
+            ? await transaction.clubVoucherOrder.findUnique({
+                where: { id: latestSession.voucherOrderId },
+                select: {
+                  spacePackageSpaceTypes: { select: { spaceTypeId: true } },
+                },
+              })
+            : null;
+        const latestPackageAllowedTypeIds = extractPackageAllowedSpaceTypeIds(
+          latestPackageOrder,
+          latestSession.voucherOrderId,
+        );
         ensureTransferTargetValid({
           sourceStoreId: latestSession.storeId,
           sourceSpace: latestSession.space,
           sourceSessionAutoCheckout: latestSession.autoCheckout,
           targetSpace: latestTargetSpace,
           hasTargetActiveSession: Boolean(latestTargetActiveSession),
+          packageAllowedTypeIds: latestPackageAllowedTypeIds,
         });
 
         const updatedSession = await transaction.spaceSession.update({
@@ -249,6 +284,7 @@ export class SpaceSessionTransferService {
             sessionRenewRecords: {
               orderBy: { id: 'asc' },
             },
+            packageItems: SPACE_SESSION_PACKAGE_ITEMS_INCLUDE,
           },
         });
 
@@ -321,6 +357,8 @@ function ensureTransferTargetValid(params: {
     autoCheckout: boolean;
   };
   hasTargetActiveSession: boolean;
+  /** 空间套餐冻结适用类型 ID 列表；null 表示非套餐会话不限制 */
+  packageAllowedTypeIds?: number[] | null;
 }): void {
   if (params.targetSpace.storeId !== params.sourceStoreId) {
     throw new ConflictException('目标空间不属于当前门店，无法换房');
@@ -334,6 +372,11 @@ function ensureTransferTargetValid(params: {
   if (params.targetSpace.typeId !== params.sourceSpace.type.id) {
     throw new ConflictException('只能换到同类型空间');
   }
+
+  assertPackageTargetSpaceAllowed({
+    allowedTypeIds: params.packageAllowedTypeIds ?? null,
+    targetTypeId: params.targetSpace.typeId,
+  });
 
   if (
     params.targetSpace.enableDirtyRoom !== params.sourceSpace.enableDirtyRoom

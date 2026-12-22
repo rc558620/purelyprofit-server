@@ -86,6 +86,7 @@ export const buildSettlementSessionItemRows = (
     sortOrder: index,
     // 保留来源标记（自助下单已在线支付等），供审计与后续对账
     sourceType: item.sourceType ?? null,
+    sourceChannel: item.sourceChannel ?? null,
     sourceOrderNo: item.sourceOrderNo ?? null,
     sourceOrderItemId: item.sourceOrderItemId ?? null,
     // 规格维度必须随结账重写一起保留：销售记录/交班页的非扫码订单

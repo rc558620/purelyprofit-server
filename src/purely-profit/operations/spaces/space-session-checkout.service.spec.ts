@@ -278,6 +278,90 @@ describe('SpaceSessionCheckoutService', () => {
     jest.restoreAllMocks();
   });
 
+  it('空间套餐结账预览：禁止按一口价结算，含时恰好到点不收空间费且展示套餐已付', async () => {
+    const user = createSpaceTestUser();
+    const baseSession = createSpaceSessionRecord();
+    const startTime = new Date(2026, 5, 4, 9, 0, 0);
+    const atExact = startTime.getTime() + 180 * 60 * 1000;
+    const session = {
+      ...baseSession,
+      billingMode: 'mixed' as const,
+      hourlyRate: 6000,
+      startTime,
+      sessionItems: [],
+      itemsCost: 0,
+      voucherOrderId: 501,
+      packageSpacePolicy: 'included_minutes',
+      packageIncludedMinutes: 180,
+      packageHourlyRateFen: 6000,
+      packagePaidAmountFen: 39800,
+      packageCostFen: 12000,
+      packageNameSnapshot: '欢聚套餐',
+    };
+    prismaService.spaceSession.findFirst.mockResolvedValue(session);
+    checkoutLockService.createLock.mockResolvedValue({
+      lockId: 'lock_pkg',
+      expiresAt: atExact + 5 * 60 * 1000,
+    });
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(atExact);
+
+    await expect(
+      service.previewSpaceSessionCheckout(user, 9, {
+        timeFeeMode: 'unit_price',
+        countdownFeeMode: 'fixed',
+      }),
+    ).rejects.toThrow('不允许按一口价结算');
+
+    const result = await service.previewSpaceSessionCheckout(user, 9, {
+      timeFeeMode: 'timed',
+    });
+    expect(result.preview).toMatchObject({
+      timeCost: 0,
+      itemsCost: 0,
+      prepaidDeduction: 0,
+      voucherConsumption: 0,
+      packageConsumption: 398,
+      totalAmount: 0,
+    });
+    nowSpy.mockRestore();
+  });
+
+  it('空间套餐结账：请求携带会员卡/团购券抵扣时直接拒绝', async () => {
+    const user = createSpaceTestUser();
+    const session = {
+      ...createSpaceSessionRecord(),
+      billingMode: 'items' as const,
+      hourlyRate: null,
+      voucherOrderId: 501,
+      packageSpacePolicy: 'waived',
+      packageIncludedMinutes: null,
+      packageHourlyRateFen: null,
+      packagePaidAmountFen: 39800,
+      packageCostFen: 12000,
+      packageNameSnapshot: '欢聚套餐',
+    };
+    prismaService.spaceSession.findFirst.mockResolvedValue(session);
+
+    await expect(
+      service.checkoutSpaceSession(user, 9, {
+        paymentMethod: 'cash',
+        lockId: 'lock_1',
+        lockedAt: createSpaceCheckoutAt(),
+        settlements: [
+          {
+            kind: 'member_card',
+            target: 'time_fee',
+            assetId: '8',
+            amount: 10,
+          },
+        ],
+      }),
+    ).rejects.toThrow(
+      '团购套餐券不支持与会员卡、团购券、手工预付或旧平台券叠加',
+    );
+    expect(checkoutLockService.requireValidLock).not.toHaveBeenCalled();
+  });
+
   it('checkout 应串起 settlement 并透传当前班次归属到销售记录创建', async () => {
     const user = createSpaceTestUser();
     const checkoutAt = createSpaceCheckoutAt();

@@ -2,6 +2,7 @@ import type { ConfigService } from '@nestjs/config';
 import { resolvePagination } from '../../commerce/commerce.utils';
 import type { ListSpaceSessionsQueryDto } from './dto/space-session.dto';
 import type { SpaceSessionListQuery } from './space-sessions.types';
+import { SPACE_SESSION_PACKAGE_ITEMS_INCLUDE } from './space-session-package-include.shared';
 
 /**
  * 空间会话完整 include select 定义，供所有读取会话的方法复用，
@@ -56,6 +57,7 @@ export const SPACE_SESSION_FULL_INCLUDE = {
       createdAt: true,
     },
   },
+  packageItems: SPACE_SESSION_PACKAGE_ITEMS_INCLUDE,
 } as const;
 
 export const toSpaceSessionListQuery = (

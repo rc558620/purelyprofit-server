@@ -20,12 +20,20 @@ import type { ListMarketingProductsQueryDto } from './dto/marketing-product-quer
 import type { ToggleMarketingProductDto } from './dto/marketing-product-toggle.dto';
 import { MarketingProductCategoriesService } from './marketing-product-categories.service';
 import { MarketingProductsService } from './marketing-products.service';
+import { MarketingSpacePackageService } from './marketing-space-package.service';
+import type { MarketingProductSpacePackageInputDto } from './dto/marketing-product-space-package.dto';
+import type {
+  SpacePackageOptionsQueryDto,
+  SpacePackageOptionsResponseDto,
+  SpacePackageQuoteResponseDto,
+} from './dto/marketing-product-space-package.dto';
 
 @Injectable()
 export class MarketingProductsFacadeService {
   constructor(
     private readonly marketingProductCategoriesService: MarketingProductCategoriesService,
     private readonly marketingProductsService: MarketingProductsService,
+    private readonly marketingSpacePackageService: MarketingSpacePackageService,
   ) {}
 
   listProductCategories(
@@ -108,5 +116,21 @@ export class MarketingProductsFacadeService {
     dto: CalculateTimingPriceDto,
   ): CalculateTimingPriceResponseDto {
     return this.marketingProductsService.calculateTimingPrice(dto);
+  }
+
+  quoteSpacePackage(
+    user: AuthenticatedUser,
+    storeId: number | undefined,
+    dto: MarketingProductSpacePackageInputDto,
+  ): Promise<SpacePackageQuoteResponseDto> {
+    return this.marketingSpacePackageService.quote(user, storeId, dto);
+  }
+
+  getSpacePackageOptions(
+    user: AuthenticatedUser,
+    storeId: number | undefined,
+    query?: SpacePackageOptionsQueryDto,
+  ): Promise<SpacePackageOptionsResponseDto> {
+    return this.marketingSpacePackageService.getOptions(user, storeId, query);
   }
 }

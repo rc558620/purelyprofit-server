@@ -13,6 +13,7 @@ const buildMenuProduct = (
   id: 101,
   storeId: 18,
   name: '招牌牛肉面',
+  imageUrl: 'https://cdn.example.com/beef-noodles.jpg',
   basePrice: 2800,
   isActive: true,
   deletedAt: null,
@@ -149,6 +150,7 @@ describe('marketing-package.validator', () => {
         {
           menuProductId: 101,
           menuProductNameSnapshot: '招牌牛肉面',
+          imageUrlSnapshot: 'https://cdn.example.com/beef-noodles.jpg',
           categoryNameSnapshot: '主食',
           specSignature: '302,303',
           quantity: 2,

@@ -6,6 +6,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../../redis/invalidator';
 import { SpaceReservationsStateService } from './space-reservations-state.service';
 import { SpaceSessionTransferService } from './space-session-transfer.service';
+import { createSpaceSessionRecord } from './space-session.spec-helpers';
 
 describe('SpaceSessionTransferService', () => {
   let service: SpaceSessionTransferService;
@@ -21,6 +22,9 @@ describe('SpaceSessionTransferService', () => {
       findUnique: jest.fn(),
       update: jest.fn(),
     },
+    clubVoucherOrder: {
+      findUnique: jest.fn(),
+    },
   };
 
   const prismaService = {
@@ -30,6 +34,9 @@ describe('SpaceSessionTransferService', () => {
     },
     space: {
       findFirst: jest.fn(),
+      findUnique: jest.fn(),
+    },
+    clubVoucherOrder: {
       findUnique: jest.fn(),
     },
     $transaction: jest.fn(),
@@ -266,6 +273,114 @@ describe('SpaceSessionTransferService', () => {
     ).rejects.toThrow('目标空间不存在或已删除');
 
     expect(transaction.spaceSession.update).not.toHaveBeenCalled();
+  });
+
+  it('空间套餐换台：目标空间类型不在冻结适用范围内时拒绝', async () => {
+    prismaService.spaceSession.findFirst.mockImplementation(
+      ({ where }: { where?: { id?: number } }) =>
+        Promise.resolve(
+          where?.id === 5 ? { ...sourceSession, voucherOrderId: 501 } : null,
+        ),
+    );
+    prismaService.space.findFirst.mockResolvedValue({
+      id: 11,
+      storeId: 18,
+      name: 'A02',
+      typeId: 101,
+      enableDirtyRoom: false,
+      autoCheckout: false,
+    });
+    prismaService.clubVoucherOrder.findUnique.mockResolvedValue({
+      spacePackageSpaceTypes: [{ spaceTypeId: 999 }],
+    });
+
+    await expect(
+      service.transferSession(user, 5, { targetSpaceId: 11 }),
+    ).rejects.toThrow('该团购券不适用于当前空间类型，无法开台');
+    expect(prismaService.$transaction).not.toHaveBeenCalled();
+    expect(transaction.spaceSession.update).not.toHaveBeenCalled();
+  });
+
+  it('空间套餐换台：目标类型符合冻结范围时保持原会话/起算点/权益不变', async () => {
+    const packageSource = { ...sourceSession, voucherOrderId: 501 };
+    prismaService.spaceSession.findFirst.mockImplementation(
+      ({ where }: { where?: { id?: number } }) =>
+        Promise.resolve(where?.id === 5 ? packageSource : null),
+    );
+    prismaService.space.findFirst.mockResolvedValue({
+      id: 11,
+      storeId: 18,
+      name: 'A02',
+      typeId: 101,
+      enableDirtyRoom: false,
+      autoCheckout: false,
+    });
+    prismaService.clubVoucherOrder.findUnique.mockResolvedValue({
+      spacePackageSpaceTypes: [{ spaceTypeId: 101 }],
+    });
+    transaction.clubVoucherOrder.findUnique.mockResolvedValue({
+      spacePackageSpaceTypes: [{ spaceTypeId: 101 }],
+    });
+    transaction.spaceSession.findUnique.mockResolvedValue({
+      ...packageSource,
+      packageSpacePolicy: 'waived',
+      packageIncludedMinutes: null,
+      packageHourlyRateFen: null,
+      packagePaidAmountFen: 39800,
+      packageCostFen: 12000,
+      packageNameSnapshot: '欢聚套餐',
+      sessionItems: [],
+      sessionRenewRecords: [],
+      packageItems: [],
+      space: {
+        ...sourceSession.space,
+        type: { id: 101, name: '台球桌' },
+      },
+    });
+    transaction.space.findUnique.mockResolvedValue({
+      id: 11,
+      storeId: 18,
+      typeId: 101,
+      enableDirtyRoom: false,
+      autoCheckout: false,
+    });
+    transaction.spaceSession.update.mockResolvedValue({
+      ...createSpaceSessionRecord(),
+      id: 5,
+      storeId: 18,
+      spaceId: 11,
+      reservationId: null,
+      status: 'active',
+      billingMode: 'items',
+      hourlyRate: null,
+      voucherOrderId: 501,
+      packageSpacePolicy: 'waived',
+      packageIncludedMinutes: null,
+      packageHourlyRateFen: null,
+      packagePaidAmountFen: 39800,
+      packageCostFen: 12000,
+      packageNameSnapshot: '欢聚套餐',
+      sessionItems: [],
+      sessionRenewRecords: [],
+      packageItems: [],
+      space: {
+        id: 11,
+        name: 'A02',
+        enableDirtyRoom: false,
+        type: { name: '台球桌' },
+      },
+    });
+
+    const result = await service.transferSession(user, 5, {
+      targetSpaceId: 11,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(transaction.spaceSession.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { spaceId: 11, reservationId: null },
+      }),
+    );
   });
 
   it('换房时若锁内发现会话已结账应阻止继续写入', async () => {

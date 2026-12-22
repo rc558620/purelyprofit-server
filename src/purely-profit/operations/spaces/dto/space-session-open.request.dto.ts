@@ -30,6 +30,32 @@ import {
   type SpaceSettlementChannelValue,
 } from './space-session.constants';
 
+/** 空间套餐服务人员分配：按履约行（券单冻结行 ID）+ 技师 + 次数 */
+export class SpacePackageServiceAssignmentDto {
+  @ApiProperty({
+    example: 101,
+    description:
+      '券单冻结套餐服务行 ID（读券返回 spacePackage.lines[].lineId）',
+  })
+  @Type(() => Number)
+  @IsInt({ message: '套餐服务行 ID 必须是整数' })
+  @Min(1, { message: '套餐服务行 ID 必须大于等于 1' })
+  lineId: number;
+
+  @ApiProperty({ example: 8, description: '本店有效技师（员工）ID' })
+  @Type(() => Number)
+  @IsInt({ message: '技师 ID 必须是整数' })
+  @Min(1, { message: '技师 ID 必须大于等于 1' })
+  technicianId: number;
+
+  @ApiProperty({ example: 1, description: '该技师承担的次数（正整数）' })
+  @Type(() => Number)
+  @IsInt({ message: '服务次数必须是整数' })
+  @Min(1, { message: '服务次数必须大于等于 1' })
+  @Max(999, { message: '服务次数不能超过 999' })
+  times: number;
+}
+
 export class OpenSpaceSessionDto {
   @ApiPropertyOptional({ example: 1, description: '空间 ID（兼容根路径开台）' })
   @IsOptional()
@@ -216,4 +242,46 @@ export class OpenSpaceSessionDto {
   @ValidateNested({ each: true })
   @Type(() => CommissionAssignmentDto)
   commissionAssignments?: CommissionAssignmentDto[];
+
+  @ApiPropertyOptional({
+    example: 123,
+    description:
+      '空间套餐券单 ID（读券返回 voucherOrderId）；普通券/手工券不下发。与券码同时提供时必须一致',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: '券单 ID 必须是整数' })
+  @Min(1, { message: '券单 ID 必须大于等于 1' })
+  voucherOrderId?: number;
+
+  @ApiPropertyOptional({
+    example: 'spq1_0123456789abcdef0123456789abcdef',
+    description:
+      '空间套餐开台凭证（读券按券单版本 + 目标空间返回）；后端重新校验，缺失或失效必须重新读取券码',
+  })
+  @IsOptional()
+  @IsString({ message: '开台凭证必须是字符串' })
+  @MaxLength(128, { message: '开台凭证最长 128 个字符' })
+  openQuoteVersion?: string;
+
+  @ApiPropertyOptional({
+    example: 'open-7-1766200000000-abc',
+    description:
+      '开台请求幂等键（空间套餐必填）：同键同参回放原结果，同键异参拒绝；断网/超时重试必须复用同一键',
+  })
+  @IsOptional()
+  @IsString({ message: '幂等键必须是字符串' })
+  @MaxLength(128, { message: '幂等键最长 128 个字符' })
+  idempotencyKey?: string;
+
+  @ApiPropertyOptional({
+    type: [SpacePackageServiceAssignmentDto],
+    description:
+      '空间套餐服务项目人员分配；仅可分配到券单冻结的服务行，合计次数不得超过实际购买次数',
+  })
+  @IsOptional()
+  @IsArray({ message: '套餐服务人员分配必须是数组' })
+  @ValidateNested({ each: true })
+  @Type(() => SpacePackageServiceAssignmentDto)
+  packageServiceAssignments?: SpacePackageServiceAssignmentDto[];
 }

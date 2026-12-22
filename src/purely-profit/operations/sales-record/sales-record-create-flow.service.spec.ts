@@ -209,6 +209,186 @@ describe('SalesRecordCreateFlowService', () => {
     );
   });
 
+  it('空间套餐：套餐已付按平台来源单独落账，现场加购与空间费记到结账支付方式', async () => {
+    const orderDate = new Date('2026-12-20T06:30:00.000Z');
+    const createdAt = new Date('2026-12-20T06:31:00.000Z');
+    transactionClient.$queryRaw.mockResolvedValue([{ max_serial: 1 }]);
+    transactionClient.saleOrder.create.mockResolvedValue({
+      id: 21,
+      storeId: 18,
+      operatorStaffId: 8,
+      orderNo: '#20261220-002',
+      totalRevenue: new Prisma.Decimal('45200'),
+      totalProfit: new Prisma.Decimal('31800'),
+      totalQuantity: 1,
+      paymentMethod: 'wechat',
+      calcMode: 'business',
+      note: '空间套餐结账',
+      date: orderDate,
+      createdAt,
+      updatedAt: createdAt,
+      items: [
+        {
+          id: 201,
+          orderId: 21,
+          storeId: 18,
+          productId: null,
+          productName: '欢享理疗套餐（团购套餐）',
+          categoryName: '团购套餐',
+          salePrice: new Prisma.Decimal('39800'),
+          profit: new Prisma.Decimal('27800'),
+          quantity: 1,
+          image: null,
+          createdAt,
+        },
+        {
+          id: 202,
+          orderId: 21,
+          storeId: 18,
+          productId: null,
+          productName: '团购套餐已付',
+          categoryName: '团购套餐',
+          salePrice: new Prisma.Decimal('39800'),
+          profit: new Prisma.Decimal('39800'),
+          quantity: 1,
+          image: null,
+          createdAt,
+        },
+        {
+          id: 203,
+          orderId: 21,
+          storeId: 18,
+          productId: null,
+          productName: '空间费用 30分钟',
+          categoryName: '空间费用',
+          salePrice: new Prisma.Decimal('3000'),
+          profit: new Prisma.Decimal('3000'),
+          quantity: 1,
+          image: null,
+          createdAt,
+        },
+        {
+          id: 204,
+          orderId: 21,
+          storeId: 18,
+          productId: 301,
+          productName: '百威啤酒',
+          categoryName: '酒水',
+          salePrice: new Prisma.Decimal('1200'),
+          profit: new Prisma.Decimal('500'),
+          quantity: 2,
+          image: null,
+          createdAt,
+        },
+      ],
+      spaceSession: {
+        status: 'settled',
+        storeId: 18,
+        hourlyRate: null,
+        voucherOrderId: 501,
+        packageSpacePolicy: 'separately_timed',
+        packagePaidAmountFen: 39800,
+        packageNameSnapshot: '欢享理疗套餐',
+        prepaidAmount: null,
+        prepaidPaymentMethod: null,
+        prepaidCustomerPaymentMethod: null,
+        startTime: orderDate,
+        autoCheckout: false,
+        openOperatorNameSnapshot: null,
+        openOperatorStaff: null,
+        space: { name: 'A02' },
+        sessionRenewRecords: [],
+      },
+      refund: null,
+    });
+
+    await service.createRecord({
+      storeId: 18,
+      operatorStaffId: 8,
+      dto: {
+        items: [],
+        totalRevenue: 452,
+        totalProfit: 318,
+        totalQuantity: 1,
+        paymentMethod: 'wechat',
+        calcMode: 'business',
+      } as never,
+      preparedItems: [
+        {
+          productId: null,
+          productName: '欢享理疗套餐（团购套餐）',
+          categoryName: '团购套餐',
+          salePrice: Money.fromInputYuan(398),
+          profit: Money.fromInputYuan(278),
+          quantity: 1,
+          countsTowardTotalQuantity: true,
+          countsTowardAmounts: false,
+          systemProductId: 'SYS_PACKAGE_CONSUMPTION',
+        },
+        {
+          productId: null,
+          productName: '团购套餐已付',
+          categoryName: '团购套餐',
+          salePrice: Money.fromInputYuan(398),
+          profit: Money.fromInputYuan(398),
+          quantity: 1,
+          countsTowardTotalQuantity: false,
+          systemProductId: 'SYS_PACKAGE_PAID',
+        },
+        {
+          productId: null,
+          productName: '空间费用 30分钟',
+          categoryName: '空间费用',
+          salePrice: Money.fromInputYuan(30),
+          profit: Money.fromInputYuan(30),
+          quantity: 1,
+          countsTowardTotalQuantity: false,
+          countsTowardAmounts: true,
+          systemProductId: 'SYS_PACKAGE_SPACE_FEE',
+        },
+        {
+          productId: 301,
+          productName: '百威啤酒',
+          categoryName: '酒水',
+          salePrice: Money.fromInputYuan(12),
+          profit: Money.fromInputYuan(5),
+          quantity: 2,
+          countsTowardTotalQuantity: true,
+        },
+      ],
+      totalRevenue: 452,
+      totalProfit: 318,
+      totalQuantity: 1,
+      note: '空间套餐结账',
+      orderDate,
+      options: { skipInventoryValidationAndDeduction: true },
+    });
+
+    const createCalls =
+      transactionClient.financeCashFlowRecord.create.mock.calls.map(
+        (call) => (call[0] as { data: Record<string, unknown> }).data,
+      );
+    expect(createCalls).toHaveLength(2);
+    expect(createCalls[0]).toEqual(
+      expect.objectContaining({
+        storeId: 18,
+        saleOrderId: 21,
+        direction: 'income',
+        category: 'sales',
+        amount: 39800,
+        payment: 'platform',
+        title: expect.stringContaining('空间套餐已付'),
+      }),
+    );
+    // 现场收款 = 空间费 30 + 加购 24 = 54（套餐已付不占本班现金）
+    expect(createCalls[1]).toEqual(
+      expect.objectContaining({
+        amount: 5400,
+        payment: 'wechat',
+      }),
+    );
+  });
+
   it('createRecord 复用外层事务时不应再次开启事务', async () => {
     const orderDate = new Date('2026-05-14T12:10:00.000Z');
     const createdAt = new Date('2026-05-14T12:12:00.000Z');

@@ -11,6 +11,23 @@ export interface SpaceConfig {
   qrTokenEncryptionKeyPrevious: string;
 }
 
+/**
+ * `spacePackage` 配置块：非餐饮团购套餐（空间套餐）总开关。
+ *
+ * 回滚语义：关闭后只拦截「新建/编辑套餐、上架与购券销售」，
+ * 已售券的查询、读券、开台、结账与合法退款仍保持可用（不得让已售权益失效）。
+ */
+export interface SpacePackageConfig {
+  enabled: boolean;
+}
+
+/** 解析 `spacePackage` 配置块：默认开启，`SPACE_PACKAGE_ENABLED=false` 用于回滚关闭新售。 */
+export function resolveSpacePackageConfig(): SpacePackageConfig {
+  return {
+    enabled: (process.env.SPACE_PACKAGE_ENABLED ?? 'true') === 'true',
+  };
+}
+
 /** 解析 `space` 配置块。 */
 export function resolveSpaceConfig(): SpaceConfig {
   return {

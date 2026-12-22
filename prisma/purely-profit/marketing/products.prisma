@@ -108,15 +108,110 @@ model MarketingProductPackageVersion {
   originalAmountFen Int                           @default(0) @map("original_amount_fen")
   /// 定价依据快照（售价/划线价/成本价/计费配置等，JSON 仅作审计展示）
   pricingBasis      Json?                         @map("pricing_basis")
+  /// 非餐饮空间套餐空间规则（餐饮版本为空）：no_fee | waived | included_minutes | separately_timed
+  spacePolicy            String?                       @map("space_policy") @db.VarChar(32)
+  /// 含时规则包含分钟数（仅 included_minutes 有值）
+  spaceIncludedMinutes   Int?                          @map("space_included_minutes")
+  /// 超时/另计小时费率（分/小时，included_minutes 为超时费率，separately_timed 为全程费率）
+  spaceHourlyRateFen     Int?                          @map("space_hourly_rate_fen")
+  /// 本次包含的空间参考原价（分，仅展示，不参与实际收费）
+  spaceReferencePriceFen Int?                          @map("space_reference_price_fen")
+  /// 空间套餐到店使用说明
+  spaceUsageNotes        String?                       @map("space_usage_notes") @db.Text
   /// 创建该版本的经办员工 ID（可空）
   createdByStaffId  Int?                          @map("created_by_staff_id")
   createdAt         DateTime                      @default(now()) @map("created_at")
   product           MarketingProduct              @relation(fields: [productId], references: [id], onDelete: Cascade)
   items             MarketingProductPackageItem[]
+  /// 非餐饮空间套餐模板行（与餐饮 items 互斥）
+  spaceLines        MarketingProductSpacePackageLine[]
+  /// 非餐饮空间套餐适用空间类型
+  spaceTypes        MarketingProductSpacePackageSpaceType[]
   clubVoucherOrders ClubVoucherOrder[]
 
   @@unique([productId, version], map: "uq_marketing_package_versions_product_version")
   @@map("marketing_product_package_versions")
+}
+
+/// 非餐饮空间套餐模板行：kind=goods（关联本店 Product）| service（门店维护服务项目）
+model MarketingProductSpacePackageLine {
+  id                            Int                            @id @default(autoincrement())
+  versionId                     Int                            @map("version_id")
+  /// 行类型：goods=实物商品 / service=服务项目
+  kind                          String                         @db.VarChar(16)
+  /// 行规范化唯一键（goods:{productId}:{specSignature} / service:{sha256 配置签名}），同版本内唯一由数据库兜底
+  lineKey                       String                         @map("line_key") @db.VarChar(128)
+  /// 实物商品 ID（kind=goods 必填；FK Restrict 保护模板与历史引用）
+  productId                     Int?                           @map("product_id")
+  productNameSnapshot           String                         @map("product_name_snapshot") @db.VarChar(100)
+  unitSnapshot                  String?                        @map("unit_snapshot") @db.VarChar(20)
+  categoryNameSnapshot          String?                        @map("category_name_snapshot") @db.VarChar(100)
+  imageUrlSnapshot              String?                        @map("image_url_snapshot") @db.VarChar(500)
+  /// 规范化规格签名（规格选项 ID 升序逗号拼接，无规格为空串），同版本同商品同规格去重
+  specSignature                 String                         @default("") @map("spec_signature") @db.VarChar(128)
+  /// 每份套餐数量（实物=件数；服务=次数）
+  quantityPerPack               Int                            @map("quantity_per_pack")
+  /// 商品基础单价快照（分，不含规格加价；服务行等于参考单价）
+  basePriceFen                  Int                            @default(0) @map("base_price_fen")
+  /// 规格加价合计快照（分；无规格为 0）
+  specExtraAmountFen            Int                            @default(0) @map("spec_extra_amount_fen")
+  /// 单位参考原价（分）：商品=基础单价+规格加价；服务取商家配置参考单价
+  unitPriceFen                  Int                            @map("unit_price_fen")
+  /// 单位成本快照（分，仅商品行；缺失为 null）
+  unitCostFen                   Int?                           @map("unit_cost_fen")
+  /// 单次服务参考分钟（仅服务行）
+  serviceMinutes                Int?                           @map("service_minutes")
+  /// 可选关联提成服务配置（不是服务售价或库存来源）
+  commissionServiceId           Int?                           @map("commission_service_id")
+  commissionServiceNameSnapshot String?                        @map("commission_service_name_snapshot") @db.VarChar(100)
+  /// 行参考原价小计（分 = unitPriceFen × quantityPerPack）
+  lineAmountFen                 Int                            @map("line_amount_fen")
+  sortOrder                     Int                            @default(0) @map("sort_order")
+  createdAt                     DateTime                       @default(now()) @map("created_at")
+  version                       MarketingProductPackageVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  product                       Product?                       @relation(fields: [productId], references: [id], onDelete: Restrict)
+  commissionService             CommissionService?             @relation(fields: [commissionServiceId], references: [id], onDelete: Restrict)
+  specs                         MarketingProductSpacePackageLineSpec[]
+
+  @@unique([versionId, lineKey], map: "uq_marketing_space_package_lines_version_key")
+  @@index([versionId, sortOrder], map: "idx_marketing_space_package_lines_version_sort")
+  @@index([productId], map: "idx_marketing_space_package_lines_product")
+  @@index([commissionServiceId], map: "idx_marketing_space_package_lines_commission")
+  @@map("marketing_product_space_package_lines")
+}
+
+/// 非餐饮空间套餐模板明细规格快照：按规范顺序保存选项 ID / 组名 / 选项名 / 加价
+model MarketingProductSpacePackageLineSpec {
+  id                     Int                            @id @default(autoincrement())
+  lineId                 Int                            @map("line_id")
+  specOptionId           Int                            @map("spec_option_id")
+  specGroupNameSnapshot  String?                        @map("spec_group_name_snapshot") @db.VarChar(100)
+  specOptionNameSnapshot String                         @map("spec_option_name_snapshot") @db.VarChar(100)
+  extraPriceFen          Int                            @default(0) @map("extra_price_fen")
+  sortOrder              Int                            @default(0) @map("sort_order")
+  createdAt              DateTime                       @default(now()) @map("created_at")
+  line                   MarketingProductSpacePackageLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  specOption             ScanOrderingSpecOption         @relation(fields: [specOptionId], references: [id], onDelete: Restrict)
+
+  @@unique([lineId, specOptionId], map: "uq_marketing_space_package_line_specs_line_option")
+  @@index([specOptionId], map: "idx_marketing_space_package_line_specs_spec_option")
+  @@map("marketing_product_space_package_line_specs")
+}
+
+/// 非餐饮空间套餐模板适用空间类型（空表示本店全部空间类型可用；有记录则仅限所列类型）
+model MarketingProductSpacePackageSpaceType {
+  id              Int                           @id @default(autoincrement())
+  versionId       Int                           @map("version_id")
+  spaceTypeId     Int                           @map("space_type_id")
+  spaceTypeNameSnapshot String                    @map("space_type_name_snapshot") @db.VarChar(100)
+  sortOrder       Int                           @default(0) @map("sort_order")
+  createdAt       DateTime                      @default(now()) @map("created_at")
+  version         MarketingProductPackageVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  spaceType       SpaceType                     @relation(fields: [spaceTypeId], references: [id], onDelete: Restrict)
+
+  @@unique([versionId, spaceTypeId], map: "uq_marketing_space_package_types_version_type")
+  @@index([spaceTypeId], map: "idx_marketing_space_package_types_space_type")
+  @@map("marketing_product_space_package_space_types")
 }
 
 /// 固定套餐模板明细：按菜品 + 规范化规格组合分行，同版本内同菜同规格唯一
@@ -127,6 +222,8 @@ model MarketingProductPackageItem {
   menuProductId           Int                               @map("menu_product_id")
   /// 菜品名称快照
   menuProductNameSnapshot String                            @map("menu_product_name_snapshot") @db.VarChar(100)
+  /// 菜品图片快照（创建模板时冻结，供 C 端套餐明细缩略图展示）
+  imageUrlSnapshot        String?                           @map("image_url_snapshot") @db.VarChar(500)
   /// 分类名称快照
   categoryNameSnapshot    String?                           @map("category_name_snapshot") @db.VarChar(100)
   /// 规范化规格签名（spec option id 升序拼接，无规格为空串），同版本去重防重复行

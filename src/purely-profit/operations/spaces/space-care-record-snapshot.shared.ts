@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { parseAssignmentsJson } from '../commission/commission.utils';
+import { SPACE_FEE_NAME_RE } from '../../commerce/commerce.utils';
 import {
   GROUPON_VOUCHER_ITEM_SUFFIX,
   isSpaceSessionDeductionProductId,
@@ -7,11 +8,26 @@ import {
   SYS_TIME_BILLING_PRODUCT_ID,
 } from './space-session-settlement-system-item.shared';
 
+/** 套餐履约行（护理档案仅取真实服务项目与技师分配） */
+export interface CareRecordPackageItemSource {
+  kind: string;
+  productNameSnapshot: string;
+  sortOrder?: number;
+  assignments?: Array<{
+    technicianId?: number;
+    technicianNameSnapshot: string | null;
+    times?: number;
+  }>;
+}
+
 /** 从结账结果里取护理档案所需快照的最小输入 */
 export interface CareRecordSnapshotSource {
   session: {
     sessionItems: Array<{ productId: string; productName: string }>;
     commissionAssignments: Prisma.JsonValue | null;
+    voucherOrderId?: number | null;
+    packageSpacePolicy?: string | null;
+    packageItems?: CareRecordPackageItemSource[] | null;
   };
   salesOrder: { totalRevenue: number };
 }
@@ -38,6 +54,21 @@ export function buildCareRecordSnapshot(
   source: CareRecordSnapshotSource,
   voucherProductName?: string | null,
 ): CareRecordSnapshot {
+  const isPackageSession =
+    source.session.voucherOrderId != null ||
+    source.session.packageSpacePolicy != null ||
+    (source.session.packageItems?.length ?? 0) > 0;
+  if (isPackageSession) {
+    return {
+      // 护理档案只记真实服务项目：不重复写套餐名、不把酒水/空间费当护理项目
+      serviceName: buildPackageServiceName(source.session.packageItems ?? []),
+      technicianName: resolvePackageTechnicianNames(
+        source.session.packageItems ?? [],
+        source.session.commissionAssignments,
+      ),
+      amountYuan: source.salesOrder.totalRevenue,
+    };
+  }
   return {
     serviceName: buildServiceName(
       source.session.sessionItems,
@@ -46,6 +77,39 @@ export function buildCareRecordSnapshot(
     technicianName: resolveTechnicianName(source.session.commissionAssignments),
     amountYuan: source.salesOrder.totalRevenue,
   };
+}
+
+function buildPackageServiceName(
+  packageItems: CareRecordPackageItemSource[],
+): string {
+  const names: string[] = [];
+  for (const item of packageItems) {
+    if (item.kind !== 'service') continue;
+    const name = item.productNameSnapshot?.trim();
+    if (name && !names.includes(name)) {
+      names.push(name);
+    }
+  }
+  return names.join('、') || EMPTY_SERVICE_NAME_FALLBACK;
+}
+
+function resolvePackageTechnicianNames(
+  packageItems: CareRecordPackageItemSource[],
+  commissionAssignments: Prisma.JsonValue | null,
+): string | null {
+  const names: string[] = [];
+  for (const item of packageItems) {
+    for (const assignment of item.assignments ?? []) {
+      const name = assignment.technicianNameSnapshot?.trim();
+      if (name && !names.includes(name)) {
+        names.push(name);
+      }
+    }
+  }
+  if (names.length > 0) {
+    return names.join('、');
+  }
+  return resolveTechnicianName(commissionAssignments);
 }
 
 function buildServiceName(
@@ -98,7 +162,12 @@ export function stripTableFeeSegments(serviceName: string): string {
   return serviceName
     .split('、')
     .map((segment) => segment.trim())
-    .filter((segment) => segment && !TABLE_FEE_NAME_RE.test(segment))
+    .filter(
+      (segment) =>
+        segment &&
+        !TABLE_FEE_NAME_RE.test(segment) &&
+        !SPACE_FEE_NAME_RE.test(segment),
+    )
     .join('、');
 }
 

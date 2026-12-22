@@ -124,6 +124,27 @@ describe('ClubVoucherOrderVerifyService', () => {
     );
   });
 
+  it('已绑定开台会话的 used 券再次核销直接拒绝（不可重新核销）', async () => {
+    queueRawResults(
+      [
+        buildLockedRow({
+          status: 'used',
+          verifyAt: NOW_UTC,
+          usedSessionId: 88,
+        }),
+      ],
+      buildClockRow(),
+    );
+
+    await expect(
+      service.verifyVoucherOrder({ user: { id: 201 } } as never, 'VO1'),
+    ).rejects.toThrow('该团购券已到店履约使用，无需重复核销');
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(
+      realtimeService.publishVoucherOrderStatusChanged,
+    ).not.toHaveBeenCalled();
+  });
+
   it('餐饮券已使用状态幂等返回（不重复写入、不广播）', async () => {
     queueRawResults(
       [

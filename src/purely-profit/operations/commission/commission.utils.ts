@@ -57,6 +57,12 @@ export const parseAssignmentsJson = (
       return [];
     }
 
+    const serviceQuantities = Array.isArray(record.serviceQuantities)
+      ? record.serviceQuantities
+          .map((quantity) => Number(quantity))
+          .filter((quantity) => Number.isInteger(quantity) && quantity > 0)
+      : undefined;
+
     return [
       {
         technicianId,
@@ -69,6 +75,9 @@ export const parseAssignmentsJson = (
           : []
         ).map((name) => String(name ?? '')),
         commission: Math.round(commission),
+        ...(serviceQuantities && serviceQuantities.length > 0
+          ? { serviceQuantities }
+          : {}),
       },
     ];
   });

@@ -52,6 +52,27 @@ describe('SalesRecordRefundService', () => {
     ...overrides,
   });
 
+  describe('已履约空间套餐售后边界', () => {
+    it('已绑定空间套餐券单的销售单禁止整单退款，避免退掉线上券款或误回补实物', async () => {
+      transactionClient.saleOrder.findUniqueOrThrow.mockResolvedValue(
+        buildSaleOrder({
+          spaceSession: { voucherOrderId: 501, packageSpacePolicy: 'waived' },
+        }),
+      );
+
+      await expect(
+        service.refundInTransaction(asTransactionClient(transactionClient), {
+          saleOrderId: 500,
+          refundedAt: new Date('2026-08-03T11:00:00.000Z'),
+        }),
+      ).rejects.toThrow('已履约空间套餐的销售单不可整单退款');
+      expect(transactionClient.saleOrderRefund.create).not.toHaveBeenCalled();
+      expect(
+        transactionClient.financeCashFlowRecord.create,
+      ).not.toHaveBeenCalled();
+    });
+  });
+
   describe('幂等', () => {
     it('已有 SaleOrderRefund 时直接返回，不重复创建退款与财务流水', async () => {
       transactionClient.saleOrder.findUniqueOrThrow.mockResolvedValue(

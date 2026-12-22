@@ -63,6 +63,10 @@ export const CLUB_VOUCHER_REFUND_UNKNOWN_MESSAGE =
 /** 商品库存不足 */
 export const CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE = '商品库存不足';
 
+/** 空间团购套餐已暂停销售（总开关关闭只拦新售，不拦已售券查询/开台/结账/退款） */
+export const CLUB_VOUCHER_SPACE_PACKAGE_DISABLED_MESSAGE =
+  '空间团购套餐已暂停销售，请稍后重试';
+
 /** 单次下单最大购买数量（数量为后续金额乘算因子，封顶避免越界） */
 export const CLUB_VOUCHER_MAX_QUANTITY = 99;
 

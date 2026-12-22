@@ -1,6 +1,11 @@
 import { Prisma } from '@prisma/client';
 import { Money } from '../../../shared/money.utils';
 import { PrismaService } from '../../../prisma/prisma.service';
+import {
+  SALES_ITEM_EXCLUDED_WHERE_SQL,
+  SALES_ITEM_PROFIT_CENTS_SQL,
+  SALES_ITEM_REVENUE_CENTS_SQL,
+} from '../../commerce/sales-item-sql';
 import type { SaleOrderWithItems } from './sales-record.domain';
 import type {
   ScanOrderingDetailSource,
@@ -69,19 +74,19 @@ export async function aggregateOrderStats(
         AND date <= ${new Date(range.end)}
     ),
     soi_agg AS (
-      SELECT order_id,
-             SUM(CASE WHEN product_name ~ '^台位费(（|\\s|$)' THEN 0
-                      ELSE sale_price * quantity END) AS other_revenue,
-             SUM(CASE WHEN product_name ~ '^台位费(（|\\s|$)' THEN 0
-                      ELSE profit * quantity END) AS other_profit,
-             SUM(CASE WHEN product_name ~ '^台位费(（|\\s|$)' THEN sale_price * quantity
+      SELECT soi.order_id,
+             SUM(CASE WHEN soi.product_name ~ '^台位费(（|\\s|$)' THEN 0
+                      ELSE ${SALES_ITEM_REVENUE_CENTS_SQL} END) AS other_revenue,
+             SUM(CASE WHEN soi.product_name ~ '^台位费(（|\\s|$)' THEN 0
+                      ELSE ${SALES_ITEM_PROFIT_CENTS_SQL} END) AS other_profit,
+             SUM(CASE WHEN soi.product_name ~ '^台位费(（|\\s|$)' THEN ${SALES_ITEM_REVENUE_CENTS_SQL}
                       ELSE 0 END) AS table_fee_revenue,
-             SUM(CASE WHEN product_name ~ '^台位费(（|\\s|$)' THEN profit * quantity
+             SUM(CASE WHEN soi.product_name ~ '^台位费(（|\\s|$)' THEN ${SALES_ITEM_PROFIT_CENTS_SQL}
                       ELSE 0 END) AS table_fee_profit
-      FROM sale_order_items
-      WHERE product_name NOT IN ('预付抵扣', '预付款', '续费抵扣')
-        AND order_id IN (SELECT id FROM scoped_orders)
-      GROUP BY order_id
+      FROM sale_order_items soi
+      WHERE ${SALES_ITEM_EXCLUDED_WHERE_SQL}
+        AND soi.order_id IN (SELECT id FROM scoped_orders)
+      GROUP BY soi.order_id
     ),
     sor_agg AS (
       SELECT sale_order_id,
@@ -257,6 +262,11 @@ export async function querySaleOrders(
           startTime: true,
           // 自动结账会话由系统用户落单，结账操作员按此标记兜底为「空间自动结账」
           autoCheckout: true,
+          // 空间套餐冻结字段：收款事件把套餐在线已付与现场尾款分列
+          voucherOrderId: true,
+          packageSpacePolicy: true,
+          packagePaidAmountFen: true,
+          packageNameSnapshot: true,
           openOperatorNameSnapshot: true,
           openOperatorStaff: {
             select: {

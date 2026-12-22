@@ -1,14 +1,26 @@
 import { Money, toTimestampMs } from '../../commerce/commerce.utils';
 import { sumSelfOrderDeductionMoney } from './space-session-settlement-system-item.shared';
 import { parseAssignmentsJson } from '../commission/commission.utils';
+import { parseSpacePackageSpecsSnapshot } from './space-session-package.shared';
+import {
+  isSpacePackagePolicyValue,
+  type SpacePackagePolicyValue,
+} from '../../marketing/marketing-space-package.constants';
+import {
+  buildSpacePackageFeeDescription,
+  resolveSpacePackagePolicyLabel,
+} from '../../../purely-club/shared/club-space-package.utils';
 import type {
   SpaceSessionItemResponseDto,
+  SpaceSessionPackageItemResponseDto,
+  SpaceSessionPackageResponseDto,
   SpaceSessionRenewRecordResponseDto,
   SpaceSessionResponseDto,
 } from './dto/space-session.dto';
 import type {
   SpaceSessionItemRecord,
   SpaceSessionItemRow,
+  SpaceSessionPackageItemRow,
   SpaceSessionRecord,
   SpaceSessionRenewRecord,
   SpaceSessionRenewRecordRow,
@@ -19,6 +31,95 @@ import type {
   SpaceSettlementStatusValue,
   SpaceTimeFeeModeValue,
 } from './dto/space-session.constants';
+
+/** 会话套餐字段 → 响应摘要（无套餐字段时返回 null） */
+const mapSessionPackage = (
+  session: SpaceSessionRecord,
+  canViewCommission: boolean,
+): SpaceSessionPackageResponseDto | null => {
+  if (session.voucherOrderId == null || !session.packageSpacePolicy) {
+    return null;
+  }
+  const policy: SpacePackagePolicyValue = isSpacePackagePolicyValue(
+    session.packageSpacePolicy,
+  )
+    ? session.packageSpacePolicy
+    : 'no_fee';
+  const items = [...(session.packageItems ?? [])]
+    .sort(
+      (left, right) => left.sortOrder - right.sortOrder || left.id - right.id,
+    )
+    .map(
+      (
+        row: SpaceSessionPackageItemRow,
+      ): SpaceSessionPackageItemResponseDto => ({
+        id: String(row.id),
+        voucherOrderSpaceLineId: row.voucherOrderSpaceLineId,
+        kind: row.kind === 'service' ? 'service' : 'goods',
+        ...(row.productId !== null ? { productId: String(row.productId) } : {}),
+        productName: row.productNameSnapshot,
+        ...(row.unitSnapshot ? { unit: row.unitSnapshot } : {}),
+        ...(() => {
+          const specs = parseSpacePackageSpecsSnapshot(row.specsSnapshot);
+          if (specs.length === 0) return {};
+          return {
+            specs: specs.map((spec) => ({
+              specOptionId: String(spec.specOptionId),
+              ...(spec.specGroupNameSnapshot
+                ? { groupName: spec.specGroupNameSnapshot }
+                : {}),
+              name: spec.specOptionNameSnapshot,
+              extraPriceFen: spec.extraPriceFen,
+              sortOrder: spec.sortOrder,
+            })),
+            specNames: specs.map((spec) => spec.specOptionNameSnapshot),
+          };
+        })(),
+        totalQuantity: row.totalQuantity,
+        unitPriceFen: row.unitPriceFen,
+        lineAmountFen: row.unitPriceFen * row.totalQuantity,
+        ...(row.serviceMinutes !== null
+          ? { serviceMinutes: row.serviceMinutes }
+          : {}),
+        ...(canViewCommission && row.commissionServiceId !== null
+          ? { commissionServiceId: row.commissionServiceId }
+          : {}),
+        ...(canViewCommission && row.commissionServiceNameSnapshot
+          ? { commissionServiceName: row.commissionServiceNameSnapshot }
+          : {}),
+        ...(row.assignments && row.assignments.length > 0
+          ? {
+              assignments: [...row.assignments]
+                .sort((left, right) => left.technicianId - right.technicianId)
+                .map((assignment) => ({
+                  technicianId: assignment.technicianId,
+                  technicianName: assignment.technicianNameSnapshot ?? '',
+                  times: assignment.times,
+                })),
+            }
+          : {}),
+      }),
+    );
+  return {
+    voucherOrderId: String(session.voucherOrderId),
+    packageName: session.packageNameSnapshot ?? '',
+    spacePolicy: policy,
+    spacePolicyLabel: resolveSpacePackagePolicyLabel(policy),
+    feeDescription: buildSpacePackageFeeDescription({
+      spacePolicy: policy,
+      includedMinutes: session.packageIncludedMinutes,
+      hourlyRateFen: session.packageHourlyRateFen,
+    }),
+    ...(session.packageIncludedMinutes != null
+      ? { includedMinutes: session.packageIncludedMinutes }
+      : {}),
+    ...(session.packageHourlyRateFen != null
+      ? { hourlyRateFen: session.packageHourlyRateFen }
+      : {}),
+    paidAmountFen: session.packagePaidAmountFen ?? 0,
+    items,
+  };
+};
 
 /**
  * Step 8.1: 从 space_session_items 行类型映射为业务记录
@@ -109,6 +210,7 @@ export const toSpaceSessionResponse = (
   const canViewCommission = options.canViewCommission ?? true;
   const items = mapSessionItemRows(session.sessionItems);
   const renewRecords = mapRenewRecordRows(session.sessionRenewRecords);
+  const sessionPackage = mapSessionPackage(session, canViewCommission);
 
   return {
     id: String(session.id),
@@ -224,6 +326,10 @@ export const toSpaceSessionResponse = (
             technicianName: assignment.technicianName,
             serviceIds: assignment.serviceIds,
             serviceNames: assignment.serviceNames,
+            ...(assignment.serviceQuantities &&
+            assignment.serviceQuantities.length > 0
+              ? { serviceQuantities: assignment.serviceQuantities }
+              : {}),
             ...(canViewCommission
               ? {
                   commission: Money.fromDbCents(
@@ -232,6 +338,13 @@ export const toSpaceSessionResponse = (
                 }
               : {}),
           })),
+        }
+      : {}),
+    ...(sessionPackage
+      ? {
+          packageKind: 'space_fixed' as const,
+          voucherOrderId: String(session.voucherOrderId),
+          package: sessionPackage,
         }
       : {}),
     status: session.status,
@@ -249,16 +362,37 @@ export const toSpaceSessionResponse = (
 export const maskSpaceSessionCommission = (
   response: SpaceSessionResponseDto,
 ): SpaceSessionResponseDto => {
-  if (!response.commissionAssignments) {
+  if (!response.commissionAssignments && !response.package) {
     return response;
   }
+  const maskedPackage = response.package
+    ? {
+        ...response.package,
+        items: response.package.items.map((item) => {
+          const maskedItem = { ...item };
+          delete maskedItem.commissionServiceId;
+          delete maskedItem.commissionServiceName;
+          return maskedItem;
+        }),
+      }
+    : undefined;
   return {
     ...response,
-    commissionAssignments: response.commissionAssignments.map((assignment) => ({
-      technicianId: assignment.technicianId,
-      technicianName: assignment.technicianName,
-      serviceIds: assignment.serviceIds,
-      serviceNames: assignment.serviceNames,
-    })),
+    ...(maskedPackage ? { package: maskedPackage } : {}),
+    ...(response.commissionAssignments
+      ? {
+          commissionAssignments: response.commissionAssignments.map(
+            (assignment) => ({
+              technicianId: assignment.technicianId,
+              technicianName: assignment.technicianName,
+              serviceIds: assignment.serviceIds,
+              serviceNames: assignment.serviceNames,
+              ...(assignment.serviceQuantities
+                ? { serviceQuantities: assignment.serviceQuantities }
+                : {}),
+            }),
+          ),
+        }
+      : {}),
   };
 };

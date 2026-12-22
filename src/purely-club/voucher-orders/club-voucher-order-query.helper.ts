@@ -14,6 +14,11 @@ import {
   isVoucherOverdue,
   type VoucherOrderFulfillmentState,
 } from './club-voucher-order-expiry.helper';
+import { resolveVoucherOrderPackageKind } from './club-voucher-order-space-package.helper';
+import {
+  buildVoucherOrderSpacePackageDto,
+  type VoucherOrderSpacePackageRow,
+} from './club-voucher-order-space-package.mapper';
 
 /** 状态 → 展示文案 */
 export const STATUS_LABEL_MAP: Record<string, string> = {
@@ -212,7 +217,10 @@ export type VoucherOrderListItem = {
   refundNo: string | null;
   /** 券用途：历史行 / 测试构造兜底 space */
   usage?: string | null;
-  /** 顾客端立即核销时间（判断「已核销，待商家录单」展示文案） */
+  /** 套餐版本 ID / 版本号（用于派生 packageKind） */
+  packageVersionId?: number | null;
+  packageVersion?: number | null;
+  /** 顾客端立即核销时间（判断「已核销，待商家录单/开台」展示文案） */
   verifyAt?: Date | null;
   /** 店员履约/开台核销时间 */
   usedAt?: Date | null;
@@ -223,8 +231,10 @@ export type VoucherOrderListItem = {
 };
 
 /**
- * 展示文案：顾客自核销但履约尚未完成的 used 券，
- * 餐饮券显示「已核销，待商家录单」，空间券显示「已核销」，不再显示「已使用」。
+ * 展示文案：
+ * - 空间券已绑定开台会话 → 「已开台使用」；
+ * - 顾客自核销但尚未履约（未绑会话/扫码单）→ 餐饮显示「已核销，待商家录单」，
+ *   空间显示「已核销，待商家开台」，不再显示「已使用」。
  */
 export const resolveClubVoucherStatusLabel = (
   order: Pick<
@@ -237,8 +247,15 @@ export const resolveClubVoucherStatusLabel = (
     | 'usedScanOrderId'
   >,
 ): string => {
-  if (order.status === 'used' && isUnfulfilledUserVerified(order)) {
-    return order.usage === 'scan_ordering' ? '已核销，待商家录单' : '已核销';
+  if (order.status === 'used') {
+    if (order.usedSessionId != null) {
+      return '已开台使用';
+    }
+    if (isUnfulfilledUserVerified(order)) {
+      return order.usage === 'scan_ordering'
+        ? '已核销，待商家录单'
+        : '已核销，待商家开台';
+    }
   }
   return STATUS_LABEL_MAP[order.status] ?? order.status;
 };
@@ -278,6 +295,7 @@ export const toListItem = (
     order.usage === 'scan_ordering'
       ? ('scan_ordering' as const)
       : ('space' as const),
+  packageKind: resolveVoucherOrderPackageKind(order),
   storeName,
   image: image || undefined,
   expireDate: order.expiresAt ? formatDate(order.expiresAt) : undefined,
@@ -319,6 +337,7 @@ export const toDetailDto = (
     usedScanOrderId?: number | null;
     usedScanOrder?: { orderNo: string } | null;
     usedByStaffName?: string | null;
+    packageVersionId?: number | null;
     packageVersion?: number | null;
     packageName?: string | null;
     rightsDescription?: string | null;
@@ -342,13 +361,18 @@ export const toDetailDto = (
         sortOrder: number;
       }> | null;
     }> | null;
-  },
+  } & VoucherOrderSpacePackageRow,
   storeName: string,
   image: string,
   usedStoreName?: string,
   usedScanOrderNo?: string,
 ) => {
   const base = toListItem(order, storeName, image);
+  const packageKind = resolveVoucherOrderPackageKind(order);
+  const spacePackage =
+    packageKind === 'space_fixed'
+      ? buildVoucherOrderSpacePackageDto(order)
+      : undefined;
   const packageItems = (order.packageItems ?? []).map((item) => ({
     menuProductId: String(item.menuProductId),
     menuProductName: item.menuProductNameSnapshot,
@@ -384,6 +408,9 @@ export const toDetailDto = (
     ...(order.usedScanOrderId != null
       ? { usedScanOrderId: order.usedScanOrderId }
       : {}),
+    ...(order.usedSessionId != null
+      ? { usedSessionId: order.usedSessionId }
+      : {}),
     ...(usedScanOrderNo ? { usedScanOrderNo } : {}),
     ...(order.usedByStaffName
       ? { usedByStaffName: order.usedByStaffName }
@@ -400,7 +427,7 @@ export const toDetailDto = (
     remark: order.remark ?? undefined,
     // 优惠拆解展示行：优先取落库快照（与服务详情页一致），历史订单降级为汇总三行
     breakdownItems: toDetailBreakdownItems(order),
-    ...(order.usage === 'scan_ordering'
+    ...(packageKind !== 'none'
       ? {
           ...(order.packageVersion != null
             ? { packageVersion: order.packageVersion }
@@ -412,12 +439,17 @@ export const toDetailDto = (
           ...(order.validDaysSnapshot != null
             ? { validDaysSnapshot: order.validDaysSnapshot }
             : {}),
+        }
+      : {}),
+    ...(packageKind === 'catering_fixed'
+      ? {
           ...(packageItems.length > 0 ? { packageItems } : {}),
           ...(packageOriginalAmountFen !== undefined
             ? { packageOriginalAmountFen }
             : {}),
         }
       : {}),
+    ...(spacePackage ? { spacePackage } : {}),
   };
 };
 

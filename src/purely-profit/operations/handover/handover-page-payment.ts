@@ -1,5 +1,10 @@
 import { buildSpaceConsumptionPaymentIndex } from './handover-space-session-payment';
 import { Prisma, SalesPaymentMethod } from '@prisma/client';
+import { resolveSelfOrderPairing } from '../../commerce/sales-item-pairing.utils';
+import {
+  isSpacePackageConsumptionItemName,
+  PACKAGE_PAID_PRODUCT_NAME,
+} from '../../commerce/commerce.utils';
 import {
   Money,
   calcRatioPercent,
@@ -37,7 +42,32 @@ export const mapPaymentItems = (
     }
   }
 
-  for (const item of items) {
+  // 自助下单已在线支付商品：正向行与「 · 自助下单抵扣」行成对，均不占本班收款；
+  // 按同订单 + 同名 + 金额精确配对，避免同名手动加购行被连带排除。
+  const selfOrderPairing = resolveSelfOrderPairing(
+    items.map((item) => ({
+      productName: item.productName,
+      salePrice: item.salePrice,
+      quantity: item.quantity,
+      orderId: item.order.id,
+    })),
+  );
+
+  for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+    const item = items[itemIndex];
+    if (
+      selfOrderPairing.pairedPositiveIndexes.has(itemIndex) ||
+      selfOrderPairing.deductionIndexes.has(itemIndex)
+    ) {
+      continue;
+    }
+    // 空间套餐已付抵扣标记：金额已由「套餐消费父行」代表（归团购桶），不重复计入
+    if (
+      item.productName === PACKAGE_PAID_PRODUCT_NAME &&
+      item.order.spaceSession != null
+    ) {
+      continue;
+    }
     const consumptionPayment = consumptionPaymentIndex.get(item.id);
     const isDeductionMarker =
       isPrepaidDeductionItem(item.productName) ||
@@ -57,15 +87,21 @@ export const mapPaymentItems = (
 
     // 开台项（预付款 / 台位费）+ 团购顾客支付方式 → 归入团购桶
     // 扫码点餐订单（purelyClub 下单）：无论 paymentMethod 落库值为何，一律归入团购桶
-    const bucketKey: PaymentBucketKey =
-      consumptionPayment?.paymentMethod ??
-      (isSessionStartItem(item.productName) &&
-      item.order.spaceSession?.prepaidCustomerPaymentMethod ===
-        GROUPON_VOUCHER_CUSTOMER_PAYMENT_METHOD
-        ? 'groupon_voucher'
-        : item.order.scanOrder != null
-          ? 'groupon_voucher' // purelyClub 扫码点餐订单统一显示"团购"
-          : resolveOrderItemPaymentMethod(item));
+    // 空间套餐消费父行：券单在 purelyClub 已在线支付 → 归入团购桶（不算本班现金实收）
+    const isPackageConsumptionRow = isSpacePackageConsumptionItemName(
+      item.productName,
+      item.categoryName ?? undefined,
+    );
+    const bucketKey: PaymentBucketKey = isPackageConsumptionRow
+      ? 'groupon_voucher'
+      : (consumptionPayment?.paymentMethod ??
+        (isSessionStartItem(item.productName) &&
+        item.order.spaceSession?.prepaidCustomerPaymentMethod ===
+          GROUPON_VOUCHER_CUSTOMER_PAYMENT_METHOD
+          ? 'groupon_voucher'
+          : item.order.scanOrder != null
+            ? 'groupon_voucher' // purelyClub 扫码点餐订单统一显示"团购"
+            : resolveOrderItemPaymentMethod(item)));
 
     paymentAmountMap.set(
       bucketKey,

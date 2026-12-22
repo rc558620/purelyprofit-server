@@ -43,6 +43,8 @@ export class ClubVoucherOrdersService {
     );
     const quantity = dto.quantity ?? 1;
     const personCount = dto.personCount ?? context.product.personCount ?? 1;
+    // 空间套餐：报价前校验限购份数与当前门店可履约性（只读预检，不预占实物库存）
+    await this.contextService.assertSpacePackageOrderable(context, quantity);
     const pricing = await this.contextService.resolvePricing(
       context,
       quantity,
@@ -74,7 +76,11 @@ export class ClubVoucherOrdersService {
       storeId: context.store.id,
       productId: context.product.id,
       productPrice: context.product.price,
-      packageVersionId: context.product.packageSnapshot?.versionId ?? null,
+      packageVersionId:
+        context.product.packageVersionId ??
+        context.product.packageSnapshot?.versionId ??
+        context.product.spacePackageSnapshot?.versionId ??
+        null,
       packageVersion: context.product.packageVersion,
       quantity,
       personCount,
@@ -101,6 +107,13 @@ export class ClubVoucherOrdersService {
       breakdownItems,
       quoteVersion,
       packageVersion: context.product.packageVersion,
+      packageKind:
+        context.product.packageKind ??
+        (context.product.packageSnapshot
+          ? 'catering_fixed'
+          : context.product.spacePackageSnapshot
+            ? 'space_fixed'
+            : 'none'),
     };
   }
 

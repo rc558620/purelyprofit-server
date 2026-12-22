@@ -37,6 +37,7 @@ describe('ClubProductViewService', () => {
       levelOverridden: false,
       type: 'package',
       tags: ['热销', '面部护理', '多人适用'],
+      packageKind: 'none',
       isHot: true,
       showGroupBuyTag: true,
       isActive: true,
@@ -120,6 +121,7 @@ describe('ClubProductViewService', () => {
       ],
       type: 'package',
       tags: ['热销', '面部护理', '多人适用'],
+      packageKind: 'none',
       isHot: true,
       showGroupBuyTag: true,
       isActive: true,
@@ -276,6 +278,7 @@ describe('ClubProductViewService', () => {
       levelOverridden: false,
       type: 'product',
       tags: [],
+      packageKind: 'none',
       isHot: false,
       showGroupBuyTag: true,
       isActive: true,
@@ -322,6 +325,7 @@ describe('ClubProductViewService', () => {
             {
               menuProductId: 12,
               menuProductNameSnapshot: '招牌牛肉面',
+              imageUrlSnapshot: 'https://cdn.example.com/beef-noodles.jpg',
               categoryNameSnapshot: '主食',
               quantity: 2,
               basePriceFen: 2200,
@@ -354,6 +358,7 @@ describe('ClubProductViewService', () => {
       id: '41',
       type: 'voucher',
       usage: 'scan_ordering',
+      packageKind: 'catering_fixed',
       validDays: 7,
       packageVersion: 1,
       packageName: '双人套餐',
@@ -363,6 +368,7 @@ describe('ClubProductViewService', () => {
         {
           menuProductId: '12',
           menuProductName: '招牌牛肉面',
+          imageUrl: 'https://cdn.example.com/beef-noodles.jpg',
           categoryName: '主食',
           specOptionIds: ['11'],
           specNames: ['大份'],
@@ -382,6 +388,156 @@ describe('ClubProductViewService', () => {
         },
       ],
     });
+  });
+
+  const buildSpacePackageProduct = (
+    overrides?: Partial<ClubProductRecord>,
+  ): ClubProductRecord =>
+    createProduct({
+      id: 51,
+      name: '欢聚套餐',
+      price: 39800,
+      originalPrice: 50000,
+      type: 'voucher',
+      usage: 'space',
+      validDays: 7,
+      packageVersion: 2,
+      packageVersions: [
+        {
+          id: 9,
+          version: 2,
+          usage: 'space',
+          packageName: '欢聚套餐',
+          rightsDescription: '仅限小包/中包',
+          personCount: 4,
+          validDays: 30,
+          originalAmountFen: 40000,
+          items: [],
+          spacePolicy: 'waived',
+          spaceIncludedMinutes: null,
+          spaceHourlyRateFen: null,
+          spaceReferencePriceFen: 10000,
+          spaceUsageNotes: '整券一次核销',
+          spaceLines: [
+            {
+              kind: 'goods',
+              productId: 12,
+              productNameSnapshot: '嘉士伯',
+              unitSnapshot: '瓶',
+              categoryNameSnapshot: '啤酒',
+              imageUrlSnapshot: `https://cdn.example.com/beer.jpg`,
+              quantityPerPack: 20,
+              unitPriceFen: 1200,
+              serviceMinutes: null,
+              lineAmountFen: 24000,
+              sortOrder: 0,
+            },
+            {
+              kind: 'service',
+              productId: null,
+              productNameSnapshot: '推拿',
+              unitSnapshot: '次',
+              categoryNameSnapshot: null,
+              imageUrlSnapshot: null,
+              quantityPerPack: 1,
+              unitPriceFen: 6000,
+              serviceMinutes: 40,
+              lineAmountFen: 6000,
+              sortOrder: 1,
+            },
+          ],
+          spaceTypes: [
+            { spaceTypeId: 3, spaceTypeNameSnapshot: '小包', sortOrder: 0 },
+          ],
+        },
+      ],
+      ...overrides,
+    });
+
+  it('toClubProduct 空间套餐返回 packageKind 与空间套餐规则/明细/限购快照', () => {
+    const result = service.toClubProduct(
+      buildSpacePackageProduct(),
+      new Set([51]),
+      emptyPricingContext(),
+    );
+
+    expect(result).toMatchObject({
+      id: '51',
+      type: 'voucher',
+      usage: 'space',
+      packageKind: 'space_fixed',
+      // 顶层返回模板版本号（不是版本行 ID 9，也不是报价 quoteVersion）
+      packageVersion: 2,
+      // 有效期/人数以套餐版本快照为准
+      validDays: 30,
+      spacePackage: {
+        spacePolicy: 'waived',
+        spacePolicyLabel: '本次免空间费',
+        feeDescription: '本次开台至结账免空间费',
+        referenceSpacePriceFen: 10000,
+        usageNotes: '整券一次核销',
+        applicableSpaceTypes: [{ spaceTypeId: '3', name: '小包' }],
+        originalAmountFen: 40000,
+        maxPurchaseQuantity: 1,
+        singleUseDescription: '整券一次使用，开台时核销绑定，不可拆分',
+        lines: [
+          {
+            kind: 'goods',
+            productId: '12',
+            productName: '嘉士伯',
+            unit: '瓶',
+            categoryName: '啤酒',
+            imageUrl: 'https://cdn.example.com/beer.jpg',
+            quantityPerPack: 20,
+            unitPriceFen: 1200,
+            lineAmountFen: 24000,
+            sortOrder: 0,
+          },
+          {
+            kind: 'service',
+            productName: '推拿',
+            unit: '次',
+            quantityPerPack: 1,
+            unitPriceFen: 6000,
+            serviceMinutes: 40,
+            lineAmountFen: 6000,
+            sortOrder: 1,
+          },
+        ],
+      },
+    });
+    expect(result).not.toHaveProperty('packageItems');
+    expect(result.spacePackage).not.toHaveProperty('includedMinutes');
+    expect(result.spacePackage).not.toHaveProperty('hourlyRateFen');
+  });
+
+  it('toClubProduct 空间套餐版本快照缺失时报错，不静默退化为普通券', () => {
+    const product = buildSpacePackageProduct({
+      packageVersions: [],
+    });
+
+    expect(() =>
+      service.toClubProduct(product, new Set([51]), emptyPricingContext()),
+    ).toThrow('团购套餐内容暂不可售，请稍后重试');
+  });
+
+  it('toClubProduct 普通空间券（无套餐版本）保持 packageKind=none', () => {
+    const product = createProduct({
+      id: 52,
+      type: 'voucher',
+      usage: 'space',
+      packageVersion: 0,
+    });
+
+    const result = service.toClubProduct(
+      product,
+      new Set([52]),
+      emptyPricingContext(),
+    );
+
+    expect(result.packageKind).toBe('none');
+    expect(result).not.toHaveProperty('spacePackage');
+    expect(result).not.toHaveProperty('packageItems');
   });
 });
 

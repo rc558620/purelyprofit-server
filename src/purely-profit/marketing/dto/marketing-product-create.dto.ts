@@ -20,6 +20,7 @@ import {
 } from 'class-validator';
 import { MARKETING_PACKAGE_MAX_ITEMS } from '../marketing-package.constants';
 import { MarketingProductPackageItemInputDto } from './marketing-product-package.dto';
+import { MarketingProductSpacePackageInputDto } from './marketing-product-space-package.dto';
 import {
   MARKETING_PRODUCT_BILLING_MODE_VALUES,
   MARKETING_PRODUCT_MAX_DURATION_MINUTES,
@@ -248,4 +249,14 @@ export class CreateMarketingProductDto {
   @ValidateNested({ each: true })
   @Type(() => MarketingProductPackageItemInputDto)
   packageItems?: MarketingProductPackageItemInputDto[];
+
+  @ApiPropertyOptional({
+    type: MarketingProductSpacePackageInputDto,
+    description:
+      '非餐饮空间套餐配置（商品+服务行、空间规则、适用空间类型、使用说明）；与餐饮 packageItems 互斥',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => MarketingProductSpacePackageInputDto)
+  spacePackage?: MarketingProductSpacePackageInputDto;
 }

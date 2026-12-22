@@ -2,6 +2,10 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsOptional, IsString } from 'class-validator';
 import { type ClubVoucherOrderStatusValue } from '../club-voucher-orders.types';
+import type { SpacePackagePolicyValue } from '../../../purely-profit/marketing/marketing-space-package.constants';
+
+/** 团购券商品/订单类型：普通券 / 空间套餐 / 餐饮固定套餐 */
+export type ClubVoucherPackageKind = 'none' | 'space_fixed' | 'catering_fixed';
 
 /** 优惠拆解展示行（与服务详情页口径一致） */
 export interface ClubVoucherOrderBreakdownItem {
@@ -97,6 +101,12 @@ export class ClubVoucherOrderPreviewResponseDto {
       '本次报价对应的套餐模板版本号（非套餐券为 0）；前端据此校验展示的套餐与报价版本一致',
   })
   packageVersion: number;
+
+  @ApiPropertyOptional({
+    enum: ['none', 'space_fixed', 'catering_fixed'],
+    description: '本次报价商品的套餐类型：普通券 / 空间套餐 / 餐饮固定套餐',
+  })
+  packageKind?: ClubVoucherPackageKind;
 }
 
 /** 微信支付参数（前端 wx.requestPayment 入参） */
@@ -180,6 +190,140 @@ export class ClubVoucherOrderPackageItemDto {
   specs: ClubVoucherOrderPackageItemSpecDto[];
 }
 
+/** 团购券订单空间套餐明细行快照（金额分；lineAmountFen 为按购买份数展开后的总参考原价） */
+export class ClubVoucherOrderSpacePackageLineDto {
+  @ApiProperty({
+    enum: ['goods', 'service'],
+    description: '行类型：goods=实物商品 / service=服务项目',
+  })
+  kind: 'goods' | 'service';
+
+  @ApiPropertyOptional({
+    example: '12',
+    description: '实物商品 ID（服务行为空）',
+  })
+  productId?: string;
+
+  @ApiProperty({ example: '嘉士伯', description: '商品或服务名称快照' })
+  productName: string;
+
+  @ApiPropertyOptional({ example: '瓶' })
+  unit?: string;
+
+  @ApiPropertyOptional({ example: '啤酒' })
+  categoryName?: string;
+
+  @ApiPropertyOptional({ description: '商品图片快照' })
+  imageUrl?: string;
+
+  @ApiPropertyOptional({
+    description:
+      '冻结规格快照 [{ specOptionId, groupName?, name, extraPriceFen, sortOrder }]',
+  })
+  specs?: Array<{
+    specOptionId: string;
+    groupName?: string;
+    name: string;
+    extraPriceFen: number;
+    sortOrder: number;
+  }>;
+
+  @ApiPropertyOptional({ description: '规格名称快照列表（便于直接展示）' })
+  specNames?: string[];
+
+  @ApiProperty({ example: 20, description: '每份套餐数量（单份口径）' })
+  quantityPerPack: number;
+
+  @ApiProperty({ example: 1, description: '购买份数（与订单 quantity 一致）' })
+  purchaseQuantity: number;
+
+  @ApiProperty({ example: 20, description: '展开总量 = 每份数量 × 购买份数' })
+  totalQuantity: number;
+
+  @ApiPropertyOptional({ example: 1200, description: '规格签名快照' })
+  specSignature?: string;
+
+  @ApiPropertyOptional({ example: 1000, description: '基础单价快照（分）' })
+  basePriceFen?: number;
+
+  @ApiPropertyOptional({ example: 200, description: '规格加价合计快照（分）' })
+  specExtraAmountFen?: number;
+
+  @ApiProperty({
+    example: 1200,
+    description: '单位参考原价快照（分，含规格加价）',
+  })
+  unitPriceFen: number;
+
+  @ApiProperty({
+    example: 24000,
+    description: '展开总参考原价快照（分 = unitPriceFen × totalQuantity）',
+  })
+  lineAmountFen: number;
+
+  @ApiPropertyOptional({
+    example: 30,
+    description: '单次服务参考分钟（仅服务行）',
+  })
+  serviceMinutes?: number;
+
+  @ApiProperty({ example: 0, description: '排序值' })
+  sortOrder: number;
+}
+
+/** 团购券订单空间套餐冻结快照（不展示成本/提成） */
+export class ClubVoucherOrderSpacePackageDto {
+  @ApiProperty({
+    enum: ['no_fee', 'waived', 'included_minutes', 'separately_timed'],
+    description:
+      '空间规则：不收空间费 / 本次免空间费 / 含 N 分钟超时另计 / 空间费另计',
+  })
+  spacePolicy: SpacePackagePolicyValue;
+
+  @ApiProperty({ example: '本次免空间费', description: '空间规则中文标签' })
+  spacePolicyLabel: string;
+
+  @ApiProperty({
+    example: '本次开台至结账免空间费',
+    description: '空间费用规则展示文案',
+  })
+  feeDescription: string;
+
+  @ApiPropertyOptional({ example: 180, description: '包含分钟数（含时规则）' })
+  includedMinutes?: number;
+
+  @ApiPropertyOptional({
+    example: 6000,
+    description: '超时/另计小时费率（分/小时）',
+  })
+  hourlyRateFen?: number;
+
+  @ApiProperty({
+    example: 10000,
+    description: '冻结的空间参考原价（分，仅展示不参与收费）',
+  })
+  referenceSpacePriceFen: number;
+
+  @ApiPropertyOptional({ description: '空间套餐到店使用说明快照' })
+  usageNotes?: string;
+
+  @ApiProperty({
+    type: [Object],
+    description:
+      '适用空间类型快照 [{ spaceTypeId, name }]；空数组表示本店全部空间类型',
+  })
+  applicableSpaceTypes: Array<{ spaceTypeId: string; name: string }>;
+
+  @ApiProperty({ type: [ClubVoucherOrderSpacePackageLineDto] })
+  lines: ClubVoucherOrderSpacePackageLineDto[];
+
+  @ApiProperty({
+    example: 39800,
+    description: '每份套餐参考原价合计（分，按冻结快照还原，含空间参考原价）',
+  })
+  originalAmountFen: number;
+}
+
 /** 团购券订单条目（列表/详情共用基础字段） */
 export class ClubVoucherOrderItemDto {
   @ApiProperty({ example: 'VC20260810143000001', description: '业务订单号' })
@@ -202,6 +346,12 @@ export class ClubVoucherOrderItemDto {
   })
   @IsString()
   usage: 'space' | 'scan_ordering';
+
+  @ApiProperty({
+    enum: ['none', 'space_fixed', 'catering_fixed'],
+    description: '券类型：普通券 / 空间套餐 / 餐饮固定套餐',
+  })
+  packageKind: ClubVoucherPackageKind;
 
   @ApiProperty({ example: 1, description: '购买数量' })
   quantity: number;
@@ -299,8 +449,24 @@ export class ClubVoucherOrderDetailDto extends ClubVoucherOrderItemDto {
   })
   packageItems?: ClubVoucherOrderPackageItemDto[];
 
-  @ApiPropertyOptional({ example: 18, description: '绑定的扫码点餐单 ID' })
+  @ApiPropertyOptional({
+    type: ClubVoucherOrderSpacePackageDto,
+    description:
+      '购券时冻结的空间套餐快照（空间套餐返回，含空间规则/明细/适用类型）',
+  })
+  spacePackage?: ClubVoucherOrderSpacePackageDto;
+
+  @ApiPropertyOptional({
+    example: 18,
+    description: '绑定的扫码点餐单 ID',
+  })
   usedScanOrderId?: number;
+
+  @ApiPropertyOptional({
+    example: 12,
+    description: '绑定的空间开台会话 ID（绑定后券不可再次核销或退款）',
+  })
+  usedSessionId?: number;
 
   @ApiPropertyOptional({
     example: 'SO20261215143000001',

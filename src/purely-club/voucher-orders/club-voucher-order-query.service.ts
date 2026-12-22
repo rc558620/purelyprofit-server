@@ -38,6 +38,9 @@ const VOUCHER_ORDER_LIST_SELECT = {
   platform: true,
   productName: true,
   usage: true,
+  // 套餐类型派生：空间套餐按已冻结版本字段判定；餐饮按 usage 判定
+  packageVersionId: true,
+  packageVersion: true,
   quantity: true,
   personCount: true,
   originalAmountFen: true,
@@ -77,6 +80,50 @@ const VOUCHER_ORDER_DETAIL_SELECT = {
   packageName: true,
   rightsDescription: true,
   validDaysSnapshot: true,
+  // 空间套餐冻结快照（C 端详情展示，不读取成本/提成/内部字段）
+  spacePolicy: true,
+  spaceIncludedMinutes: true,
+  spaceHourlyRateFen: true,
+  spaceReferencePriceFen: true,
+  spaceUsageNotes: true,
+  spacePackageLines: {
+    orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+    select: {
+      kind: true,
+      productId: true,
+      productNameSnapshot: true,
+      unitSnapshot: true,
+      categoryNameSnapshot: true,
+      imageUrlSnapshot: true,
+      specSignature: true,
+      quantityPerPack: true,
+      purchaseQuantity: true,
+      totalQuantity: true,
+      basePriceFen: true,
+      specExtraAmountFen: true,
+      unitOriginalPriceFen: true,
+      lineOriginalAmountFen: true,
+      serviceMinutes: true,
+      sortOrder: true,
+      specs: {
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+        select: {
+          specOptionId: true,
+          specGroupNameSnapshot: true,
+          specOptionNameSnapshot: true,
+          extraPriceFen: true,
+          sortOrder: true,
+        },
+      },
+    },
+  },
+  spacePackageSpaceTypes: {
+    orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+    select: {
+      spaceTypeId: true,
+      spaceTypeNameSnapshot: true,
+    },
+  },
   packageItems: {
     orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     select: {

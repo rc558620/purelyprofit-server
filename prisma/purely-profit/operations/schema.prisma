@@ -378,6 +378,8 @@ model ScanOrderingSpecOption {
   group                ScanOrderingSpecGroup             @relation(fields: [groupId], references: [id])
   /// 被固定套餐模板明细规格引用的行（FK Restrict 保护规格重建/硬删）
   packageTemplateSpecs MarketingProductPackageItemSpec[]
+  /// 被非餐饮空间套餐模板明细规格引用的行（FK Restrict 保护规格重建/硬删）
+  spacePackageTemplateSpecs MarketingProductSpacePackageLineSpec[]
 
   @@index([groupId, isActive])
   @@map("scan_ordering_spec_options")

@@ -1,7 +1,10 @@
 import { SalesPaymentMethod } from '@prisma/client';
 import { Money } from '../../../shared/money.utils';
 import {
+  isSpacePackageConsumptionItemName,
+  PACKAGE_PAID_PRODUCT_NAME,
   SELF_ORDER_DEDUCTION_PRODUCT_NAME,
+  SPACE_FEE_NAME_RE,
   TABLE_FEE_NAME_RE,
 } from '../../commerce/commerce.utils';
 import {
@@ -13,6 +16,7 @@ import {
   isPrepaidDeductionItem,
 } from './handover.constants';
 import type { PaymentOrderItemSource } from './handover-order-row.types';
+import { resolveSelfOrderPairing } from '../../commerce/sales-item-pairing.utils';
 
 /** 支付方式汇总视角下的空间会话（最小字段集） */
 type PaymentSpaceSession = NonNullable<
@@ -72,10 +76,11 @@ const isSelfOrderDeductionRow = (productName: string): boolean =>
 const isDeductionRow = (productName: string): boolean =>
   isPrepaidDeductionItem(productName) ||
   productName === SPACE_RENEW_DEDUCTION_ITEM_NAME ||
+  productName === PACKAGE_PAID_PRODUCT_NAME ||
   isSelfOrderDeductionRow(productName);
 
-const isTableFeeRow = (productName: string): boolean =>
-  TABLE_FEE_NAME_RE.test(productName);
+const isPriorityChargeRow = (productName: string): boolean =>
+  TABLE_FEE_NAME_RE.test(productName) || SPACE_FEE_NAME_RE.test(productName);
 
 const toPaymentMethod = (
   raw: string | null | undefined,
@@ -178,25 +183,34 @@ const assignOrderGroup = (
   const session = items[0].order.spaceSession;
   if (!session) return;
 
-  // 自助下单商品行：由客人在线支付、且结算时已生成同名负向抵扣行冲减，
-  // 属于专款专用，不参与资金冲抵（保持现状展示）。
-  const selfOrderProductNames = new Set(
-    items
-      .filter((item) => isSelfOrderDeductionRow(item.productName))
-      .map((item) =>
-        item.productName.slice(0, -SELF_ORDER_DEDUCTION_SUFFIX.length),
-      ),
+  // 自助下单商品行：由客人在线支付、且结算时已生成抵扣行冲减，
+  // 属于专款专用，不参与资金冲抵（保持现状展示）。按同订单 + 同名 + 金额精确配对，
+  // 同名手动加购行仍正常参与结算资金冲抵。
+  const selfOrderPairing = resolveSelfOrderPairing(
+    items.map((item) => ({
+      productName: item.productName,
+      salePrice: item.salePrice,
+      quantity: item.quantity,
+      orderId: item.order.id,
+    })),
   );
 
   const candidates = items.filter(
-    (item) =>
+    (item, index) =>
+      !selfOrderPairing.pairedPositiveIndexes.has(index) &&
+      !selfOrderPairing.deductionIndexes.has(index) &&
       !isDeductionRow(item.productName) &&
-      !selfOrderProductNames.has(item.productName),
+      // 空间套餐消费父行代表券单已付（购券时在线支付），不占用本次结账资金；
+      // 只有现场加购与空间费用参与结算资金冲抵。
+      !isSpacePackageConsumptionItemName(
+        item.productName,
+        item.categoryName ?? undefined,
+      ),
   );
-  // 冲抵顺序：台位费优先，其余（追加点单）按落库顺序
+  // 冲抵顺序：台位费/空间费用优先，其余（追加点单）按落库顺序
   const ordered = [
-    ...candidates.filter((item) => isTableFeeRow(item.productName)),
-    ...candidates.filter((item) => !isTableFeeRow(item.productName)),
+    ...candidates.filter((item) => isPriorityChargeRow(item.productName)),
+    ...candidates.filter((item) => !isPriorityChargeRow(item.productName)),
   ];
   if (ordered.length === 0) return;
 

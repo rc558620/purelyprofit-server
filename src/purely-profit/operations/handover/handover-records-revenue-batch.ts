@@ -59,10 +59,21 @@ const loadSpaceRevenueRows = (
       ) WITH ORDINALITY AS t(start_at, end_at, idx)
     )
     SELECT r.idx,
-      (COALESCE(SUM(ss.time_cost), 0) + COALESCE(SUM(ss.items_cost), 0))::bigint AS total
+      (COALESCE(SUM(ss.time_cost), 0)
+        + COALESCE(SUM(ss.items_cost), 0)
+        + COALESCE(SUM(ss.package_paid_amount_fen), 0)
+        - COALESCE(SUM(ss.self_order_deduction), 0))::bigint AS total
     FROM ranges r
     LEFT JOIN LATERAL (
-      SELECT time_cost, items_cost
+      SELECT time_cost,
+             items_cost,
+             package_paid_amount_fen,
+             (
+               SELECT COALESCE(SUM(si.sale_price * si.quantity), 0)
+               FROM space_session_items si
+               WHERE si.session_id = space_sessions.id
+                 AND si.product_id = 'SYS_SELF_ORDER_DEDUCTION'
+             ) AS self_order_deduction
       FROM space_sessions
       WHERE store_id = ${storeId}
         -- status 是 PG 枚举类型 SpaceSessionStatus，枚举与 text 之间无隐式运算符，

@@ -1,3 +1,4 @@
+import type { NormalizedSpacePackageSnapshot } from './marketing-space-package.validator';
 import type {
   MarketingCustomerStatus,
   MarketingCustomerTierValue,
@@ -112,6 +113,7 @@ export interface MarketingProductPackageItemSpecRow {
 export interface MarketingProductPackageItemRow {
   menuProductId: number;
   menuProductName: string;
+  imageUrl: string | null;
   categoryName: string | null;
   specOptionIds: number[];
   specNames: string[];
@@ -149,6 +151,10 @@ export interface MarketingProductRow {
   packageOriginalAmountFen: number;
   /** 当前套餐模板明细快照（金额：分） */
   packageItems: MarketingProductPackageItemRow[];
+  /** 套餐类型：none=普通券 / space_fixed=空间套餐 / catering_fixed=餐饮套餐 */
+  packageKind: 'none' | 'space_fixed' | 'catering_fixed';
+  /** 当前空间套餐模板快照（仅 space_fixed 有值） */
+  spacePackage: NormalizedSpacePackageSnapshot | null;
   /** 团购券有效天数（type=voucher 时生效） */
   validDays: number | null;
   /** 开台计费方式（type=voucher 时生效）：items=纯消费 timed=纯计时 mixed=混合 countdown=倒计时 */

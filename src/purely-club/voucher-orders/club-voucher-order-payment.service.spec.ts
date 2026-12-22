@@ -856,4 +856,157 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
       },
     });
   });
+
+  it('空间套餐下单：冻结空间规则/明细/适用类型/成本快照，不写餐饮明细与不预扣实物库存', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    const spacePackageSnapshot = {
+      versionId: 9,
+      version: 2,
+      usage: 'space' as const,
+      packageName: '欢聚套餐',
+      rightsDescription: '仅限小包/中包',
+      personCount: 4,
+      validDays: 30,
+      originalAmountFen: 50000,
+      spacePolicy: 'included_minutes' as const,
+      includedMinutes: 180,
+      hourlyRateFen: 6000,
+      referenceSpacePriceFen: 10000,
+      usageNotes: '整券一次核销',
+      applicableSpaceTypes: [{ spaceTypeId: 3, spaceTypeNameSnapshot: '小包' }],
+      lines: [
+        {
+          kind: 'goods' as const,
+          productId: 12,
+          productName: '嘉士伯',
+          unit: '瓶',
+          categoryName: '啤酒',
+          imageUrl: null,
+          quantityPerPack: 20,
+          unitPriceFen: 1200,
+          unitCostFen: 600,
+          serviceMinutes: null,
+          commissionServiceId: null,
+          commissionServiceName: null,
+          lineAmountFen: 24000,
+          sortOrder: 0,
+        },
+        {
+          kind: 'service' as const,
+          productId: null,
+          productName: '推拿',
+          unit: '次',
+          categoryName: null,
+          imageUrl: null,
+          quantityPerPack: 1,
+          unitPriceFen: 6000,
+          unitCostFen: null,
+          serviceMinutes: 40,
+          commissionServiceId: 7,
+          commissionServiceName: '推拿提成',
+          lineAmountFen: 6000,
+          sortOrder: 1,
+        },
+      ],
+    };
+    jest.spyOn(draftService, 'prepare').mockResolvedValue({
+      ...draftPlan,
+      draft: {
+        ...draftPlan.draft,
+        context: {
+          ...draftPlan.draft.context,
+          product: {
+            ...draftPlan.draft.context.product,
+            usage: 'space',
+            packageVersion: 2,
+            packageVersionId: 9,
+            packageKind: 'space_fixed',
+            spacePackageSnapshot,
+          },
+        },
+        pricingBasisSnapshot: {
+          usage: 'space',
+          packageVersionId: 9,
+        },
+      },
+    } as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 907 }),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+
+    await service.createVoucherOrder(currentContext, dto);
+
+    const createArgs = tx.clubVoucherOrder.create.mock.calls[0][0] as {
+      data: Record<string, unknown>;
+    };
+    expect(createArgs.data).toMatchObject({
+      usage: 'space',
+      packageVersionId: 9,
+      packageVersion: 2,
+      packageName: '欢聚套餐',
+      rightsDescription: '仅限小包/中包',
+      validDaysSnapshot: 30,
+      spacePolicy: 'included_minutes',
+      spaceIncludedMinutes: 180,
+      spaceHourlyRateFen: 6000,
+      spaceReferencePriceFen: 10000,
+      // 整单成本 = 实物行单位成本 600 × 每份 20 × 购买 2 份 = 24000
+      spacePackageCostFen: 24000,
+      spaceUsageNotes: '整券一次核销',
+      pricingBasisSnapshot: { usage: 'space', packageVersionId: 9 },
+      spacePackageSpaceTypes: {
+        create: [
+          { spaceTypeId: 3, spaceTypeNameSnapshot: '小包', sortOrder: 0 },
+        ],
+      },
+    });
+    expect(createArgs.data).not.toHaveProperty('packageItems');
+    const lines = (
+      createArgs.data.spacePackageLines as {
+        create: Array<Record<string, unknown>>;
+      }
+    ).create;
+    expect(lines).toEqual([
+      expect.objectContaining({
+        kind: 'goods',
+        productId: 12,
+        productNameSnapshot: '嘉士伯',
+        quantityPerPack: 20,
+        purchaseQuantity: 2,
+        totalQuantity: 40,
+        unitOriginalPriceFen: 1200,
+        unitCostFen: 600,
+        lineOriginalAmountFen: 48000,
+        sortOrder: 0,
+      }),
+      expect.objectContaining({
+        kind: 'service',
+        productId: null,
+        productNameSnapshot: '推拿',
+        quantityPerPack: 1,
+        purchaseQuantity: 2,
+        totalQuantity: 2,
+        unitOriginalPriceFen: 6000,
+        unitCostFen: null,
+        lineOriginalAmountFen: 12000,
+        serviceMinutes: 40,
+        commissionServiceId: 7,
+        commissionServiceNameSnapshot: '推拿提成',
+        sortOrder: 1,
+      }),
+    ]);
+    // 券份数预占照常；实物商品库存在本链路完全不触碰
+    expect(tx.marketingProduct.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 21, stock: { gte: 2 } }),
+      data: { stock: { decrement: 2 } },
+    });
+  });
 });

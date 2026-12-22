@@ -51,6 +51,7 @@ import {
   mapPromotionParamsForOutput,
 } from './marketing.mapper.promotion-params';
 import { normalizeDailyCheckInPoints } from './schemas/promotion-params.schema';
+import { mapSpacePackageSnapshotToDto } from './marketing-space-package.mapper';
 
 export {
   normalizePromotionParams,
@@ -336,6 +337,12 @@ export function mapProductRow(row: MarketingProductRow): MarketingProductDto {
       row.packageOriginalAmountFen,
     ).toOutputYuan(),
     packageItems: row.packageItems.map(mapProductPackageItemRow),
+    packageKind: row.packageKind,
+    ...(row.spacePackage
+      ? {
+          spacePackage: mapSpacePackageSnapshotToDto(row.spacePackage),
+        }
+      : {}),
     validDays: row.validDays ?? undefined,
     billingMode: safeEnumCoerce(
       row.billingMode,
@@ -366,6 +373,7 @@ function mapProductPackageItemRow(
   return {
     menuProductId: String(row.menuProductId),
     menuProductName: row.menuProductName,
+    ...(row.imageUrl ? { imageUrl: row.imageUrl } : {}),
     ...(row.categoryName ? { categoryName: row.categoryName } : {}),
     specOptionIds: row.specOptionIds.map(String),
     specNames: row.specNames,

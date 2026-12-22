@@ -40,6 +40,10 @@ import type {
   VoucherOrderManageListRow,
   VoucherOrderRejectResult,
 } from './voucher-order-management.helper';
+import {
+  needsSpacePackageLineSummary,
+  type VoucherOrderSpacePackageLineRow,
+} from './voucher-order-space-package.summary';
 
 // 结果类型继续从 service 导出，保持 controller 的既有引用不变
 export type {
@@ -93,7 +97,51 @@ export class VoucherOrdersService {
       }),
       this.prisma.clubVoucherOrder.count({ where: baseWhere }),
     ]);
-    return this.toListResponse(rows, total, paging);
+    const packageLinesByOrderId =
+      await this.loadSpacePackageLineSummaryMap(rows);
+    return this.toListResponse(rows, total, paging, packageLinesByOrderId);
+  }
+
+  /** 批量加载空间套餐冻结明细摘要（仅 space_fixed 行；一次查询避免逐行 N+1） */
+  private async loadSpacePackageLineSummaryMap(
+    rows: VoucherOrderManageListRow[],
+  ): Promise<Map<number, VoucherOrderSpacePackageLineRow[]>> {
+    const orderIds = rows
+      .filter((row) => needsSpacePackageLineSummary(row))
+      .map((row) => row.id);
+    if (orderIds.length === 0) {
+      return new Map();
+    }
+    const lineRows =
+      await this.prisma.clubVoucherOrderSpacePackageLine.findMany({
+        where: { voucherOrderId: { in: orderIds } },
+        orderBy: [
+          { voucherOrderId: 'asc' },
+          { sortOrder: 'asc' },
+          { id: 'asc' },
+        ],
+        select: {
+          voucherOrderId: true,
+          kind: true,
+          productNameSnapshot: true,
+          unitSnapshot: true,
+          quantityPerPack: true,
+          purchaseQuantity: true,
+          totalQuantity: true,
+          serviceMinutes: true,
+          specs: {
+            orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+            select: { specOptionNameSnapshot: true },
+          },
+        },
+      });
+    const map = new Map<number, VoucherOrderSpacePackageLineRow[]>();
+    for (const line of lineRows) {
+      const list = map.get(line.voucherOrderId) ?? [];
+      list.push(line);
+      map.set(line.voucherOrderId, list);
+    }
+    return map;
   }
 
   /**
@@ -107,6 +155,10 @@ export class VoucherOrdersService {
     rows: VoucherOrderManageListRow[],
     total: number,
     paging: VoucherOrderListPaging,
+    packageLinesByOrderId: Map<
+      number,
+      VoucherOrderSpacePackageLineRow[]
+    > = new Map(),
   ): VoucherOrderListResponseDto {
     const hasMore = paging.cursor
       ? rows.length > paging.limit
@@ -114,7 +166,9 @@ export class VoucherOrdersService {
     const pageRows = paging.cursor ? rows.slice(0, paging.limit) : rows;
     const lastRow = pageRows.at(-1);
     return {
-      items: pageRows.map((row) => toListItem(row)),
+      items: pageRows.map((row) =>
+        toListItem(row, packageLinesByOrderId.get(row.id) ?? []),
+      ),
       total,
       hasMore,
       nextCursor: hasMore && lastRow ? encodeVoucherOrderCursor(lastRow) : null,

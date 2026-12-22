@@ -4,6 +4,7 @@ import type { PrismaService } from '../../prisma/prisma.service';
 import type { StoreBusinessCapabilityService } from '../stores/store-business-capability.service';
 import type { MarketingSharedService } from './marketing-shared.service';
 import type { MarketingProductsCateringService } from './marketing-products-catering.service';
+import type { MarketingProductsSpaceService } from './marketing-products-space.service';
 
 const buildService = (): MarketingProductsService =>
   new MarketingProductsService(
@@ -11,6 +12,7 @@ const buildService = (): MarketingProductsService =>
     {} as MarketingSharedService,
     {} as unknown as StoreBusinessCapabilityService,
     {} as unknown as MarketingProductsCateringService,
+    {} as unknown as MarketingProductsSpaceService,
   );
 
 describe('MarketingProductsService.calculateTimingPrice', () => {

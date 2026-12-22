@@ -1,6 +1,12 @@
 import type { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import {
+  SALES_ITEM_EXCLUDED_WHERE_SQL,
+  SALES_ITEM_GOODS_COST_CENTS_SQL,
+  SALES_ITEM_PROFIT_CENTS_SQL,
+  SALES_ITEM_REVENUE_CENTS_SQL,
+} from '../../commerce/sales-item-sql';
+import {
   PROFIT_DETAIL_COST_RECORD_SELECT,
   PROFIT_DETAIL_SALE_ORDER_ITEM_SELECT,
   type CostRecordRow,
@@ -95,7 +101,7 @@ export function buildCostRecordQuery(
  * 上一周期只用于环比，仅需要 5 个标量，因此不再把上一周期明细拉进内存。
  *
  * SQL 口径与 JS 聚合严格对齐：
- * - 抵扣行排除列表与 isDeductionItem 的 productName 回退分支一致（4 个名称）；
+ * - 抵扣行排除列表与 isDeductionItem 的 productName 回退分支一致（5 个名称）；
  * - goodsCost = Σ(售价 − 利润) × 数量，对应逐行 itemRevenue.subtract(itemProfit) 累加；
  * - orderCount 为区间内独立订单数，对应 seenOrderIds.size；
  * - 券面消费行不排除（金额侧计入），与 aggregateSales 一致；
@@ -122,9 +128,9 @@ async function fetchProfitPreviousTotals(
       costs.total_cost
     FROM (
       SELECT
-        COALESCE(SUM(soi.sale_price * soi.quantity), 0) AS revenue,
-        COALESCE(SUM(soi.profit * soi.quantity), 0) AS profit,
-        COALESCE(SUM((soi.sale_price - soi.profit) * soi.quantity), 0) AS goods_cost,
+        COALESCE(SUM(${SALES_ITEM_REVENUE_CENTS_SQL}), 0) AS revenue,
+        COALESCE(SUM(${SALES_ITEM_PROFIT_CENTS_SQL}), 0) AS profit,
+        COALESCE(SUM(${SALES_ITEM_GOODS_COST_CENTS_SQL}), 0) AS goods_cost,
         COUNT(DISTINCT so.id) AS order_count
       FROM sale_order_items soi
       INNER JOIN sale_orders so ON so.id = soi.order_id
@@ -133,7 +139,7 @@ async function fetchProfitPreviousTotals(
         AND so.date >= ${start}
         AND so.date <= ${end}
         AND sor.id IS NULL
-        AND soi.product_name NOT IN ('预付款', '预付抵扣', '续费抵扣', '自助下单抵扣')
+        AND ${SALES_ITEM_EXCLUDED_WHERE_SQL}
     ) sales
     CROSS JOIN (
       SELECT COALESCE(SUM(cr.amount), 0) AS total_cost

@@ -229,7 +229,7 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
     });
   });
 
-  it('餐饮券顾客自核销未履约显示「已核销，待商家录单」，空间券显示「已核销」', async () => {
+  it('顾客自核销未履约：餐饮显示「已核销，待商家录单」，空间显示「已核销，待商家开台」，已绑会话显示「已开台使用」', async () => {
     const catering = buildRow(13, {
       status: 'used',
       usage: 'scan_ordering',
@@ -248,9 +248,19 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
       usedScanOrderId: null,
       expiresAt: new Date('2026-12-31T00:00:00.000Z'),
     });
+    const spaceBound = buildRow(15, {
+      status: 'used',
+      usage: 'space',
+      verifyAt: null,
+      usedAt: new Date(1_761_200_000_000),
+      usedSessionId: 88,
+      usedScanOrderId: null,
+      expiresAt: new Date('2026-12-31T00:00:00.000Z'),
+    });
     prismaService.clubVoucherOrder.findMany.mockResolvedValue([
       catering,
       space,
+      spaceBound,
     ]);
 
     const result = await service.listVoucherOrders(buildContext(), {});
@@ -261,7 +271,11 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
     });
     expect(result.items[1]).toMatchObject({
       status: 'used',
-      statusLabel: '已核销',
+      statusLabel: '已核销，待商家开台',
+    });
+    expect(result.items[2]).toMatchObject({
+      status: 'used',
+      statusLabel: '已开台使用',
     });
   });
 
@@ -445,5 +459,224 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
         },
       ],
     });
+  });
+
+  it('列表按权威字段返回 packageKind：普通券 / 空间套餐 / 餐饮固定套餐', async () => {
+    prismaService.clubVoucherOrder.findMany.mockResolvedValue([
+      buildRow(20, {
+        usage: 'space',
+        packageVersionId: null,
+        packageVersion: null,
+      }),
+      buildRow(21, { usage: 'space', packageVersionId: 9, packageVersion: 2 }),
+      buildRow(22, { usage: 'scan_ordering', packageVersion: 1 }),
+    ]);
+
+    const result = await service.listVoucherOrders(buildContext(), {});
+
+    expect(result.items.map((item) => item.packageKind)).toEqual([
+      'none',
+      'space_fixed',
+      'catering_fixed',
+    ]);
+  });
+
+  it('空间套餐详情返回冻结规则/明细/适用类型，不返回餐饮明细与成本', async () => {
+    prismaService.clubVoucherOrder.findFirst.mockResolvedValue(
+      buildRow(16, {
+        usage: 'space',
+        packageVersionId: 9,
+        packageVersion: 2,
+        packageName: '欢聚套餐',
+        rightsDescription: '仅限小包/中包',
+        validDaysSnapshot: 30,
+        spacePolicy: 'included_minutes',
+        spaceIncludedMinutes: 180,
+        spaceHourlyRateFen: 6000,
+        spaceReferencePriceFen: 10000,
+        spaceUsageNotes: '整券一次核销',
+        spacePackageLines: [
+          {
+            kind: 'goods',
+            productId: 12,
+            productNameSnapshot: '嘉士伯',
+            unitSnapshot: '瓶',
+            categoryNameSnapshot: '啤酒',
+            imageUrlSnapshot: null,
+            quantityPerPack: 20,
+            purchaseQuantity: 2,
+            totalQuantity: 40,
+            unitOriginalPriceFen: 1200,
+            lineOriginalAmountFen: 48000,
+            serviceMinutes: null,
+            sortOrder: 0,
+          },
+          {
+            kind: 'service',
+            productId: null,
+            productNameSnapshot: '推拿',
+            unitSnapshot: '次',
+            categoryNameSnapshot: null,
+            imageUrlSnapshot: null,
+            quantityPerPack: 1,
+            purchaseQuantity: 2,
+            totalQuantity: 2,
+            unitOriginalPriceFen: 6000,
+            lineOriginalAmountFen: 12000,
+            serviceMinutes: 40,
+            sortOrder: 1,
+          },
+        ],
+        spacePackageSpaceTypes: [
+          { spaceTypeId: 3, spaceTypeNameSnapshot: '小包', sortOrder: 0 },
+        ],
+        usedSessionId: null,
+        usedScanOrderId: null,
+        usedScanOrder: null,
+        paymentChannel: 'balance',
+        usedStoreId: null,
+        refundAmountFen: null,
+        pointsDeductFen: 0,
+        pointsUsed: 0,
+        remark: null,
+        breakdownItems: null,
+      }),
+    );
+
+    const detail = await service.getVoucherOrderDetail(buildContext(), 'VO16');
+
+    expect(detail).toMatchObject({
+      usage: 'space',
+      packageKind: 'space_fixed',
+      statusLabel: '待使用',
+      packageVersion: 2,
+      packageName: '欢聚套餐',
+      rightsDescription: '仅限小包/中包',
+      validDaysSnapshot: 30,
+      spacePackage: {
+        spacePolicy: 'included_minutes',
+        spacePolicyLabel: '含时（超时另计）',
+        feeDescription: '本次开台含 180 分钟，超出部分按 ¥60.00/小时计费',
+        includedMinutes: 180,
+        hourlyRateFen: 6000,
+        referenceSpacePriceFen: 10000,
+        usageNotes: '整券一次核销',
+        applicableSpaceTypes: [{ spaceTypeId: '3', name: '小包' }],
+        lines: [
+          {
+            kind: 'goods',
+            productId: '12',
+            productName: '嘉士伯',
+            unit: '瓶',
+            categoryName: '啤酒',
+            quantityPerPack: 20,
+            purchaseQuantity: 2,
+            totalQuantity: 40,
+            unitPriceFen: 1200,
+            lineAmountFen: 48000,
+            sortOrder: 0,
+          },
+          {
+            kind: 'service',
+            productName: '推拿',
+            unit: '次',
+            quantityPerPack: 1,
+            purchaseQuantity: 2,
+            totalQuantity: 2,
+            unitPriceFen: 6000,
+            lineAmountFen: 12000,
+            serviceMinutes: 40,
+            sortOrder: 1,
+          },
+        ],
+        originalAmountFen: 40000,
+      },
+    });
+    expect(detail).not.toHaveProperty('packageItems');
+    expect(detail).not.toHaveProperty('usedSessionId');
+    expect(JSON.stringify(detail)).not.toContain('CostFen');
+    expect(JSON.stringify(detail)).not.toContain('commission');
+  });
+
+  it('空间套餐已绑定开台会话：详情返回 usedSessionId 与「已开台使用」', async () => {
+    prismaService.clubVoucherOrder.findFirst.mockResolvedValue(
+      buildRow(17, {
+        usage: 'space',
+        status: 'used',
+        packageVersionId: 9,
+        packageVersion: 2,
+        verifyAt: null,
+        usedAt: new Date(1_761_300_000_000),
+        usedSessionId: 88,
+        usedScanOrderId: null,
+        usedScanOrder: null,
+        spacePolicy: 'waived',
+        spaceIncludedMinutes: null,
+        spaceHourlyRateFen: null,
+        spaceReferencePriceFen: 0,
+        spaceUsageNotes: null,
+        spacePackageLines: [
+          {
+            kind: 'goods',
+            productId: 12,
+            productNameSnapshot: '嘉士伯',
+            unitSnapshot: '瓶',
+            categoryNameSnapshot: '啤酒',
+            imageUrlSnapshot: null,
+            quantityPerPack: 20,
+            purchaseQuantity: 1,
+            totalQuantity: 20,
+            unitOriginalPriceFen: 1200,
+            lineOriginalAmountFen: 24000,
+            serviceMinutes: null,
+            sortOrder: 0,
+          },
+        ],
+        spacePackageSpaceTypes: [],
+        paymentChannel: 'balance',
+        usedStoreId: null,
+        refundAmountFen: null,
+        pointsDeductFen: 0,
+        pointsUsed: 0,
+        remark: null,
+        breakdownItems: null,
+      }),
+    );
+
+    const detail = await service.getVoucherOrderDetail(buildContext(), 'VO17');
+
+    expect(detail).toMatchObject({
+      status: 'used',
+      statusLabel: '已开台使用',
+      usedSessionId: 88,
+      packageKind: 'space_fixed',
+    });
+  });
+
+  it('空间套餐订单快照缺失时详情报错，不静默降级为普通券', async () => {
+    prismaService.clubVoucherOrder.findFirst.mockResolvedValue(
+      buildRow(18, {
+        usage: 'space',
+        packageVersionId: 9,
+        packageVersion: 2,
+        spacePolicy: null,
+        spacePackageLines: [],
+        spacePackageSpaceTypes: [],
+        paymentChannel: 'balance',
+        usedStoreId: null,
+        usedSessionId: null,
+        usedScanOrderId: null,
+        usedScanOrder: null,
+        refundAmountFen: null,
+        pointsDeductFen: 0,
+        pointsUsed: 0,
+        remark: null,
+        breakdownItems: null,
+      }),
+    );
+
+    await expect(
+      service.getVoucherOrderDetail(buildContext(), 'VO18'),
+    ).rejects.toThrow('套餐内容信息异常，请联系门店处理');
   });
 });

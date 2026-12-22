@@ -1,9 +1,12 @@
 import { Logger } from '@nestjs/common';
 import {
   isGrouponVoucherItemName,
+  isSpacePackageConsumptionItemName,
+  SPACE_FEE_NAME_RE,
   toOptionalMediaText,
 } from '../../commerce/commerce.utils';
 import { Money, type MoneyDbCentsInput } from '../../../shared/money.utils';
+import { isSelfOrderDeductionName } from '../../commerce/sales-item-pairing.utils';
 import { BUSINESS_ANALYSIS_RANK_LIMIT } from './business-analysis.types';
 import type {
   AggregatedCategory,
@@ -87,9 +90,14 @@ export function buildSalesAggregation(input: {
   }
 
   for (const row of input.rankRows ?? []) {
-    // 券面消费行是券面金额的记账载体，不是真实商品：进榜会凭空多出一个「商品」。
-    // 金额侧（营业额 / 利润 / 日趋势）不在这里处理，SQL 已保留该行。
-    if (isGrouponVoucherItemName(row.productName, row.categoryName)) {
+    // 券面消费行 / 空间套餐父行 / 空间费用行是记账载体，不是真实商品：
+    // 进榜会凭空多出一个「商品」。金额侧（营业额 / 利润 / 日趋势）不在这里处理，SQL 已保留该行。
+    if (
+      isGrouponVoucherItemName(row.productName, row.categoryName) ||
+      isSpacePackageConsumptionItemName(row.productName, row.categoryName) ||
+      SPACE_FEE_NAME_RE.test(row.productName) ||
+      isSelfOrderDeductionName(row.productName)
+    ) {
       continue;
     }
 

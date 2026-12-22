@@ -491,7 +491,7 @@ describe('ScanOrdering → SaleOrder bridge (e2e, real database)', () => {
     expect(saleOrder.items[0].salePrice).toBe(2500);
     expect(saleOrder.items[0].profit).toBe(500);
 
-    const cashFlow = await prisma.financeCashFlowRecord.findUniqueOrThrow({
+    const cashFlow = await prisma.financeCashFlowRecord.findFirstOrThrow({
       where: { saleOrderId: saleOrder.id },
     });
     expect(cashFlow.direction).toBe('income');
@@ -587,7 +587,7 @@ describe('ScanOrdering → SaleOrder bridge (e2e, real database)', () => {
     );
     expect(sumSalePrice).toBe(saleOrder.totalRevenue);
 
-    const cashFlow = await prisma.financeCashFlowRecord.findUniqueOrThrow({
+    const cashFlow = await prisma.financeCashFlowRecord.findFirstOrThrow({
       where: { saleOrderId: saleOrder.id },
     });
     expect(cashFlow.amount).toBe(150);

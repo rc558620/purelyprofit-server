@@ -17,6 +17,7 @@ export interface ClubVoucherPackageSpecSnapshot {
 export interface ClubVoucherPackageItemSnapshot {
   menuProductId: number;
   menuProductName: string;
+  imageUrl: string | null;
   categoryName: string | null;
   basePriceFen: number;
   specExtraAmountFen: number;
@@ -64,6 +65,7 @@ export const loadCurrentVoucherPackageSnapshot = async (
         select: {
           menuProductId: true,
           menuProductNameSnapshot: true,
+          imageUrlSnapshot: true,
           categoryNameSnapshot: true,
           quantity: true,
           basePriceFen: true,
@@ -100,6 +102,7 @@ export const loadCurrentVoucherPackageSnapshot = async (
     items: record.items.map((item) => ({
       menuProductId: item.menuProductId,
       menuProductName: item.menuProductNameSnapshot,
+      imageUrl: item.imageUrlSnapshot,
       categoryName: item.categoryNameSnapshot,
       basePriceFen: item.basePriceFen,
       specExtraAmountFen: item.specExtraAmountFen,
@@ -174,7 +177,7 @@ export const buildVoucherPackageOrderItemCreates = (
       menuProductId: item.menuProductId,
       menuProductNameSnapshot: item.menuProductName,
       categoryNameSnapshot: item.categoryName,
-      imageUrlSnapshot: null,
+      imageUrlSnapshot: item.imageUrl,
       quantityPerPack: item.quantity,
       purchaseQuantity,
       totalQuantity,

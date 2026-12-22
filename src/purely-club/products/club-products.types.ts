@@ -31,11 +31,55 @@ export const clubProductPackageVersionSelect = {
   personCount: true,
   validDays: true,
   originalAmountFen: true,
+  // 非餐饮空间套餐规则与明细快照（C 端不读取成本/提成）
+  spacePolicy: true,
+  spaceIncludedMinutes: true,
+  spaceHourlyRateFen: true,
+  spaceReferencePriceFen: true,
+  spaceUsageNotes: true,
+  spaceLines: {
+    orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+    select: {
+      kind: true,
+      productId: true,
+      productNameSnapshot: true,
+      unitSnapshot: true,
+      categoryNameSnapshot: true,
+      imageUrlSnapshot: true,
+      specSignature: true,
+      quantityPerPack: true,
+      basePriceFen: true,
+      specExtraAmountFen: true,
+      unitPriceFen: true,
+      serviceMinutes: true,
+      lineAmountFen: true,
+      sortOrder: true,
+      specs: {
+        orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+        select: {
+          specOptionId: true,
+          specGroupNameSnapshot: true,
+          specOptionNameSnapshot: true,
+          extraPriceFen: true,
+          sortOrder: true,
+        },
+      },
+    },
+  },
+  spaceTypes: {
+    orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+    select: {
+      spaceTypeId: true,
+      spaceTypeNameSnapshot: true,
+      sortOrder: true,
+    },
+  },
   items: {
     orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
     select: {
       menuProductId: true,
       menuProductNameSnapshot: true,
+      imageUrlSnapshot: true,
       categoryNameSnapshot: true,
       quantity: true,
       basePriceFen: true,
@@ -100,6 +144,7 @@ export interface ClubProductPackageItemSpecRecord {
 export interface ClubProductPackageItemRecord {
   menuProductId: number;
   menuProductNameSnapshot: string;
+  imageUrlSnapshot: string | null;
   categoryNameSnapshot: string | null;
   quantity: number;
   basePriceFen: number;
@@ -108,6 +153,39 @@ export interface ClubProductPackageItemRecord {
   lineAmountFen: number;
   sortOrder: number;
   specs: ClubProductPackageItemSpecRecord[];
+}
+
+export interface ClubProductSpacePackageLineSpecRecord {
+  specOptionId: number;
+  specGroupNameSnapshot: string | null;
+  specOptionNameSnapshot: string;
+  extraPriceFen: number;
+  sortOrder: number;
+}
+
+export interface ClubProductSpacePackageLineRecord {
+  /** 行类型原始值：goods / service（展示前归一化） */
+  kind: string;
+  productId: number | null;
+  productNameSnapshot: string;
+  unitSnapshot: string | null;
+  categoryNameSnapshot: string | null;
+  imageUrlSnapshot: string | null;
+  specSignature?: string;
+  quantityPerPack: number;
+  basePriceFen?: number;
+  specExtraAmountFen?: number;
+  unitPriceFen: number;
+  serviceMinutes: number | null;
+  lineAmountFen: number;
+  sortOrder: number;
+  specs?: ClubProductSpacePackageLineSpecRecord[];
+}
+
+export interface ClubProductSpacePackageTypeRecord {
+  spaceTypeId: number;
+  spaceTypeNameSnapshot: string;
+  sortOrder: number;
 }
 
 export interface ClubProductPackageVersionRecord {
@@ -120,6 +198,14 @@ export interface ClubProductPackageVersionRecord {
   validDays: number | null;
   originalAmountFen: number;
   items: ClubProductPackageItemRecord[];
+  /** 空间套餐规则与明细（餐饮版本为空） */
+  spacePolicy?: string | null;
+  spaceIncludedMinutes?: number | null;
+  spaceHourlyRateFen?: number | null;
+  spaceReferencePriceFen?: number | null;
+  spaceUsageNotes?: string | null;
+  spaceLines?: ClubProductSpacePackageLineRecord[];
+  spaceTypes?: ClubProductSpacePackageTypeRecord[];
 }
 
 export interface ClubProductRecord {
@@ -142,7 +228,7 @@ export interface ClubProductRecord {
   usage?: 'space' | 'scan_ordering';
   /** 当前套餐模板版本号 */
   packageVersion?: number;
-  /** 当前套餐模板版本快照（仅餐饮固定套餐） */
+  /** 当前套餐模板版本快照（餐饮固定套餐/空间套餐） */
   packageVersions?: ClubProductPackageVersionRecord[];
   /** 是否展示「限时团购」标签（商家开关，默认展示） */
   showGroupBuyTag: boolean;

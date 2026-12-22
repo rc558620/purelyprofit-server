@@ -43,6 +43,12 @@ import type {
 import { ListMarketingProductsQueryDto } from './dto/marketing-product-query.dto';
 import type { ToggleMarketingProductDto } from './dto/marketing-product-toggle.dto';
 import { MarketingProductsFacadeService } from './marketing.service';
+import { MarketingProductSpacePackageInputDto } from './dto/marketing-product-space-package.dto';
+import {
+  SpacePackageOptionsQueryDto,
+  type SpacePackageOptionsResponseDto,
+  type SpacePackageQuoteResponseDto,
+} from './dto/marketing-product-space-package.dto';
 
 @ApiTags('营销中心')
 @ApiBearerAuth()
@@ -95,6 +101,44 @@ export class MarketingProductsController {
     @Body() dto: CalculateTimingPriceDto,
   ): CalculateTimingPriceResponseDto {
     return this.marketingProductsFacadeService.calculateTimingPrice(dto);
+  }
+
+  @Get('space-package/options')
+  @RequirePermissions('marketing:view')
+  @ApiOperation({
+    summary: '空间套餐配置可选项（商品/提成服务/空间类型/可用空间）',
+  })
+  @ApiOkResponse({ type: Object })
+  getSpacePackageOptions(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: SpacePackageOptionsQueryDto,
+  ): Promise<SpacePackageOptionsResponseDto> {
+    return this.marketingProductsFacadeService.getSpacePackageOptions(
+      user,
+      query.storeId ?? undefined,
+      query,
+    );
+  }
+
+  @Post('space-package/quote')
+  @RequireBusinessMode('general')
+  @RequirePermissions('marketing:view')
+  @ApiOperation({
+    summary: '空间套餐只读报价',
+    description:
+      '校验空间套餐入参并按当前门店商品/服务/空间数据返回每份参考原价合计（单位：分）',
+  })
+  @ApiOkResponse({ type: Object })
+  quoteSpacePackage(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: MarketingProductSpacePackageInputDto,
+    @Query('storeId', new ParseIntPipe({ optional: true })) storeId?: number,
+  ): Promise<SpacePackageQuoteResponseDto> {
+    return this.marketingProductsFacadeService.quoteSpacePackage(
+      user,
+      storeId,
+      dto,
+    );
   }
 
   @Patch(':id')

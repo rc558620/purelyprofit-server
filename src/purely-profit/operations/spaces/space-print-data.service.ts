@@ -147,6 +147,18 @@ export class SpacePrintDataService {
               },
               orderBy: { sortOrder: 'asc' },
             },
+            packageItems: {
+              select: {
+                id: true,
+                kind: true,
+                productNameSnapshot: true,
+                unitSnapshot: true,
+                specsSnapshot: true,
+                totalQuantity: true,
+                sortOrder: true,
+              },
+              orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+            },
           },
         },
       },

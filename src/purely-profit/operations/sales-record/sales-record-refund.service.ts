@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { FinanceCashFlowPayment, Prisma } from '@prisma/client';
 import {
   sumNetPayableCents,
@@ -23,6 +23,9 @@ export class SalesRecordRefundService {
         storeId: true,
         paymentMethod: true,
         refund: { select: { id: true } },
+        spaceSession: {
+          select: { voucherOrderId: true, packageSpacePolicy: true },
+        },
         items: {
           select: {
             productName: true,
@@ -34,6 +37,15 @@ export class SalesRecordRefundService {
       },
     });
     if (saleOrder.refund) return;
+    // 已履约空间套餐：本期不新增已履约整券撤销/按行部分退款；整单退款会误伤线上券款与套餐实物
+    if (
+      saleOrder.spaceSession?.voucherOrderId != null ||
+      saleOrder.spaceSession?.packageSpacePolicy != null
+    ) {
+      throw new ConflictException(
+        '已履约空间套餐的销售单不可整单退款，请联系平台人工售后处理',
+      );
+    }
 
     // 退款金额必须是「客人实付净额」而不是营业额：
     // sale_orders.total_revenue 是营业额口径（纯消费券单已把券面计入），

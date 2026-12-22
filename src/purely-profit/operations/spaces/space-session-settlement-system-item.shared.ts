@@ -2,6 +2,9 @@ import { Money } from '../../../shared/money.utils';
 import {
   GROUPON_VOUCHER_CATEGORY_NAME,
   GROUPON_VOUCHER_ITEM_SUFFIX,
+  PACKAGE_CONSUMPTION_CATEGORY_NAME,
+  PACKAGE_CONSUMPTION_ITEM_SUFFIX,
+  PACKAGE_PAID_PRODUCT_NAME,
   SELF_ORDER_DEDUCTION_PRODUCT_ID,
 } from '../../commerce/commerce.utils';
 import type { SpaceSessionItemRecord } from './space-sessions.types';
@@ -11,6 +14,12 @@ export const SYS_TIME_BILLING_PRODUCT_ID = 'SYS_TIME_BILLING';
 export const SYS_RENEW_DEDUCTION_PRODUCT_ID = 'SYS_RENEW_DEDUCTION';
 export const SYS_PREPAID_DEDUCTION_PRODUCT_ID = 'SYS_PREPAID_DEDUCTION';
 export const SYS_EMPTY_SETTLEMENT_PRODUCT_ID = 'SYS_EMPTY_SETTLEMENT';
+/** 空间套餐消费父行：承载套餐真实已付与整包成本（仅展示/记账载体） */
+export const SYS_PACKAGE_CONSUMPTION_PRODUCT_ID = 'SYS_PACKAGE_CONSUMPTION';
+/** 空间套餐已付抵扣行：与消费父行等额反号，只结清套餐在线已付 */
+export const SYS_PACKAGE_PAID_PRODUCT_ID = 'SYS_PACKAGE_PAID';
+/** 空间套餐空间费用行：含时超时/另计空间费（正数营收，不计件数） */
+export const SYS_PACKAGE_SPACE_FEE_PRODUCT_ID = 'SYS_PACKAGE_SPACE_FEE';
 
 /**
  * 会员卡抵扣行（结账时用持卡权益核销台位费）。
@@ -46,6 +55,11 @@ export const GROUPON_VOUCHER_FALLBACK_PRODUCT_NAME = '团购券';
 // 读取侧判定（isGrouponVoucherItemName / isNonQuantitySalesRecordRow）依赖同两个
 // 常量，两处各写一份会产生口径漂移，导致「写了但读不出来」。
 export { GROUPON_VOUCHER_CATEGORY_NAME, GROUPON_VOUCHER_ITEM_SUFFIX };
+export {
+  PACKAGE_CONSUMPTION_CATEGORY_NAME,
+  PACKAGE_CONSUMPTION_ITEM_SUFFIX,
+  PACKAGE_PAID_PRODUCT_NAME,
+};
 
 /**
  * SpaceSessionItem.sourceType 标记：会员自助下单且已在线支付。
@@ -60,6 +74,8 @@ const isSpaceSessionDeductionItem = (productId: string): boolean =>
   productId === SYS_RENEW_DEDUCTION_PRODUCT_ID ||
   productId === SYS_PREPAID_DEDUCTION_PRODUCT_ID ||
   productId === SELF_ORDER_DEDUCTION_PRODUCT_ID ||
+  // 空间套餐已付：只结清套餐在线已付，等价于一笔「已支付」，不进营收净额
+  productId === SYS_PACKAGE_PAID_PRODUCT_ID ||
   // be-06：会员卡抵扣台位费，等价于一笔「已支付」，必须进抵扣集合
   productId === SYS_CARD_DEDUCTION_PRODUCT_ID;
 
@@ -79,7 +95,10 @@ export const isNonQuantitySystemItem = (productId: string): boolean =>
   productId === SYS_TIME_BILLING_PRODUCT_ID ||
   productId === SYS_EMPTY_SETTLEMENT_PRODUCT_ID ||
   // 券面消费行不是真实商品销量，只是券面金额的记账载体
-  productId === SYS_GROUPON_VOUCHER_PRODUCT_ID;
+  productId === SYS_GROUPON_VOUCHER_PRODUCT_ID ||
+  // 套餐消费父行 / 空间费用行同样只是记账载体，不计真实商品销量
+  productId === SYS_PACKAGE_CONSUMPTION_PRODUCT_ID ||
+  productId === SYS_PACKAGE_SPACE_FEE_PRODUCT_ID;
 
 /**
  * 自助下单已支付商品抵扣合计（Money，全程分单位运算）。

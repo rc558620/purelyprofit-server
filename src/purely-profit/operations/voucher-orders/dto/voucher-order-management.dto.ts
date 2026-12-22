@@ -13,6 +13,7 @@ import {
   Min,
 } from 'class-validator';
 import { transformOptionalKeyword } from '../../../stores/dto/store-response.dto';
+import { VoucherOrderSpacePackageSummaryDto } from './voucher-order-space-package-summary.dto';
 
 /** 团购券订单状态筛选（all=全部；其余与订单状态枚举一致） */
 export enum VoucherOrderStatusFilter {
@@ -150,6 +151,22 @@ export class VoucherOrderListItemDto {
   /** 餐饮套餐名称快照（非餐饮/历史券为 null） */
   @ApiProperty({ description: '餐饮套餐名称快照', nullable: true })
   packageName!: string | null;
+
+  /** 套餐类型：none=普通券 / space_fixed=非餐饮空间套餐 / catering_fixed=餐饮固定套餐 */
+  @ApiProperty({
+    description:
+      '套餐类型：none=普通券 / space_fixed=非餐饮空间套餐 / catering_fixed=餐饮固定套餐',
+    enum: ['none', 'space_fixed', 'catering_fixed'],
+  })
+  packageKind!: 'none' | 'space_fixed' | 'catering_fixed';
+
+  /** 空间套餐摘要（仅 space_fixed 返回；非空间套餐为 null） */
+  @ApiPropertyOptional({
+    type: VoucherOrderSpacePackageSummaryDto,
+    nullable: true,
+    description: '空间套餐摘要（内容摘要/空间规则/适用空间限制）',
+  })
+  spacePackage!: VoucherOrderSpacePackageSummaryDto | null;
 
   /**
    * 餐饮券顾客已自核销、店员尚未录单（未绑定扫码点餐单）：

@@ -362,6 +362,42 @@ describe('SalesRecordItemPreparationService', () => {
     ).rejects.toThrow('商品【雪碧】库存不足');
   });
 
+  it('preserveCallerPrices 时手动/系统行保留调用方利润（空间套餐父行成本口径）', async () => {
+    prismaService.product.findMany.mockResolvedValue([]);
+
+    await expect(
+      service.prepareItems(
+        18,
+        {
+          items: [
+            {
+              productId: 'SYS_PACKAGE_CONSUMPTION',
+              productName: '欢聚套餐（团购套餐）',
+              categoryName: '团购套餐',
+              salePrice: 398,
+              profit: 278,
+              quantity: 1,
+            },
+          ],
+          paymentMethod: 'cash',
+          calcMode: 'business',
+        },
+        { preserveCallerPrices: true },
+      ),
+    ).resolves.toEqual([
+      {
+        productId: null,
+        productName: '欢聚套餐（团购套餐）',
+        categoryName: '团购套餐',
+        salePrice: Money.fromInputYuan(398),
+        profit: Money.fromInputYuan(278),
+        quantity: 1,
+        countsTowardTotalQuantity: true,
+        systemProductId: 'SYS_PACKAGE_CONSUMPTION',
+      },
+    ]);
+  });
+
   it('prepareItems 在 preserveCallerPrices 时保留调用方传入的价格而非商品目录价格', async () => {
     prismaService.product.findMany.mockResolvedValue([
       {

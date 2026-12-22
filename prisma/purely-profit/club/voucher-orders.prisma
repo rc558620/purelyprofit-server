@@ -39,6 +39,18 @@ model ClubVoucherOrder {
   validDaysSnapshot          Int?                            @map("valid_days_snapshot")
   /// 冻结的定价依据快照（售价/划线价/成本价/折扣/积分抵扣等）
   pricingBasisSnapshot       Json?                           @map("pricing_basis_snapshot")
+  /// 非餐饮空间套餐冻结的空间规则（普通券/餐饮券为空）
+  spacePolicy                String?                         @map("space_policy") @db.VarChar(32)
+  /// 空间套餐冻结的包含分钟数
+  spaceIncludedMinutes       Int?                            @map("space_included_minutes")
+  /// 空间套餐冻结的超时/另计小时费率（分/小时）
+  spaceHourlyRateFen         Int?                            @map("space_hourly_rate_fen")
+  /// 空间套餐冻结的空间参考原价（分，仅展示）
+  spaceReferencePriceFen     Int?                            @map("space_reference_price_fen")
+  /// 空间套餐冻结的整单成本（分，仅商品行成本汇总，核销时只计一次）
+  spacePackageCostFen        Int?                            @map("space_package_cost_fen")
+  /// 空间套餐到店使用说明快照
+  spaceUsageNotes            String?                         @map("space_usage_notes") @db.Text
   /// 购买数量
   quantity                   Int                             @default(1)
   /// 建单时已原子预留（已从商品库存扣减）的数量。
@@ -137,6 +149,12 @@ model ClubVoucherOrder {
   usedScanOrder              ScanOrders?                     @relation("ClubVoucherOrderRedeemedScanOrder", fields: [usedScanOrderId], references: [id], onDelete: Restrict)
   /// 购券时冻结的套餐明细快照（按购买份数展开所需，不随菜单/模板变化）
   packageItems               ClubVoucherOrderPackageItem[]
+  /// 非餐饮空间套餐冻结明细（与餐饮 packageItems 互斥）
+  spacePackageLines          ClubVoucherOrderSpacePackageLine[]
+  /// 非餐饮空间套餐冻结适用空间类型
+  spacePackageSpaceTypes     ClubVoucherOrderSpacePackageSpaceType[]
+  /// 绑定本券的空间会话（一券一会话由空间会话侧唯一约束兜底）
+  spaceSession               SpaceSession?                 @relation("SpaceSessionVoucherOrder")
   /// 撤销核销/履约退回的审计历史
   redemptionRevocations      ClubVoucherOrderRevocation[]
   /// 核销后出餐桥接生成的销售记录
@@ -146,6 +164,8 @@ model ClubVoucherOrder {
   @@unique([userId, idempotencyKey])
   /// 一笔扫码点餐单最多绑定一张券（MySQL/PG 唯一索引允许多个 NULL）
   @@unique([usedScanOrderId], map: "uq_club_voucher_orders_used_scan_order_id")
+  /// 一券一会话：已绑定会话的券不可再次绑定（唯一索引允许多个 NULL）
+  @@unique([usedSessionId], map: "uq_club_voucher_orders_used_session_id")
   @@index([storeId, status, createdAt(sort: Desc)])
   /// 商家端列表按用途分流（餐饮 scan_ordering / 非餐饮 space）
   @@index([storeId, usage, status, createdAt(sort: Desc)], map: "club_voucher_orders_store_usage_status_created_idx")
@@ -155,7 +175,6 @@ model ClubVoucherOrder {
   /// 既有 (user_id, status, created_at) 在 status 为范围谓词（!= 'unpaid'）时无法保证
   /// createdAt 有序，且缺 id 兜底，深页会退化为「取出该用户全部订单再排序」。
   @@index([userId, createdAt(sort: Desc), id(sort: Desc)], map: "club_voucher_orders_user_created_id_idx")
-  @@index([usedSessionId])
   /// C 端券订单过期翻转定时任务：WHERE status='pending' AND expires_at < now 的全局扫描。
   /// 既有 (store_id, status, expires_at) 前导列是门店，无法服务跨门店的全局扫描；
   /// 谓词排除没有有效期的未支付草稿，索引体积与写放大都收敛在已支付订单。
@@ -296,4 +315,80 @@ enum ClubVoucherOrderStatus {
   used
   refunded
   expired
+}
+
+/// 非餐饮空间套餐购券冻结行：每行对应一份套餐内的一个商品或服务项目
+model ClubVoucherOrderSpacePackageLine {
+  id                            Int                        @id @default(autoincrement())
+  voucherOrderId                Int                        @map("voucher_order_id")
+  /// 行类型：goods=实物商品 / service=服务项目
+  kind                          String                     @db.VarChar(16)
+  /// 实物商品 ID 快照（弱引用，不随商品硬删失效）
+  productId                     Int?                       @map("product_id")
+  productNameSnapshot           String                     @map("product_name_snapshot") @db.VarChar(100)
+  unitSnapshot                  String?                    @map("unit_snapshot") @db.VarChar(20)
+  categoryNameSnapshot          String?                    @map("category_name_snapshot") @db.VarChar(100)
+  imageUrlSnapshot              String?                    @map("image_url_snapshot") @db.VarChar(500)
+  /// 规范化规格签名快照（规格选项 ID 升序逗号拼接，无规格为空串）
+  specSignature                 String                     @default("") @map("spec_signature") @db.VarChar(128)
+  /// 每份套餐数量（单份口径，不乘购买份数）
+  quantityPerPack               Int                        @map("quantity_per_pack")
+  /// 购买份数（与订单 quantity 一致）
+  purchaseQuantity              Int                        @map("purchase_quantity")
+  /// 展开总量 = quantityPerPack × purchaseQuantity
+  totalQuantity                 Int                        @map("total_quantity")
+  /// 商品基础单价快照（分，不含规格加价；服务行等于参考单价）
+  basePriceFen                  Int                        @default(0) @map("base_price_fen")
+  /// 规格加价合计快照（分；无规格为 0）
+  specExtraAmountFen            Int                        @default(0) @map("spec_extra_amount_fen")
+  /// 单位参考原价快照（分，含规格加价）
+  unitOriginalPriceFen          Int                        @map("unit_original_price_fen")
+  /// 单位成本快照（分，仅商品行；缺失为 null）
+  unitCostFen                   Int?                       @map("unit_cost_fen")
+  /// 展开总参考原价快照（分 = unitOriginalPriceFen × totalQuantity）
+  lineOriginalAmountFen         Int                        @map("line_original_amount_fen")
+  /// 单次服务参考分钟（仅服务行）
+  serviceMinutes                Int?                       @map("service_minutes")
+  /// 关联提成服务 ID 快照（可选）
+  commissionServiceId           Int?                       @map("commission_service_id")
+  commissionServiceNameSnapshot String?                    @map("commission_service_name_snapshot") @db.VarChar(100)
+  sortOrder                     Int                        @default(0) @map("sort_order")
+  createdAt                     DateTime                   @default(now()) @map("created_at")
+  voucherOrder                  ClubVoucherOrder           @relation(fields: [voucherOrderId], references: [id], onDelete: Cascade)
+  sessionPackageItems           SpaceSessionPackageItem[]
+  specs                         ClubVoucherOrderSpacePackageLineSpec[]
+
+  @@index([voucherOrderId, sortOrder], map: "idx_club_voucher_order_space_lines_order_sort")
+  @@index([productId], map: "idx_club_voucher_order_space_lines_product")
+  @@map("club_voucher_order_space_package_lines")
+}
+
+/// 非餐饮空间套餐购券冻结规格快照（只存 ID/名称/加价，不依赖现售规格）
+model ClubVoucherOrderSpacePackageLineSpec {
+  id                     Int                              @id @default(autoincrement())
+  orderSpaceLineId       Int                              @map("order_space_line_id")
+  specOptionId           Int                              @map("spec_option_id")
+  specGroupNameSnapshot  String?                          @map("spec_group_name_snapshot") @db.VarChar(100)
+  specOptionNameSnapshot String                           @map("spec_option_name_snapshot") @db.VarChar(100)
+  extraPriceFen          Int                              @default(0) @map("extra_price_fen")
+  sortOrder              Int                              @default(0) @map("sort_order")
+  createdAt              DateTime                         @default(now()) @map("created_at")
+  orderSpaceLine         ClubVoucherOrderSpacePackageLine @relation(fields: [orderSpaceLineId], references: [id], onDelete: Cascade)
+
+  @@index([orderSpaceLineId, sortOrder], map: "idx_club_voucher_order_space_line_specs_line_sort")
+  @@map("club_voucher_order_space_package_line_specs")
+}
+
+/// 非餐饮空间套餐购券冻结适用空间类型（空集合表示本店全部空间类型可用）
+model ClubVoucherOrderSpacePackageSpaceType {
+  id                    Int               @id @default(autoincrement())
+  voucherOrderId        Int               @map("voucher_order_id")
+  spaceTypeId           Int               @map("space_type_id")
+  spaceTypeNameSnapshot String            @map("space_type_name_snapshot") @db.VarChar(100)
+  sortOrder             Int               @default(0) @map("sort_order")
+  createdAt             DateTime          @default(now()) @map("created_at")
+  voucherOrder          ClubVoucherOrder @relation(fields: [voucherOrderId], references: [id], onDelete: Cascade)
+
+  @@unique([voucherOrderId, spaceTypeId], map: "uq_club_voucher_order_space_types_order_type")
+  @@map("club_voucher_order_space_package_space_types")
 }

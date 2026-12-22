@@ -184,6 +184,9 @@ export class SpaceTypesService {
     });
 
     if (!plan) {
+      if (scene === 'delete') {
+        await this.assertSpaceTypeNotReferencedByPackages(storeId, type);
+      }
       return;
     }
 
@@ -196,6 +199,44 @@ export class SpaceTypesService {
     throw new ConflictException(
       `空间类型「${type.name}」已被会员卡「${plan.name}」${reference}，${suffix}`,
     );
+  }
+
+  /**
+   * 空间团购套餐引用保护：
+   * - 仍有套餐模板版本限定该空间类型 → 禁止硬删，避免历史模板/已售券把引用指向同名新实体；
+   * - 仍有未履约（待使用/未开台）的空间套餐券单限定该类型 → 禁止删除。
+   */
+  private async assertSpaceTypeNotReferencedByPackages(
+    storeId: number,
+    type: { id: number; name: string },
+  ): Promise<void> {
+    const templateRef =
+      await this.prisma.marketingProductSpacePackageSpaceType.findFirst({
+        where: { spaceTypeId: type.id, version: { product: { storeId } } },
+        select: { id: true },
+      });
+    if (templateRef) {
+      throw new ConflictException(
+        `空间类型「${type.name}」已被团购套餐模板引用，请先调整套餐的适用空间类型后再删除`,
+      );
+    }
+    const pendingOrderRef =
+      await this.prisma.clubVoucherOrderSpacePackageSpaceType.findFirst({
+        where: {
+          spaceTypeId: type.id,
+          voucherOrder: {
+            storeId,
+            status: { in: ['pending', 'used'] },
+            usedSessionId: null,
+          },
+        },
+        select: { id: true },
+      });
+    if (pendingOrderRef) {
+      throw new ConflictException(
+        `空间类型「${type.name}」仍有未核销的空间团购套餐券单引用，暂不可删除`,
+      );
+    }
   }
 
   async updateSpaceType(

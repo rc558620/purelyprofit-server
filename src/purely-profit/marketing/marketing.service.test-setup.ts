@@ -25,6 +25,8 @@ import { MarketingPointsRecordsService } from './marketing-points-records.servic
 import { MarketingProductCategoriesService } from './marketing-product-categories.service';
 import { MarketingProductsCateringService } from './marketing-products-catering.service';
 import { MarketingProductsService } from './marketing-products.service';
+import { MarketingProductsSpaceService } from './marketing-products-space.service';
+import { MarketingSpacePackageService } from './marketing-space-package.service';
 import { StoreBusinessCapabilityService } from '../stores/store-business-capability.service';
 import { MarketingPromotionsService } from './marketing-promotions.service';
 import { MarketingRechargesService } from './marketing-recharges.service';
@@ -401,6 +403,22 @@ export async function createMarketingServiceTestingContext(): Promise<MarketingS
           createCateringProduct: jest.fn(),
           updateCateringProduct: jest.fn(),
           assertCateringProductListable: jest.fn().mockResolvedValue(undefined),
+        },
+      },
+      {
+        provide: MarketingSpacePackageService,
+        useValue: {
+          getSpacePackageOptions: jest.fn(),
+          quoteSpacePackage: jest.fn(),
+          assertSpaceProductListable: jest.fn().mockResolvedValue(undefined),
+        },
+      },
+      {
+        provide: MarketingProductsSpaceService,
+        useValue: {
+          createSpaceProduct: jest.fn(),
+          updateSpaceProduct: jest.fn(),
+          assertSpaceProductListable: jest.fn().mockResolvedValue(undefined),
         },
       },
       {

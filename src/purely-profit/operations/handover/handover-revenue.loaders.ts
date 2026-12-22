@@ -7,6 +7,7 @@ import {
 } from '@prisma/client';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import { Money, type MoneyDbCentsInput } from '../../../shared/money.utils';
+import { SELF_ORDER_DEDUCTION_PRODUCT_ID } from '../../commerce/commerce.sales-item.utils';
 import type { ShiftDateRange } from './handover.shared';
 import {
   SALE_ORDER_REFUND_SELECT,
@@ -34,9 +35,9 @@ export type SaleOrderRevenueSum = Prisma.GetSaleOrderAggregateType<{
   _sum: { totalRevenue: true };
 }>;
 
-/** SpaceSession 消费聚合结果（_sum.timeCost / _sum.itemsCost，单位：分） */
+/** SpaceSession 消费聚合结果（_sum.timeCost / _sum.itemsCost / _sum.packagePaidAmountFen，单位：分） */
 export type SpaceSessionRevenueSum = Prisma.GetSpaceSessionAggregateType<{
-  _sum: { timeCost: true; itemsCost: true };
+  _sum: { timeCost: true; itemsCost: true; packagePaidAmountFen: true };
 }>;
 
 /** 现金流水金额聚合结果（_sum.amount，单位：分） */
@@ -67,7 +68,7 @@ export const loadAdditionalRevenueSum = (
     _sum: { totalRevenue: true },
   });
 
-/** 空间会话消费收入（已结账会话的 timeCost + itemsCost） */
+/** 空间会话消费收入（已结账会话的 timeCost + itemsCost + 空间套餐已付） */
 export const loadSpaceRevenueSum = (
   prisma: PrismaService,
   storeId: number,
@@ -82,8 +83,34 @@ export const loadSpaceRevenueSum = (
         lte: shiftRange.endAt,
       },
     },
-    _sum: { timeCost: true, itemsCost: true },
+    _sum: { timeCost: true, itemsCost: true, packagePaidAmountFen: true },
   });
+
+/**
+ * 班次内已结账空间会话的「自助下单已在线支付」抵扣合计（DB 分）。
+ * itemsCost 包含该部分，交班空间营收需扣除后与销售单口径一致（已在线支付部分不再计一次）。
+ */
+export const loadSpaceSelfOrderDeductionSum = async (
+  prisma: PrismaService,
+  storeId: number,
+  shiftRange: ShiftDateRange,
+): Promise<number> => {
+  const rows = await prisma.$queryRaw<Array<{ total: bigint | null }>>`
+    SELECT COALESCE(SUM(si.sale_price * si.quantity), 0)::bigint AS total
+    FROM space_session_items si
+    INNER JOIN space_sessions ss ON ss.id = si.session_id
+    WHERE ss.store_id = ${storeId}
+      AND ss.status::text = ${SpaceSessionStatus.settled}::text
+      AND ss.end_time IS NOT NULL
+      AND ss.end_time >= ${shiftRange.startAt}
+      AND ss.end_time <= ${shiftRange.endAt}
+      AND si.product_id = ${SELF_ORDER_DEDUCTION_PRODUCT_ID}
+  `;
+  if (!Array.isArray(rows)) {
+    return 0;
+  }
+  return Number(rows[0]?.total ?? 0);
+};
 
 /** 扫码点餐订单（purelyClub 下单）收入：餐饮账号下计入 spaceRevenue（扫码点餐指标） */
 export const loadScanOrderingRevenueSum = (
@@ -145,7 +172,10 @@ export const loadSettledSpaceSessions = (
   });
 
 /**
- * 空间管理营收（DB 分）= Σ(已结账会话 timeCost + itemsCost)。
+ * 空间管理营收（DB 分）= Σ(已结账会话 timeCost + itemsCost + 空间套餐已付)。
+ *
+ * 空间套餐：timeCost 为超时/另计空间费、itemsCost 为额外加购、packagePaidAmountFen
+ * 为券单真实已付（含 0 元）——套餐按实际已付计入本班营业额一次。
  *
  * loadSettledSpaceSessions 的 where（storeId + status=settled + endTime 区间）
  * 与原 spaceSession.aggregate 完全一致，行数据即同一集合的唯一事实来源：
@@ -158,14 +188,25 @@ export const sumSettledSpaceRevenueDbCents = (
   settledSpaceSessions: readonly {
     timeCost: MoneyDbCentsInput | null;
     itemsCost: MoneyDbCentsInput | null;
+    packagePaidAmountFen?: MoneyDbCentsInput | null;
+    /** 结账落库的自助下单抵扣行（已在线支付商品，itemsCost 已含，需扣除计收支口径） */
+    sessionItems?: ReadonlyArray<{
+      salePrice: MoneyDbCentsInput;
+      quantity: number;
+    }>;
   }[],
 ): number =>
   Money.sum(
-    settledSpaceSessions.map((session) =>
-      Money.fromDbCents(session.timeCost ?? 0).add(
-        Money.fromDbCents(session.itemsCost ?? 0),
-      ),
-    ),
+    settledSpaceSessions.map((session) => {
+      const selfOrderDeductionCents = (session.sessionItems ?? []).reduce(
+        (sum, item) => sum + Math.abs(Number(item.salePrice)) * item.quantity,
+        0,
+      );
+      return Money.fromDbCents(session.timeCost ?? 0)
+        .add(Money.fromDbCents(session.itemsCost ?? 0))
+        .add(Money.fromDbCents(session.packagePaidAmountFen ?? 0))
+        .subtract(Money.fromDbCents(selfOrderDeductionCents));
+    }),
   ).toDbCents();
 
 /**

@@ -36,6 +36,8 @@ export interface LivePreviewAmounts {
   selfOrderDeduction: number;
   /** 开台团购券券面金额（元），仅纯消费模式且开台用券时 > 0 */
   voucherConsumption: number;
+  /** 空间套餐真实已付金额（元），仅套餐会话 > 0；只计入营业额口径，不抵现场应收 */
+  packageConsumption: number;
   totalAmount: number;
   timeFeeMode?: string;
   countdownFeeMode?: string;
@@ -51,6 +53,8 @@ export interface LivePreviewTarget {
   startTime: Date;
   /** 与结账口径同源；当前不参与分键，券码变更由门店 pattern 失效兜底 */
   prepaidVoucherCode: string | null;
+  /** 绑定空间套餐券单 ID：非空时按套餐毫秒口径实时计算，不走分钟桶缓存 */
+  voucherOrderId: number | null;
 }
 
 /** 缓存未命中路径所需的完整会话行（含 items / renewRecords） */
@@ -110,6 +114,7 @@ export async function findLivePreviewTarget(
       startTime: true,
       status: true,
       prepaidVoucherCode: true,
+      voucherOrderId: true,
     },
   });
 
@@ -133,6 +138,7 @@ export async function buildLivePreviewAmounts(
   prisma: PrismaService,
   session: LivePreviewSettlementRow,
   bucket: number,
+  checkoutAtOverrideMs?: number,
 ): Promise<LivePreviewAmounts> {
   const items = mapSessionItemRows(session.sessionItems);
   const renewRecords = mapRenewRecordRows(session.sessionRenewRecords);
@@ -146,10 +152,9 @@ export async function buildLivePreviewAmounts(
 
   const settlement = buildSpaceSessionSettlementMoney({
     session,
-    checkoutAt: resolveLivePreviewCheckoutAt(
-      session.startTime.getTime(),
-      bucket,
-    ),
+    checkoutAt:
+      checkoutAtOverrideMs ??
+      resolveLivePreviewCheckoutAt(session.startTime.getTime(), bucket),
     payload: {},
     items,
     renewRecords,
@@ -166,6 +171,7 @@ export async function buildLivePreviewAmounts(
     prepaidDeduction: settlement.prepaidDeductionMoney.toOutputYuan(),
     selfOrderDeduction: settlement.selfOrderDeductionMoney.toOutputYuan(),
     voucherConsumption: settlement.voucherConsumptionMoney.toOutputYuan(),
+    packageConsumption: settlement.packageConsumptionMoney.toOutputYuan(),
     totalAmount: settlement.totalAmountMoney.toOutputYuan(),
     ...(settlement.timeFeeMode ? { timeFeeMode: settlement.timeFeeMode } : {}),
     ...(settlement.countdownFeeMode

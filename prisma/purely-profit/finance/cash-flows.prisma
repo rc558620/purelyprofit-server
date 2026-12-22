@@ -1,7 +1,8 @@
 model FinanceCashFlowRecord {
   id                Int                      @id @default(autoincrement())
   storeId           Int                      @map("store_id")
-  saleOrderId       Int?                     @unique @map("sale_order_id")
+  /// 一笔销售单可对应多条现金流（如空间套餐：套餐已付按平台渠道、现场加购/空间费按结账方式分列）
+  saleOrderId       Int?                     @map("sale_order_id")
   saleOrderRefundId Int?                     @unique @map("sale_order_refund_id")
   operatorStaffId   Int?                     @map("operator_staff_id")
   direction         FinanceCashFlowDirection
@@ -21,6 +22,7 @@ model FinanceCashFlowRecord {
   @@index([storeId, date(sort: Desc), createdAt(sort: Desc), id(sort: Desc)])
   @@index([storeId, direction, date])
   @@index([storeId, category, date])
+  @@index([saleOrderId], map: "finance_cash_flow_records_sale_order_id_idx")
   @@index([operatorStaffId, createdAt])
   @@map("finance_cash_flow_records")
 }

@@ -13,6 +13,7 @@ import {
   resolveBillingModeLabel,
   resolvePaymentMethodLabel,
   resolveReceiptItemBucket,
+  resolveSpaceFeeLabel,
   resolveTimeFeeLabel,
   stripSpecSuffix,
   TIME_BILLING_PRODUCT_ID,
@@ -20,6 +21,7 @@ import {
 import type {
   SpacePrintItem,
   SpacePrintOrder,
+  SpacePrintPackageItem,
 } from './space-print-receipt.shared';
 
 /** 打印映射所需的销售单形态（含门店名、退款状态、空间会话与明细）。 */
@@ -39,6 +41,17 @@ export type SpaceReceiptSaleOrder = Prisma.SaleOrderGetPayload<{
             specNames: true;
             sourceType: true;
             sourceChannel: true;
+          };
+        };
+        packageItems: {
+          select: {
+            kind: true;
+            productNameSnapshot: true;
+            unitSnapshot: true;
+            specsSnapshot: true;
+            totalQuantity: true;
+            sortOrder: true;
+            id: true;
           };
         };
       };
@@ -83,6 +96,9 @@ interface ReceiptCentsTotals {
   selfOrder: number;
   card: number;
   voucher: number;
+  packagePaid: number;
+  packageConsumption: number;
+  spaceFee: number;
   net: number;
 }
 
@@ -92,6 +108,9 @@ const createCentsTotals = (): ReceiptCentsTotals => ({
   selfOrder: 0,
   card: 0,
   voucher: 0,
+  packagePaid: 0,
+  packageConsumption: 0,
+  spaceFee: 0,
   net: 0,
 });
 
@@ -110,7 +129,12 @@ const accumulateReceiptCents = (
     const cents = item.salePrice * item.quantity;
     const bucket = resolveReceiptItemBucket(item);
     const deductionCents = Math.abs(cents);
-    if (bucket === 'renew' || bucket === 'prepaid' || bucket === 'selfOrder') {
+    if (
+      bucket === 'renew' ||
+      bucket === 'prepaid' ||
+      bucket === 'selfOrder' ||
+      bucket === 'packagePaid'
+    ) {
       totals[bucket] += deductionCents;
       totals.net -= deductionCents;
     } else if (bucket === 'card') {
@@ -119,6 +143,14 @@ const accumulateReceiptCents = (
     } else if (bucket === 'voucher') {
       // 券面消费行计营业额（客人已在 purelyClub 付过券钱），属于本次实付的一部分
       totals.voucher += cents;
+      totals.net += cents;
+    } else if (bucket === 'package') {
+      // 空间套餐父行：套餐已付在 purelyClub 付过，与等额已付行相消
+      totals.packageConsumption += cents;
+      totals.net += cents;
+    } else if (bucket === 'spaceFee') {
+      // 空间费用（超时/另计）：现场真实营收，与加购一样计入合计
+      totals.spaceFee += cents;
       totals.net += cents;
     } else {
       // item / timeBilling：台位费是真实营收，与商品一样计入合计
@@ -155,6 +187,45 @@ const resolveSessionTimeFeeLabel = (
   );
   return timeFeeItem ? resolveTimeFeeLabel(timeFeeItem.productName) : '';
 };
+
+/** 空间费用标签：从空间费用行商品名提取（超时 30分钟 / 30分钟）。 */
+const resolveSessionSpaceFeeLabel = (
+  items: SpaceReceiptSessionItem[],
+): string | undefined => {
+  const spaceFeeItem = items.find(
+    (item) => resolveReceiptItemBucket(item) === 'spaceFee',
+  );
+  if (!spaceFeeItem) return undefined;
+  const label = resolveSpaceFeeLabel(spaceFeeItem.productName);
+  return label || undefined;
+};
+
+/** 套餐已含履约明细：只读展示，带分类与数量，不带价格。 */
+const mapReceiptPackageItems = (
+  session: SpaceReceiptSession,
+): SpacePrintPackageItem[] =>
+  [...(session.packageItems ?? [])]
+    .sort(
+      (left, right) => left.sortOrder - right.sortOrder || left.id - right.id,
+    )
+    .map((item) => {
+      const specNames = Array.isArray(item.specsSnapshot)
+        ? (item.specsSnapshot as Array<{ specOptionNameSnapshot?: unknown }>)
+            .map((spec) =>
+              typeof spec?.specOptionNameSnapshot === 'string'
+                ? spec.specOptionNameSnapshot
+                : '',
+            )
+            .filter((name) => name.length > 0)
+        : [];
+      return {
+        name: item.productNameSnapshot,
+        quantity: item.totalQuantity,
+        kind: item.kind === 'service' ? 'service' : 'goods',
+        ...(item.unitSnapshot ? { unit: item.unitSnapshot } : {}),
+        ...(specNames.length > 0 ? { specNames } : {}),
+      };
+    });
 
 /** 票头与空间信息（时间一律取落库值，补打时间绝不参与票面）。 */
 const mapReceiptHeader = (
@@ -214,29 +285,46 @@ const mapReceiptAmounts = (
   | 'selfOrderDeduction'
   | 'cardDeduction'
   | 'voucherConsumption'
+  | 'packageName'
+  | 'packageItems'
+  | 'packagePaid'
+  | 'spaceFee'
+  | 'spaceFeeLabel'
   | 'totalAmount'
   | 'paymentMethod'
   | 'paymentMethodLabel'
-> => ({
-  items: mapReceiptItems(session.sessionItems),
-  itemsCost: toYuan(session.itemsCost),
-  renewDeduction: toYuan(totals.renew),
-  prepaidDeduction: toYuan(totals.prepaid),
-  selfOrderDeduction: toYuan(totals.selfOrder),
-  cardDeduction: toYuan(totals.card),
-  voucherConsumption: toYuan(totals.voucher),
-  // 客人本次实付 = 消费 − 已付抵扣（净额），与上方抵扣金额共用同一判定源：
-  // 明细打印哪些行、抵扣汇总扣哪些行、合计怎么算，必须完全一致。
-  // ⚠️ 不能直接用 saleOrder.totalRevenue：该列是营业额口径，纯消费券单已
-  // 把券面计入（券面是门店营收但客人已在 purelyClub 付过），用它当合计会让
-  // 小票明细加总（88）与合计（276.70）对不上。
-  totalAmount: toYuan(totals.net),
-  paymentMethod: saleOrder.paymentMethod,
-  paymentMethodLabel: resolvePaymentMethodLabel(
-    saleOrder.paymentMethod,
-    resolveReceiptGrouponPlatform(saleOrder, session),
-  ),
-});
+> => {
+  const spaceFeeLabel = resolveSessionSpaceFeeLabel(session.sessionItems);
+  return {
+    items: mapReceiptItems(session.sessionItems),
+    itemsCost: toYuan(session.itemsCost),
+    renewDeduction: toYuan(totals.renew),
+    prepaidDeduction: toYuan(totals.prepaid),
+    selfOrderDeduction: toYuan(totals.selfOrder),
+    cardDeduction: toYuan(totals.card),
+    voucherConsumption: toYuan(totals.voucher),
+    ...(session.packageNameSnapshot
+      ? { packageName: session.packageNameSnapshot }
+      : {}),
+    ...(session.packageItems && session.packageItems.length > 0
+      ? { packageItems: mapReceiptPackageItems(session) }
+      : {}),
+    packagePaid: toYuan(totals.packagePaid),
+    spaceFee: toYuan(totals.spaceFee),
+    ...(spaceFeeLabel ? { spaceFeeLabel } : {}),
+    // 客人本次实付 = 消费 − 已付抵扣（净额），与上方抵扣金额共用同一判定源：
+    // 明细打印哪些行、抵扣汇总扣哪些行、合计怎么算，必须完全一致。
+    // ⚠️ 不能直接用 saleOrder.totalRevenue：该列是营业额口径，纯消费券单已
+    // 把券面计入（券面是门店营收但客人已在 purelyClub 付过），用它当合计会让
+    // 小票明细加总（88）与合计（276.70）对不上。
+    totalAmount: toYuan(totals.net),
+    paymentMethod: saleOrder.paymentMethod,
+    paymentMethodLabel: resolvePaymentMethodLabel(
+      saleOrder.paymentMethod,
+      resolveReceiptGrouponPlatform(saleOrder, session),
+    ),
+  };
+};
 
 /**
  * 归一为打印结构。

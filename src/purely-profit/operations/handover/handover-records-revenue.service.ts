@@ -24,6 +24,7 @@ import {
   loadRecordRevenueDetailSource,
   loadScanOrderingRevenueSum,
   loadSpaceRevenueSum,
+  loadSpaceSelfOrderDeductionSum,
   sumSettledSpaceRevenueDbCents,
   type RecordOrderItemsPaging,
   type RecordRevenueDetailSource,
@@ -48,17 +49,24 @@ export class HandoverRecordsRevenueService {
       storeId,
       shiftRange,
     );
-    const [additionalRevenue, spaceRevenue, scanOrderingRevenue] =
-      await Promise.all([
-        loadAdditionalRevenueSum(this.prisma, additionalOrderWhere),
-        loadSpaceRevenueSum(this.prisma, storeId, shiftRange),
-        loadScanOrderingRevenueSum(this.prisma, storeId, shiftRange),
-      ]);
+    const [
+      additionalRevenue,
+      spaceRevenue,
+      scanOrderingRevenue,
+      spaceSelfOrderDeductionCents,
+    ] = await Promise.all([
+      loadAdditionalRevenueSum(this.prisma, additionalOrderWhere),
+      loadSpaceRevenueSum(this.prisma, storeId, shiftRange),
+      loadScanOrderingRevenueSum(this.prisma, storeId, shiftRange),
+      loadSpaceSelfOrderDeductionSum(this.prisma, storeId, shiftRange),
+    ]);
 
     const spaceRevenueCents =
       Number(spaceRevenue._sum.timeCost ?? 0) +
       Number(spaceRevenue._sum.itemsCost ?? 0) +
-      Number(scanOrderingRevenue._sum.totalRevenue ?? 0);
+      Number(spaceRevenue._sum.packagePaidAmountFen ?? 0) +
+      Number(scanOrderingRevenue._sum.totalRevenue ?? 0) -
+      spaceSelfOrderDeductionCents;
 
     return sumShiftRevenueYuan(
       Number(additionalRevenue._sum.totalRevenue ?? 0),

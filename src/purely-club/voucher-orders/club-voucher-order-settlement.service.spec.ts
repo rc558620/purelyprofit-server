@@ -225,6 +225,51 @@ describe('ClubVoucherOrderSettlementService 落账券码', () => {
     });
   });
 
+  it('空间套餐落账：按冻结有效期天数起算，且只消费券份数预占、不触碰实物库存', async () => {
+    const spacePackageOrder = {
+      ...order,
+      usage: 'space',
+      quantity: 2,
+      paidAmountFen: 39800,
+      stockReservedQuantity: 2,
+      validDaysSnapshot: 30,
+    };
+    const tx = buildTx();
+    tx.clubVoucherOrder.findUnique.mockResolvedValue(spacePackageOrder);
+    tx.clubVoucherOrder.update.mockImplementation(
+      (args: { data: { voucherCode: string; expiresAt: Date } }) => ({
+        ...spacePackageOrder,
+        status: 'pending',
+        voucherCode: args.data.voucherCode,
+        expiresAt: args.data.expiresAt,
+      }),
+    );
+    const prisma = {
+      clubVoucherOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+    const paidAtMs = new Date('2026-12-20T00:00:00.000Z').getTime();
+
+    await buildService(prisma).completePayment(spacePackageOrder.id, 39800, {
+      paidAtMs,
+    });
+
+    expect(tx.clubVoucherOrder.update).toHaveBeenCalledWith({
+      where: { id: spacePackageOrder.id },
+      data: expect.objectContaining({
+        status: 'pending',
+        // 有效期取订单冻结的 30 天，而不是商品当前配置
+        expiresAt: new Date('2027-01-19T00:00:00.000Z'),
+      }),
+    });
+    // 建单时已预留券份数：落账只清预留标记，不再扣商品库存，也不触碰实物商品
+    expect(tx.marketingProduct.updateMany).not.toHaveBeenCalled();
+    expect(tx.clubVoucherOrder.updateMany).toHaveBeenCalledWith({
+      where: { id: spacePackageOrder.id, stockReservedQuantity: { gte: 2 } },
+      data: { stockReservedQuantity: { decrement: 2 } },
+    });
+  });
+
   it('建单已预占积分时落账不再二次扣减', async () => {
     // 建单时已扣（pointsReservedAt 非空），落账再扣就是重复扣
     const reservedOrder = {

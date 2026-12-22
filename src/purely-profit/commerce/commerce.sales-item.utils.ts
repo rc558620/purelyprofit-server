@@ -75,6 +75,40 @@ export function isGrouponVoucherItemName(
 export const TABLE_FEE_NAME_RE = /^台位费(（|\s|$)/;
 
 /**
+ * 空间套餐消费父行的展示后缀与分类（如「欢聚套餐（团购套餐）」）。
+ *
+ * 父行用于承载套餐已付金额与整包成本；服务/商品子行只作履约明细，
+ * 不二次贡献售价/成本/件数。父行不是真实商品销量，读取侧须按
+ * 「后缀 + 系统分类」双条件排除件数统计，避免误伤同名商品。
+ */
+export const PACKAGE_CONSUMPTION_ITEM_SUFFIX = '（团购套餐）';
+export const PACKAGE_CONSUMPTION_CATEGORY_NAME = '团购套餐';
+
+/**
+ * 空间套餐已付抵扣行：与套餐消费父行等额反号，只结清套餐在线已付款，
+ * 不抵扣加购与超时空间费（不可与预付款/续费抵扣混用）。
+ */
+export const PACKAGE_PAID_PRODUCT_NAME = '团购套餐已付';
+
+/**
+ * 空间套餐空间费用行展示名正则：超时/另计空间费（如「空间费用（超时 30分钟）」）。
+ * 正数消费行：计入营业额/利润，但不计入销售件数。
+ */
+export const SPACE_FEE_NAME_RE = /^空间费用(（|\s|$)/;
+
+/** 是否为空间套餐消费父行（后缀 + 系统分类双条件，避免误伤同名真实商品） */
+export function isSpacePackageConsumptionItemName(
+  productName: string,
+  categoryName?: string,
+): boolean {
+  if (!productName.endsWith(PACKAGE_CONSUMPTION_ITEM_SUFFIX)) return false;
+  return (
+    categoryName === undefined ||
+    categoryName === PACKAGE_CONSUMPTION_CATEGORY_NAME
+  );
+}
+
+/**
  * 是否为「不计入销售件数」的系统虚拟行。
  *
  * 与空间结账的 isNonQuantitySystemItem(productId) 同一口径，但落库后
@@ -95,7 +129,10 @@ export function isNonQuantitySalesRecordRow(
     productName.endsWith(` · ${SELF_ORDER_DEDUCTION_PRODUCT_NAME}`) ||
     // 券面消费行是券面金额的记账载体，不是真实商品销量
     isGrouponVoucherItemName(productName, categoryName) ||
-    TABLE_FEE_NAME_RE.test(productName)
+    TABLE_FEE_NAME_RE.test(productName) ||
+    // 空间套餐父行/空间费行是记账载体，不是真实商品销量
+    isSpacePackageConsumptionItemName(productName, categoryName) ||
+    SPACE_FEE_NAME_RE.test(productName)
   );
 }
 
@@ -164,7 +201,8 @@ export function isDeductionProductName(productName: string): boolean {
     productName === PREPAID_DEDUCTION_PRODUCT_NAME ||
     productName === '预付抵扣' || // 兼容历史数据
     productName === RENEW_DEDUCTION_PRODUCT_NAME ||
-    productName === SELF_ORDER_DEDUCTION_PRODUCT_NAME
+    productName === SELF_ORDER_DEDUCTION_PRODUCT_NAME ||
+    productName === PACKAGE_PAID_PRODUCT_NAME
   );
 }
 
@@ -180,6 +218,7 @@ export function isDeductionItem(item: {
     return (
       item.systemProductId === 'SYS_RENEW_DEDUCTION' ||
       item.systemProductId === 'SYS_PREPAID_DEDUCTION' ||
+      item.systemProductId === 'SYS_PACKAGE_PAID' ||
       item.systemProductId === SELF_ORDER_DEDUCTION_PRODUCT_ID
     );
   }

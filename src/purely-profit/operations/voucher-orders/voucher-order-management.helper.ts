@@ -7,12 +7,6 @@ import {
   getShanghaiDayStartMs,
   makeShanghaiMs,
 } from '../../../shared/shanghai-time.utils';
-import {
-  CURSOR_INVALID_MESSAGE,
-  decodeCursor,
-  encodeCursor,
-  resolveCursorLimit,
-} from '../../../shared/cursor-pagination.utils';
 import type {
   QueryVoucherOrdersDto,
   VoucherOrderListItemDto,
@@ -21,6 +15,22 @@ import {
   VoucherOrderStatusFilter,
   VoucherOrderTimePreset,
 } from './dto/voucher-order-management.dto';
+import {
+  buildListSpacePackageSummary,
+  resolveListItemPackageKind,
+  type VoucherOrderSpacePackageLineRow,
+} from './voucher-order-space-package.summary';
+
+import type { VoucherOrderListCursor } from './voucher-order-management.cursor';
+export {
+  decodeVoucherOrderCursor,
+  encodeVoucherOrderCursor,
+  resolveVoucherOrderListPaging,
+} from './voucher-order-management.cursor';
+export type {
+  VoucherOrderListCursor,
+  VoucherOrderListPaging,
+} from './voucher-order-management.cursor';
 
 /** 商家端确认操作结果 */
 export interface VoucherOrderConfirmResult {
@@ -71,16 +81,6 @@ export const EXPIRE_SCAN_BATCH_SIZE = 200;
 /** 单次列表请求最多处理的批次，剩余订单留到下次请求，避免长事务 */
 export const EXPIRE_SCAN_MAX_BATCHES = 10;
 
-/** 列表默认每页条数（与 DTO 示例保持一致） */
-export const VOUCHER_ORDER_LIST_DEFAULT_LIMIT = 20;
-
-/**
- * 列表单页上限：沿用迁移前的 limit 上限。
- *
- * 前端「静默刷新按已加载条数重拉」依赖这个硬上限，迁移期不得放大。
- */
-export const VOUCHER_ORDER_LIST_MAX_LIMIT = 100;
-
 /**
  * 列表排序：`createdAt` 可能同秒（批量回放/导入），必须以 `id` 兜底，
  * 否则同值行在游标翻页时会漏读或重复读；方向与 `[storeId, status, createdAt]`
@@ -90,59 +90,6 @@ export const VOUCHER_ORDER_MANAGE_ORDER_BY = [
   { createdAt: 'desc' },
   { id: 'desc' },
 ] satisfies Prisma.ClubVoucherOrderOrderByWithRelationInput[];
-
-/** 列表游标内容：上一页最后一条的排序键 + 主键 */
-export interface VoucherOrderListCursor {
-  createdAt: Date;
-  id: number;
-}
-
-/** 列表分页参数归一结果 */
-export interface VoucherOrderListPaging {
-  /** 实际生效的每页条数（已按上限钳制） */
-  limit: number;
-  /** 兼容期 offset：仅在未传 cursor 时生效 */
-  offset: number;
-  /** 游标：null 表示第一页或走 offset 兼容路径 */
-  cursor: VoucherOrderListCursor | null;
-}
-
-/** 编码列表游标（前端原样回传 nextCursor 即可） */
-export const encodeVoucherOrderCursor = (row: {
-  createdAt: Date;
-  id: number;
-}): string => encodeCursor({ keys: [row.createdAt.getTime()], id: row.id });
-
-/** 解码列表游标：空值视为第一页，格式非法由公共解码器抛 400 */
-export const decodeVoucherOrderCursor = (
-  raw?: string | null,
-): VoucherOrderListCursor | null => {
-  const payload = decodeCursor(raw);
-  if (!payload) {
-    return null;
-  }
-  const [createdAtMs] = payload.keys;
-  if (
-    typeof createdAtMs !== 'number' ||
-    !Number.isSafeInteger(createdAtMs) ||
-    createdAtMs <= 0
-  ) {
-    throw new BadRequestException(CURSOR_INVALID_MESSAGE);
-  }
-  return { createdAt: new Date(createdAtMs), id: payload.id };
-};
-
-/** 分页参数归一：cursor 优先，缺省回退 offset（兼容期双路径并存） */
-export const resolveVoucherOrderListPaging = (
-  query: QueryVoucherOrdersDto,
-): VoucherOrderListPaging => ({
-  limit: resolveCursorLimit(query.limit, {
-    defaultLimit: VOUCHER_ORDER_LIST_DEFAULT_LIMIT,
-    maxLimit: VOUCHER_ORDER_LIST_MAX_LIMIT,
-  }),
-  offset: Math.max(query.offset ?? 0, 0),
-  cursor: decodeVoucherOrderCursor(query.cursor),
-});
 
 /**
  * 游标条件：只保留严格排在游标之后的行。
@@ -174,6 +121,12 @@ export const VOUCHER_ORDER_MANAGE_LIST_SELECT = {
   productName: true,
   usage: true,
   packageName: true,
+  packageVersionId: true,
+  packageVersion: true,
+  spacePolicy: true,
+  spaceIncludedMinutes: true,
+  spaceHourlyRateFen: true,
+  spaceReferencePriceFen: true,
   quantity: true,
   personCount: true,
   remark: true,
@@ -348,6 +301,7 @@ export const buildVoucherOrderListWhere = (
 /** 订单实体 → 列表项（时间为 ISO 字符串，金额保持分单位） */
 export const toListItem = (
   row: VoucherOrderManageListRow,
+  spacePackageLineRows: readonly VoucherOrderSpacePackageLineRow[] = [],
 ): VoucherOrderListItemDto => {
   return {
     orderNo: row.orderNo,
@@ -360,6 +314,8 @@ export const toListItem = (
     productImage: row.product.image,
     usage: row.usage,
     packageName: row.packageName,
+    packageKind: resolveListItemPackageKind(row),
+    spacePackage: buildListSpacePackageSummary(row, spacePackageLineRows),
     awaitingEntry: isAwaitingMerchantEntry(row),
     quantity: row.quantity,
     remark: row.remark,

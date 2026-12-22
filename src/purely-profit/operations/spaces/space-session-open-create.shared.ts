@@ -14,7 +14,7 @@ export interface OpenSessionSpaceContext {
   name: string;
   storeId: number;
   capacity: number | null;
-  autoCheckout: boolean;
+  autoCheckout: boolean | null;
   type: { id: number; name: string };
 }
 

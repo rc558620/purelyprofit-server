@@ -10,6 +10,10 @@ export type SettledSpaceSessionRow = {
   id: number;
   timeCost: MoneyDbCentsInput | null;
   itemsCost: MoneyDbCentsInput;
+  /** 空间套餐券单真实已付（分）：计入本班营业额，不计入本班现金实收 */
+  packagePaidAmountFen?: MoneyDbCentsInput | null;
+  voucherOrderId?: number | null;
+  packageNameSnapshot?: string | null;
   prepaidAmount: MoneyDbCentsInput | null;
   prepaidGrouponCode: string | null;
   prepaidCustomerPaymentMethod: string | null;
@@ -54,6 +58,8 @@ export type SettledSpaceSessionRow = {
 export type OrderItemRow = {
   id: number;
   productName: string;
+  /** 分类名（可选：旧夹具缺省；用于识别空间套餐消费父行） */
+  categoryName?: string | null;
   salePrice: number;
   quantity: number;
   /**
@@ -151,6 +157,8 @@ export type OrderItemRow = {
 export type PaymentOrderItemSource = {
   id: number;
   productName: string;
+  /** 分类名（可选：旧夹具缺省；用于识别空间套餐消费父行） */
+  categoryName?: string | null;
   salePrice: number;
   quantity: number;
   order: {

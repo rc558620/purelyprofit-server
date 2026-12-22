@@ -7,6 +7,7 @@ describe('HandoverRecordsRevenueService.countRecordRevenue (BUG-2 修复验证)'
   let prisma = {
     saleOrder: { aggregate: jest.fn() },
     spaceSession: { aggregate: jest.fn(), findMany: jest.fn() },
+    $queryRaw: jest.fn(),
   };
   let service: HandoverRecordsRevenueService;
   const shiftRange: ShiftDateRange = {
@@ -23,6 +24,7 @@ describe('HandoverRecordsRevenueService.countRecordRevenue (BUG-2 修复验证)'
         aggregate: jest.fn(),
         findMany: jest.fn(),
       },
+      $queryRaw: jest.fn().mockResolvedValue([{ total: 0n }]),
     };
     service = new HandoverRecordsRevenueService(
       prisma as unknown as PrismaService,
@@ -54,7 +56,9 @@ describe('HandoverRecordsRevenueService.countRecordRevenue (BUG-2 修复验证)'
       }),
     );
     expect(prisma.spaceSession.aggregate).toHaveBeenCalledWith(
-      expect.objectContaining({ _sum: { timeCost: true, itemsCost: true } }),
+      expect.objectContaining({
+        _sum: { timeCost: true, itemsCost: true, packagePaidAmountFen: true },
+      }),
     );
   });
 

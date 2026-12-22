@@ -1,13 +1,25 @@
-// 空间会话-纯利宝团购券读取服务：商家输入券码读取顾客信息与券面金额（开台回填数据源）
-import { Injectable } from '@nestjs/common';
+// 空间会话-纯利宝团购券读取服务：商家输入券码读取顾客信息与券面金额（开台回填数据源）；
+// 空间套餐券从券单冻结快照回填锁定计费与凭证，不复用普通券的现售模板计费推导。
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { resolveClubGuestDisplayName } from '../../auth/auth.utils';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
+import { resolveVoucherOrderPackageKind } from '../../../purely-club/voucher-orders/club-voucher-order-space-package.helper';
+import {
+  SPACE_PACKAGE_ORDER_INCLUDE,
+  resolveSpacePackageOrderBilling,
+} from './space-session-package-order.shared';
+import {
+  SPACE_SESSION_PACKAGE_ERROR_CODE,
+  SPACE_SESSION_PACKAGE_MESSAGES,
+  spaceSessionPackageError,
+} from './space-session-package.errors';
 import {
   assertVoucherReadable,
   type ReadVoucherResult,
 } from './space-session-voucher.shared';
+import { buildSpacePackageReadParts } from './space-session-voucher-read-package.helper';
 
 @Injectable()
 export class SpaceSessionVoucherReadService {
@@ -28,6 +40,7 @@ export class SpaceSessionVoucherReadService {
   async readVoucher(
     user: AuthenticatedUser,
     voucherCode: string,
+    spaceId?: number,
   ): Promise<ReadVoucherResult> {
     const storeId = await this.commerceAccessService.resolveSingleStoreId(
       user,
@@ -41,6 +54,9 @@ export class SpaceSessionVoucherReadService {
       voucherCode.trim(),
       storeId,
     );
+    if (resolveVoucherOrderPackageKind(order) === 'space_fixed') {
+      return this.readSpacePackageVoucher(user, order.id, storeId, spaceId);
+    }
 
     // 顾客储值余额与券对应营销产品互不依赖，并行读取省去一次串行往返
     // - 在途余额：读取该顾客在购买门店的储值余额（无顾客档案时按 0 处理）
@@ -90,7 +106,76 @@ export class SpaceSessionVoucherReadService {
       productName: order.productName,
       quantity: order.quantity,
       status: order.status,
+      packageKind: 'none',
       billing,
+    };
+  }
+
+  /** 空间套餐券：仅按券单冻结快照回填，快照缺失直接报错不退化普通券 */
+  private async readSpacePackageVoucher(
+    user: AuthenticatedUser,
+    voucherOrderId: number,
+    storeId: number,
+    spaceId?: number,
+  ): Promise<ReadVoucherResult> {
+    const snapshot = await this.prisma.clubVoucherOrder.findUnique({
+      where: { id: voucherOrderId },
+      include: SPACE_PACKAGE_ORDER_INCLUDE,
+    });
+    if (
+      !snapshot ||
+      resolveVoucherOrderPackageKind(snapshot) !== 'space_fixed'
+    ) {
+      throw new BadRequestException(
+        spaceSessionPackageError(
+          SPACE_SESSION_PACKAGE_ERROR_CODE.RULE_SNAPSHOT_INVALID,
+          SPACE_SESSION_PACKAGE_MESSAGES.SNAPSHOT_INVALID,
+        ),
+      );
+    }
+    resolveSpacePackageOrderBilling(snapshot);
+    const [customer, canViewCommission] = await Promise.all([
+      snapshot.customerId !== null
+        ? this.prisma.marketingCustomer.findUnique({
+            where: { id: snapshot.customerId },
+            select: { balance: true },
+          })
+        : Promise.resolve(null),
+      this.commerceAccessService.canAccessStoreWithPermission(
+        user,
+        storeId,
+        'commission:view',
+      ),
+    ]);
+    const parts = await buildSpacePackageReadParts(this.prisma, {
+      order: snapshot,
+      spaceId,
+      canViewCommission,
+    });
+    return {
+      platform: snapshot.platform,
+      voucherCode: snapshot.voucherCode ?? '',
+      guestName: resolveClubGuestDisplayName(
+        snapshot.guestName,
+        snapshot.guestPhone,
+      ),
+      guestPhone: snapshot.guestPhone,
+      personCount: snapshot.personCount,
+      guestType: snapshot.guestType,
+      faceAmountFen: snapshot.paidAmountFen,
+      balanceFen: customer?.balance ?? 0,
+      productName: snapshot.productName,
+      quantity: snapshot.quantity,
+      status: snapshot.status,
+      packageKind: 'space_fixed',
+      voucherOrderId: snapshot.id,
+      orderNo: snapshot.orderNo,
+      spacePackage: parts.spacePackage,
+      openQuoteVersion: parts.openQuoteVersion,
+      applicability: parts.applicability,
+      feasibility: parts.feasibility,
+      billing: parts.billing,
+      billingLocked: true,
     };
   }
 }

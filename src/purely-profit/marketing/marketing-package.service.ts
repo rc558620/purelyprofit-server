@@ -115,6 +115,7 @@ export class MarketingPackageService {
     return record.items.map((item) => ({
       menuProductId: item.menuProductId,
       menuProductNameSnapshot: item.menuProductNameSnapshot,
+      imageUrlSnapshot: item.imageUrlSnapshot,
       categoryNameSnapshot: item.categoryNameSnapshot,
       specSignature: item.specSignature,
       quantity: item.quantity,
@@ -157,6 +158,7 @@ export class MarketingPackageService {
           create: params.items.map((item) => ({
             menuProductId: item.menuProductId,
             menuProductNameSnapshot: item.menuProductNameSnapshot,
+            imageUrlSnapshot: item.imageUrlSnapshot,
             categoryNameSnapshot: item.categoryNameSnapshot,
             specSignature: item.specSignature,
             quantity: item.quantity,

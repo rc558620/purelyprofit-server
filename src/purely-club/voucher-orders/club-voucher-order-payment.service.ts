@@ -507,6 +507,8 @@ export class ClubVoucherOrderPaymentService {
               paymentMethod: draft.paymentMethod,
               collectionIdentity,
               packageSnapshot: draft.context.product.packageSnapshot ?? null,
+              spacePackageSnapshot:
+                draft.context.product.spacePackageSnapshot ?? null,
               pricingBasisSnapshot: draft.pricingBasisSnapshot ?? null,
             }),
             // 幂等键随单落库，(user_id, idempotency_key) 唯一键是并发兜底

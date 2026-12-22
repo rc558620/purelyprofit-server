@@ -38,6 +38,10 @@ import type {
 } from './club-voucher-order-payment.types';
 import { CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE } from './club-voucher-orders.constants';
 import { assertExpandedPackageWithinManualEntryLimits } from '../../purely-profit/marketing/marketing-package.validator';
+import {
+  buildCateringPricingBasisSnapshot,
+  buildSpacePricingBasisSnapshot,
+} from './club-voucher-order-pricing-basis.helper';
 import type { CreateClubVoucherOrderDto } from './dto/club-voucher-order.dto';
 
 /**
@@ -148,7 +152,14 @@ export class ClubVoucherOrderDraftService {
     const quantity = dto.quantity ?? 1;
     const personCount = dto.personCount ?? context.product.personCount ?? 1;
     const packageSnapshot = context.product.packageSnapshot ?? null;
-    if (packageSnapshot) {
+    const spacePackageSnapshot = context.product.spacePackageSnapshot ?? null;
+    if (spacePackageSnapshot) {
+      // 空间套餐：限购份数 + 当前门店可履约性预检（只读，不预占实物库存）
+      await this.clubVoucherOrderContextService.assertSpacePackageOrderable(
+        context,
+        quantity,
+      );
+    } else if (packageSnapshot) {
       // 按购买份数展开后仍须满足录入订单行数与单行数量上限，避免售出无法履约的券
       assertExpandedPackageWithinManualEntryLimits(
         packageSnapshot.items,
@@ -178,13 +189,35 @@ export class ClubVoucherOrderDraftService {
       storeId: context.store.id,
       productId: context.product.id,
       productPrice: context.product.price,
-      packageVersionId: packageSnapshot?.versionId ?? null,
+      packageVersionId:
+        context.product.packageVersionId ??
+        packageSnapshot?.versionId ??
+        spacePackageSnapshot?.versionId ??
+        null,
       packageVersion: context.product.packageVersion,
       quantity,
       personCount,
       usePoints: dto.usePoints === true,
       pricing,
     });
+
+    const pricingBasisSnapshot = packageSnapshot
+      ? buildCateringPricingBasisSnapshot({
+          product: context.product,
+          packageSnapshot,
+          pricing,
+          quantity,
+          personCount,
+        })
+      : spacePackageSnapshot
+        ? buildSpacePricingBasisSnapshot({
+            product: context.product,
+            spacePackageSnapshot,
+            pricing,
+            quantity,
+            personCount,
+          })
+        : null;
 
     return {
       context,
@@ -201,32 +234,7 @@ export class ClubVoucherOrderDraftService {
       ),
       paymentMethod: dto.paymentMethod ?? 'wechat',
       remark: dto.remark,
-      pricingBasisSnapshot: packageSnapshot
-        ? ({
-            usage: 'scan_ordering',
-            packageVersionId: packageSnapshot.versionId,
-            packageVersion: packageSnapshot.version,
-            packageOriginalAmountFen: packageSnapshot.originalAmountFen,
-            priceFen: context.product.price,
-            originalPriceFen: context.product.originalPrice,
-            costPriceFen: context.product.costPrice,
-            validDaysSnapshot: packageSnapshot.validDays,
-            personCount,
-            quantity,
-            memberAmountFen: pricing.memberAmountFen,
-            originalAmountFen: pricing.originalAmountFen,
-            discountAmountFen: pricing.discountAmountFen,
-            paidAmountFen: pricing.paidAmountFen,
-            pointsDeductFen: pricing.pointsDeductFen,
-            pointsUsed: pricing.pointsUsed,
-            promotionDiscountFen: pricing.promotionDiscountFen,
-            reduceFen: pricing.reduceFen,
-            promotionType: pricing.promotionType,
-            promotionTag: pricing.promotionTag,
-            discountRate: pricing.discountRate,
-            memberDiscountRate: pricing.memberDiscountRate,
-          } as Prisma.InputJsonValue)
-        : null,
+      pricingBasisSnapshot,
     };
   }
 

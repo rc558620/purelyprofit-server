@@ -118,6 +118,19 @@ describe('SpaceDashboardSummaryService.buildDashboardSpaceSummaryBundle', () => 
         prepaidGrouponCode: true,
         prepaidNote: true,
         prepaidAmount: true,
+        voucherOrderId: true,
+        packageSpacePolicy: true,
+        packageIncludedMinutes: true,
+        packageHourlyRateFen: true,
+        packagePaidAmountFen: true,
+        packageNameSnapshot: true,
+        sessionItems: {
+          select: {
+            sourceType: true,
+            salePrice: true,
+            quantity: true,
+          },
+        },
       },
       orderBy: [{ startTime: 'desc' }, { id: 'desc' }],
     });
@@ -138,5 +151,120 @@ describe('SpaceDashboardSummaryService.buildDashboardSpaceSummaryBundle', () => 
     expect(bundle.activeSessionSummaryBySpaceId.get(3)).toEqual(
       expect.objectContaining({ sessionId: '9', renewCount: 0 }),
     );
+  });
+
+  it('空间套餐看板摘要：含时 180 分钟边界、剩余/超时分钟与现场待收', async () => {
+    const nowSpy = jest
+      .spyOn(Date, 'now')
+      .mockReturnValue(new Date('2026-11-10T13:00:00+08:00').getTime());
+    sessionFindMany.mockResolvedValue([
+      buildActiveSessionRow({
+        startTime: new Date('2026-11-10T10:00:00+08:00'),
+        billingMode: 'mixed',
+        itemsCost: 2400,
+        voucherOrderId: 501,
+        packageSpacePolicy: 'included_minutes',
+        packageIncludedMinutes: 180,
+        packageHourlyRateFen: 6000,
+        packagePaidAmountFen: 39800,
+        packageNameSnapshot: '欢享理疗套餐',
+        sessionItems: [
+          {
+            sourceType: 'member_self_order',
+            salePrice: 1200,
+            quantity: 1,
+          },
+          { sourceType: null, salePrice: 1200, quantity: 1 },
+        ],
+      }),
+    ]);
+
+    const exactly = await service.buildDashboardSpaceSummaryBundle(42);
+    expect(exactly.activeSessionSummaryBySpaceId.get(3)).toEqual(
+      expect.objectContaining({
+        packageKind: 'space_fixed',
+        packageName: '欢享理疗套餐',
+        packageSpacePolicy: 'included_minutes',
+        packageIncludedMinutes: 180,
+        packageHourlyRate: 60,
+        packagePaidAmount: 398,
+        packageElapsedMinutes: 180,
+        packageRemainingMinutes: 0,
+        packageOvertimeMinutes: 0,
+        spaceFee: 0,
+        // 现场待收 = 未支付的套餐外加购 12 + 空间费 0（自助已付 12 不重复收）
+        onSitePayable: 12,
+      }),
+    );
+
+    nowSpy.mockReturnValue(new Date('2026-11-10T13:30:00+08:00').getTime());
+    const overtime = await service.buildDashboardSpaceSummaryBundle(42);
+    expect(overtime.activeSessionSummaryBySpaceId.get(3)).toEqual(
+      expect.objectContaining({
+        packageElapsedMinutes: 210,
+        packageRemainingMinutes: 0,
+        packageOvertimeMinutes: 30,
+        spaceFee: 30,
+        onSitePayable: 42,
+      }),
+    );
+    nowSpy.mockRestore();
+  });
+
+  it('空间套餐另计规则：全程计时收空间费，免空间费恒为 0', async () => {
+    const nowSpy = jest
+      .spyOn(Date, 'now')
+      .mockReturnValue(new Date('2026-11-10T10:30:00+08:00').getTime());
+    sessionFindMany.mockResolvedValue([
+      buildActiveSessionRow({
+        startTime: new Date('2026-11-10T10:00:00+08:00'),
+        billingMode: 'mixed',
+        itemsCost: 0,
+        voucherOrderId: 501,
+        packageSpacePolicy: 'separately_timed',
+        packageIncludedMinutes: null,
+        packageHourlyRateFen: 6000,
+        packagePaidAmountFen: 19900,
+        packageNameSnapshot: '精油推拿',
+        sessionItems: [],
+      }),
+    ]);
+
+    const separately = await service.buildDashboardSpaceSummaryBundle(42);
+    expect(separately.activeSessionSummaryBySpaceId.get(3)).toEqual(
+      expect.objectContaining({
+        packageOvertimeMinutes: 30,
+        spaceFee: 30,
+        onSitePayable: 30,
+      }),
+    );
+    expect(
+      separately.activeSessionSummaryBySpaceId.get(3)?.packageRemainingMinutes,
+    ).toBeUndefined();
+
+    sessionFindMany.mockResolvedValue([
+      buildActiveSessionRow({
+        startTime: new Date('2026-11-10T10:00:00+08:00'),
+        billingMode: 'items',
+        itemsCost: 0,
+        voucherOrderId: 501,
+        packageSpacePolicy: 'waived',
+        packageIncludedMinutes: null,
+        packageHourlyRateFen: null,
+        packagePaidAmountFen: 39800,
+        packageNameSnapshot: '欢聚套餐',
+        sessionItems: [],
+      }),
+    ]);
+    const waived = await service.buildDashboardSpaceSummaryBundle(42);
+    expect(waived.activeSessionSummaryBySpaceId.get(3)).toEqual(
+      expect.objectContaining({
+        packageSpacePolicy: 'waived',
+        packageOvertimeMinutes: 0,
+        spaceFee: 0,
+        onSitePayable: 0,
+      }),
+    );
+    nowSpy.mockRestore();
   });
 });

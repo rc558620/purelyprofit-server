@@ -1,5 +1,11 @@
 import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../../prisma/prisma.service';
+import {
+  SALES_ITEM_EXCLUDED_WHERE_SQL,
+  SALES_ITEM_PROFIT_CENTS_SQL,
+  SALES_ITEM_QUANTITY_SQL,
+  SALES_ITEM_REVENUE_CENTS_SQL,
+} from '../../commerce/sales-item-sql';
 import type {
   BusinessAnalysisAccessibleRange,
   BusinessAnalysisRange,
@@ -32,8 +38,8 @@ export function buildSalesPreviousRevenueSql(
         CASE
           WHEN so.date >= ${new Date(previousRange.start)}
             AND so.date <= ${new Date(previousRange.end)}
-            AND soi.product_name NOT IN ('预付抵扣', '预付款', '续费抵扣', '自助下单抵扣')
-          THEN soi.sale_price * soi.quantity
+            AND ${SALES_ITEM_EXCLUDED_WHERE_SQL}
+          THEN ${SALES_ITEM_REVENUE_CENTS_SQL}
           ELSE 0
         END
       ),
@@ -56,8 +62,8 @@ export function buildSalesPreviousProfitSql(
         CASE
           WHEN so.date >= ${new Date(previousRange.start)}
             AND so.date <= ${new Date(previousRange.end)}
-            AND soi.product_name NOT IN ('预付抵扣', '预付款', '续费抵扣', '自助下单抵扣')
-          THEN soi.profit * soi.quantity
+            AND ${SALES_ITEM_EXCLUDED_WHERE_SQL}
+          THEN ${SALES_ITEM_PROFIT_CENTS_SQL}
           ELSE 0
         END
       ),
@@ -78,7 +84,7 @@ export function buildSalesPreviousCountSql(
     COUNT(DISTINCT so.id) FILTER (
       WHERE so.date >= ${new Date(previousRange.start)}
         AND so.date <= ${new Date(previousRange.end)}
-        AND soi.product_name NOT IN ('预付抵扣', '预付款', '续费抵扣')
+        AND ${SALES_ITEM_EXCLUDED_WHERE_SQL}
     )::int
   `;
 }
@@ -193,9 +199,9 @@ export async function executeRankQuery(
       soi.product_id AS "productId",
       soi.product_name AS "productName",
       soi.category_name AS "categoryName",
-      COALESCE(SUM(soi.sale_price * soi.quantity), 0) AS "totalRevenue",
-      COALESCE(SUM(soi.profit * soi.quantity), 0) AS "totalProfit",
-      COALESCE(SUM(soi.quantity), 0)::int AS quantity,
+      COALESCE(SUM(${SALES_ITEM_REVENUE_CENTS_SQL}), 0) AS "totalRevenue",
+      COALESCE(SUM(${SALES_ITEM_PROFIT_CENTS_SQL}), 0) AS "totalProfit",
+      COALESCE(SUM(${SALES_ITEM_QUANTITY_SQL}), 0)::int AS quantity,
       MAX(NULLIF(soi.image, '')) AS image
     FROM sale_order_items soi
     INNER JOIN sale_orders so ON so.id = soi.order_id
@@ -203,7 +209,7 @@ export async function executeRankQuery(
     WHERE soi.store_id = ${storeId}
       AND so.date >= ${new Date(currentRange.start)}
       AND so.date <= ${new Date(currentRange.end)}
-      AND soi.product_name NOT IN ('预付抵扣', '预付款', '续费抵扣', '自助下单抵扣')
+      AND ${SALES_ITEM_EXCLUDED_WHERE_SQL}
       AND sor.id IS NULL
     GROUP BY soi.product_id, soi.product_name, soi.category_name
     ORDER BY ${rankOrderSql}

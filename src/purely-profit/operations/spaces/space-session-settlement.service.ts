@@ -39,6 +39,15 @@ import {
 import { recomputeAndSettleCommissions } from './space-session-settlement-commission.shared';
 import { backfillSpaceAddItemInventoryLogs } from './space-session-inventory-backfill.shared';
 import { assertAutoCheckoutDue } from './space-session-auto-checkout.shared';
+import {
+  assertSpacePackageCheckoutPayload,
+  isSpacePackageSession,
+} from './space-session-package-settlement.shared';
+import {
+  SPACE_SESSION_PACKAGE_ERROR_CODE,
+  spaceSessionPackageConflict,
+} from './space-session-package.errors';
+import { SPACE_SESSION_PACKAGE_ITEMS_INCLUDE } from './space-session-package-include.shared';
 import { MarketingConsumptionLinkService } from '../../marketing/marketing-consumption-link.service';
 import { CommissionCoreService } from '../commission/commission-core.service';
 import { ScanOrderingRealtimeService } from '../../../purely-club/scan-ordering/scan-ordering-realtime.service';
@@ -46,7 +55,10 @@ import type {
   SettleSpaceSessionParams,
   SettleSpaceSessionResult,
 } from './space-session-settlement.types';
-import type { SpaceSessionRecord } from './space-sessions.types';
+import type {
+  SpaceSessionRecord,
+  SpaceSessionSettlementRecord,
+} from './space-sessions.types';
 import type { SpaceStatusValue } from './spaces.constants';
 
 @Injectable()
@@ -108,6 +120,14 @@ export class SpaceSessionSettlementService {
               // be-06：多资产核销必须在事务内读最新会员/绑卡关系，避免用事务外快照扣错账户
               customerId: true,
               activeCardId: true,
+              // 空间套餐冻结字段：以事务内最新行重建结算，防止外部快照漂移
+              voucherOrderId: true,
+              packageSpacePolicy: true,
+              packageIncludedMinutes: true,
+              packageHourlyRateFen: true,
+              packagePaidAmountFen: true,
+              packageCostFen: true,
+              packageNameSnapshot: true,
             },
           });
 
@@ -124,6 +144,37 @@ export class SpaceSessionSettlementService {
             params.session.updatedAt.getTime()
           ) {
             throw new ConflictException('当前会话已变更，请刷新后重试');
+          }
+
+          const sessionForSettlement: SpaceSessionSettlementRecord =
+            mergeLatestPackageFields(params.session, latestSession);
+          const packageSession = isSpacePackageSession(sessionForSettlement);
+          if (packageSession) {
+            if (params.source === 'auto') {
+              throw spaceSessionPackageConflict(
+                SPACE_SESSION_PACKAGE_ERROR_CODE.RULE_CONFLICT_PAYMENT,
+                '空间套餐会话不支持自动结账，请由收银员手动确认结账',
+              );
+            }
+            assertSpacePackageCheckoutPayload({
+              session: sessionForSettlement,
+              payload: {
+                paymentMethod: params.paymentMethod,
+                customerPaymentMethod: params.customerPaymentMethod,
+                grouponCode: params.grouponCode,
+                grouponPlatform: params.grouponPlatform,
+                voucherCode: params.voucherCode,
+                voucherPlatform: params.voucherPlatform,
+                voucherFaceAmount: params.voucherFaceAmount,
+                platformReceivable: params.platformReceivable,
+                platformSettledAmount: params.platformSettledAmount,
+                platformFee: params.platformFee,
+                settlementChannel: params.settlementChannel,
+                settlementStatus: params.settlementStatus,
+                settlements: params.settlements,
+                activeCardId: latestSession.activeCardId,
+              },
+            });
           }
 
           // 前端「到期即时触发」的服务端守卫：只有真到期才允许 source=auto 落库。
@@ -159,8 +210,31 @@ export class SpaceSessionSettlementService {
               where: { sessionId: params.session.id },
               orderBy: { id: 'asc' },
             });
+          if (packageSession && txRenewRecords.length > 0) {
+            throw spaceSessionPackageConflict(
+              SPACE_SESSION_PACKAGE_ERROR_CODE.RULE_CONFLICT_PAYMENT,
+              '空间套餐会话不支持续费抵扣，请按套餐约定费率结算',
+            );
+          }
+          // 套餐履约行只读：事务内读取用于服务提成与护理档案，不参与明细重建
+          const txPackageItems = packageSession
+            ? await transaction.spaceSessionPackageItem.findMany({
+                where: { sessionId: params.session.id },
+                orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+                include: {
+                  assignments: {
+                    select: {
+                      technicianId: true,
+                      technicianNameSnapshot: true,
+                      times: true,
+                    },
+                    orderBy: [{ technicianId: 'asc' }],
+                  },
+                },
+              })
+            : [];
           const settlementInput = {
-            session: params.session,
+            session: sessionForSettlement,
             checkoutAt: params.checkoutAt,
             payload: {
               timeFeeMode: params.settlement.timeFeeMode,
@@ -277,6 +351,7 @@ export class SpaceSessionSettlementService {
             this.commissionCoreService,
             transaction,
             params,
+            { packageItems: txPackageItems, isPackageSession: packageSession },
           );
           const checkoutSettlementData = buildCheckoutSettlementData({
             checkoutAt: params.checkoutAt,
@@ -319,6 +394,7 @@ export class SpaceSessionSettlementService {
               sessionRenewRecords: {
                 orderBy: { id: 'asc' },
               },
+              packageItems: SPACE_SESSION_PACKAGE_ITEMS_INCLUDE,
             },
           });
 
@@ -434,3 +510,40 @@ export class SpaceSessionSettlementService {
     }
   }
 }
+
+/** 事务内读到的最新套餐冻结字段覆盖外部快照（未返回的旧 mock 字段保持原值） */
+const mergeLatestPackageFields = (
+  session: SpaceSessionSettlementRecord,
+  latest: {
+    voucherOrderId?: number | null;
+    packageSpacePolicy?: string | null;
+    packageIncludedMinutes?: number | null;
+    packageHourlyRateFen?: number | null;
+    packagePaidAmountFen?: number | null;
+    packageCostFen?: number | null;
+    packageNameSnapshot?: string | null;
+  },
+): SpaceSessionSettlementRecord => ({
+  ...session,
+  ...(latest.voucherOrderId !== undefined
+    ? { voucherOrderId: latest.voucherOrderId }
+    : {}),
+  ...(latest.packageSpacePolicy !== undefined
+    ? { packageSpacePolicy: latest.packageSpacePolicy }
+    : {}),
+  ...(latest.packageIncludedMinutes !== undefined
+    ? { packageIncludedMinutes: latest.packageIncludedMinutes }
+    : {}),
+  ...(latest.packageHourlyRateFen !== undefined
+    ? { packageHourlyRateFen: latest.packageHourlyRateFen }
+    : {}),
+  ...(latest.packagePaidAmountFen !== undefined
+    ? { packagePaidAmountFen: latest.packagePaidAmountFen }
+    : {}),
+  ...(latest.packageCostFen !== undefined
+    ? { packageCostFen: latest.packageCostFen }
+    : {}),
+  ...(latest.packageNameSnapshot !== undefined
+    ? { packageNameSnapshot: latest.packageNameSnapshot }
+    : {}),
+});

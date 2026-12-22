@@ -19,6 +19,7 @@ import {
   buildSpaceLivePreviewCacheKey,
 } from '../../../redis/cache-keys';
 import { RefreshableCacheService } from '../../../redis/refreshable-cache.service';
+import { isSpacePackageSession } from './space-session-package-settlement.shared';
 
 /** B7 fix: 续费预览金额上限（元），与 normalizeRenewPayload 保持一致 */
 const RENEW_PREVIEW_AMOUNT_MAX = 99999.99;
@@ -100,6 +101,19 @@ export class SpaceSessionPreviewService {
       'space:view',
       '无权查看该门店空间会话预览',
     );
+
+    // 空间套餐按毫秒口径计超时，不能用分钟桶预结算（会在整点边界提前 1 分钟计费）
+    if (target.voucherOrderId != null) {
+      const session = await this.findActiveSessionForPreview(sessionId);
+      const now = Date.now();
+      const amounts = await buildLivePreviewAmounts(
+        this.prisma,
+        session,
+        0,
+        now,
+      );
+      return { asOf: now, ...amounts };
+    }
 
     const bucket = resolveLivePreviewBucket(
       target.startTime.getTime(),
@@ -205,6 +219,17 @@ export class SpaceSessionPreviewService {
       'space:view',
       '无权查看该门店空间续费预览',
     );
+
+    // 空间套餐会话禁止续费抵扣：超时按锁定费率结算，不重置起算时间
+    if (isSpacePackageSession(session)) {
+      return {
+        amount,
+        addedMinutes: 0,
+        durationLabel: '0 分钟',
+        valid: false,
+        reason: '空间套餐会话不支持续费，超时按套餐约定费率结算',
+      };
+    }
 
     // BUG-3 fix: 纯消费模式无 hourlyRate，续费语义不成立，与 renew.service 保持一致
     if (session.billingMode === PrismaSpaceBillingMode.items) {

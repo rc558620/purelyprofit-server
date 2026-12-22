@@ -42,6 +42,11 @@ export const SALES_REPORT_ORDER_SELECT = {
   spaceSession: {
     select: {
       hourlyRate: true,
+      // 空间套餐冻结字段：收款事件把套餐在线已付与现场尾款分列
+      voucherOrderId: true,
+      packageSpacePolicy: true,
+      packagePaidAmountFen: true,
+      packageNameSnapshot: true,
       space: { select: { name: true } },
     },
   },

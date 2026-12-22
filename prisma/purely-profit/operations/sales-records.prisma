@@ -48,7 +48,8 @@ model SaleOrder {
   diningTableId                Int?                      @map("dining_table_id")
   createdAt                    DateTime                  @default(now()) @map("created_at")
   updatedAt                    DateTime                  @updatedAt @map("updated_at")
-  cashFlowRecord               FinanceCashFlowRecord?
+  /// 现金流流水（空间套餐可拆「套餐已付（platform）+ 现场尾款（结账方式）」多条）
+  cashFlowRecords              FinanceCashFlowRecord[]
   inventoryLogs                InventoryAdjustmentLog[]
   items                        SaleOrderItem[]
   operatorStaff                Staff?                    @relation("SaleOrderOperator", fields: [operatorStaffId], references: [id])

@@ -4,6 +4,7 @@
 // 存在两条同号顾客档案。一旦 `findFirst` 落到别人头上，`balance`（储值余额）
 // 就是能被当场花掉的他人资产。
 import { Test, TestingModule } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClubOrderPromotionsService } from '../orders/club-order-promotions.service';
 import { ClubVoucherOrderContextService } from './club-voucher-order-context.service';
@@ -19,7 +20,11 @@ describe('ClubVoucherOrderContextService', () => {
     marketingProduct: { findFirst: jest.fn() },
     marketingProductPackageVersion: { findFirst: jest.fn() },
     scanOrderingMenuProduct: { findMany: jest.fn() },
+    product: { findMany: jest.fn() },
+    spaceType: { findMany: jest.fn() },
+    space: { findMany: jest.fn() },
   };
+  const configService = { get: jest.fn() };
 
   let service: ClubVoucherOrderContextService;
 
@@ -29,6 +34,7 @@ describe('ClubVoucherOrderContextService', () => {
         ClubVoucherOrderContextService,
         { provide: PrismaService, useValue: prismaService },
         { provide: ClubOrderPromotionsService, useValue: {} },
+        { provide: ConfigService, useValue: configService },
       ],
     }).compile();
 
@@ -37,6 +43,7 @@ describe('ClubVoucherOrderContextService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    configService.get.mockReturnValue(true);
   });
 
   /** resolveOwnCustomer 是私有方法，这里按实现的语义直接驱动它的查询序列 */
@@ -147,6 +154,7 @@ describe('ClubVoucherOrderContextService', () => {
       {
         menuProductId: 12,
         menuProductNameSnapshot: '招牌牛肉面',
+        imageUrlSnapshot: 'https://cdn.example.com/beef-noodles.jpg',
         categoryNameSnapshot: '主食',
         quantity: 2,
         basePriceFen: 2200,
@@ -294,9 +302,154 @@ describe('ClubVoucherOrderContextService', () => {
     );
 
     expect(context.product.usage).toBe('space');
+    expect(context.product.packageKind).toBe('none');
     expect(context.product.packageSnapshot).toBeNull();
+    expect(context.product.spacePackageSnapshot).toBeNull();
     expect(
       prismaService.marketingProductPackageVersion.findFirst,
     ).not.toHaveBeenCalled();
+  });
+
+  const mockSpacePackageVersion = () => ({
+    id: 9,
+    version: 2,
+    packageName: '欢聚套餐',
+    rightsDescription: '仅限小包/中包',
+    personCount: 4,
+    validDays: 30,
+    originalAmountFen: 50000,
+    spacePolicy: 'waived',
+    spaceIncludedMinutes: null,
+    spaceHourlyRateFen: null,
+    spaceReferencePriceFen: 10000,
+    spaceUsageNotes: '整券一次核销',
+    spaceLines: [
+      {
+        kind: 'goods',
+        productId: 12,
+        productNameSnapshot: '嘉士伯',
+        unitSnapshot: '瓶',
+        categoryNameSnapshot: '啤酒',
+        imageUrlSnapshot: null,
+        quantityPerPack: 20,
+        unitPriceFen: 1200,
+        unitCostFen: 600,
+        serviceMinutes: null,
+        commissionServiceId: null,
+        commissionServiceNameSnapshot: null,
+        lineAmountFen: 24000,
+        sortOrder: 0,
+      },
+    ],
+    spaceTypes: [{ spaceTypeId: 3, spaceTypeNameSnapshot: '小包' }],
+  });
+
+  it('非餐饮门店：空间套餐读取空间套餐版本快照，人数与有效期取快照口径', async () => {
+    prismaService.marketingCustomer.findFirst.mockResolvedValue({
+      id: 1,
+      balance: 0,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValue(
+      mockVoucherProduct({ usage: 'space', packageVersion: 2 }),
+    );
+    prismaService.marketingProductPackageVersion.findFirst.mockResolvedValue(
+      mockSpacePackageVersion(),
+    );
+
+    const context = await service.resolveContext(
+      buildVoucherContext('general'),
+      { storeId: STORE_ID, productId: 21 },
+    );
+
+    expect(
+      prismaService.marketingProductPackageVersion.findFirst,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { productId: 21, version: 2, usage: 'space' },
+      }),
+    );
+    expect(context.product).toMatchObject({
+      usage: 'space',
+      packageVersion: 2,
+      packageVersionId: 9,
+      packageKind: 'space_fixed',
+      personCount: 4,
+      validDays: 30,
+      packageSnapshot: null,
+      spacePackageSnapshot: expect.objectContaining({
+        versionId: 9,
+        spacePolicy: 'waived',
+        includedMinutes: null,
+        hourlyRateFen: null,
+        referenceSpacePriceFen: 10000,
+        applicableSpaceTypes: [
+          { spaceTypeId: 3, spaceTypeNameSnapshot: '小包' },
+        ],
+      }),
+    });
+    expect(context.product.spacePackageSnapshot?.lines).toHaveLength(1);
+  });
+
+  it('非餐饮门店：空间套餐版本快照缺失时报错，不静默退化为普通券', async () => {
+    prismaService.marketingCustomer.findFirst.mockResolvedValue({
+      id: 1,
+      balance: 0,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValue(
+      mockVoucherProduct({ usage: 'space', packageVersion: 3 }),
+    );
+    prismaService.marketingProductPackageVersion.findFirst.mockResolvedValue(
+      null,
+    );
+
+    await expect(
+      service.resolveContext(buildVoucherContext('general'), {
+        storeId: STORE_ID,
+        productId: 21,
+      }),
+    ).rejects.toThrow('套餐内容暂不可售，请稍后重试');
+  });
+
+  it('总开关关闭时拦截空间套餐新售，不查询版本快照', async () => {
+    configService.get.mockReturnValue(false);
+    prismaService.marketingCustomer.findFirst.mockResolvedValue({
+      id: 1,
+      balance: 0,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValue(
+      mockVoucherProduct({ usage: 'space', packageVersion: 2 }),
+    );
+
+    await expect(
+      service.resolveContext(buildVoucherContext('general'), {
+        storeId: STORE_ID,
+        productId: 21,
+      }),
+    ).rejects.toThrow('空间团购套餐已暂停销售，请稍后重试');
+    expect(
+      prismaService.marketingProductPackageVersion.findFirst,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('空间套餐报价/下单前校验：限购份数不满足时直接拒绝，不查库存', async () => {
+    prismaService.marketingCustomer.findFirst.mockResolvedValue({
+      id: 1,
+      balance: 0,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValue(
+      mockVoucherProduct({ usage: 'space', packageVersion: 2 }),
+    );
+    prismaService.marketingProductPackageVersion.findFirst.mockResolvedValue(
+      mockSpacePackageVersion(),
+    );
+    const context = await service.resolveContext(
+      buildVoucherContext('general'),
+      { storeId: STORE_ID, productId: 21 },
+    );
+
+    await expect(
+      service.assertSpacePackageOrderable(context, 2),
+    ).rejects.toThrow('该空间套餐每单限购 1 份，整券一次核销');
+    expect(prismaService.product.findMany).not.toHaveBeenCalled();
   });
 });

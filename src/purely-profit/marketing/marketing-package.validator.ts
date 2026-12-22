@@ -15,6 +15,7 @@ export interface PackageMenuProductRecord {
   id: number;
   storeId: number;
   name: string;
+  imageUrl: string | null;
   basePrice: number;
   isActive: boolean;
   deletedAt: Date | null;
@@ -59,6 +60,7 @@ export interface NormalizedPackageItemInput {
 export interface NormalizedPackageItemSnapshot {
   menuProductId: number;
   menuProductNameSnapshot: string;
+  imageUrlSnapshot: string | null;
   categoryNameSnapshot: string | null;
   specSignature: string;
   quantity: number;
@@ -308,6 +310,7 @@ function assemblePackageItemSnapshot(
   return {
     menuProductId: product.id,
     menuProductNameSnapshot: product.name,
+    imageUrlSnapshot: product.imageUrl ?? null,
     categoryNameSnapshot: product.category.name,
     specSignature: buildSpecSignature(input.specOptionIds),
     quantity: input.quantity,

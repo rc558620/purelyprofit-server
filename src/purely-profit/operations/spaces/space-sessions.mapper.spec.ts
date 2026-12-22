@@ -52,4 +52,46 @@ describe('maskSpaceSessionCommission', () => {
 
     expect(maskSpaceSessionCommission(original)).toBe(original);
   });
+
+  it('空间套餐摘要：无提成查看权时裁掉提成服务关联字段，保留履约行与技师分配', () => {
+    const original = {
+      id: 1,
+      package: {
+        voucherOrderId: '501',
+        packageName: '欢享理疗套餐',
+        spacePolicy: 'waived',
+        spacePolicyLabel: '本次免空间费',
+        feeDescription: '本次开台至结账免空间费',
+        paidAmountFen: 39800,
+        items: [
+          {
+            id: '11',
+            voucherOrderSpaceLineId: 101,
+            kind: 'service',
+            productName: '针灸',
+            totalQuantity: 1,
+            unitPriceFen: 3000,
+            lineAmountFen: 3000,
+            commissionServiceId: 1,
+            commissionServiceName: '针灸',
+            assignments: [
+              { technicianId: 8, technicianName: '技师甲', times: 1 },
+            ],
+          },
+        ],
+      },
+    } as unknown as SpaceSessionResponseDto;
+
+    const masked = maskSpaceSessionCommission(original);
+
+    expect(masked).not.toBe(original);
+    expect(masked.package?.items[0]).not.toHaveProperty('commissionServiceId');
+    expect(masked.package?.items[0]).not.toHaveProperty(
+      'commissionServiceName',
+    );
+    expect(masked.package?.items[0]?.assignments).toEqual([
+      { technicianId: 8, technicianName: '技师甲', times: 1 },
+    ]);
+    expect(original.package?.items[0]?.commissionServiceId).toBe(1);
+  });
 });

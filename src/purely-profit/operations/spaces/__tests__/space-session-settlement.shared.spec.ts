@@ -57,6 +57,204 @@ const makeSession = (
 const NO_ITEMS: SpaceSessionItemRecord[] = [];
 const NO_RENEW: SpaceSessionRenewRecord[] = [];
 
+// ---------- 空间套餐结算（含时/另计毫秒口径 + 父行/已付行） ----------
+
+describe('buildSpaceSessionSettlement — 空间套餐', () => {
+  const makePackageSession = (
+    overrides: Partial<SpaceSessionSettlementRecord> = {},
+  ) =>
+    makeSession({
+      billingMode: 'items' as const,
+      hourlyRate: null,
+      voucherOrderId: 501,
+      packageSpacePolicy: 'included_minutes',
+      packageIncludedMinutes: 180,
+      packageHourlyRateFen: 6000,
+      packagePaidAmountFen: 39800,
+      packageCostFen: 12000,
+      packageNameSnapshot: '欢聚套餐',
+      ...overrides,
+    });
+
+  it('不收/免空间费：空间费为 0，套餐消费父行与等额已付行相消，只计营业额一次', () => {
+    for (const policy of ['no_fee', 'waived'] as const) {
+      const result = buildSpaceSessionSettlement({
+        session: makePackageSession({
+          packageSpacePolicy: policy,
+          packageIncludedMinutes: null,
+          packageHourlyRateFen: null,
+        }),
+        checkoutAt: BASE_TIME.getTime() + 90 * 60 * 1000,
+        payload: {},
+        items: NO_ITEMS,
+        renewRecords: NO_RENEW,
+      });
+      expect(result.timeCost).toBe(0);
+      expect(result.packageConsumption).toBe(398);
+      expect(result.totalAmount).toBe(0);
+      expect(result.grossRevenue).toBe(398);
+      expect(result.grossProfit).toBe(278);
+      expect(result.totalQuantity).toBe(0);
+      expect(
+        result.orderItems.find(
+          (item) => item.productId === 'SYS_PACKAGE_CONSUMPTION',
+        ),
+      ).toMatchObject({
+        productName: '欢聚套餐（团购套餐）',
+        categoryName: '团购套餐',
+        salePrice: 398,
+        profit: 278,
+        quantity: 1,
+      });
+      expect(
+        result.orderItems.find((item) => item.productId === 'SYS_PACKAGE_PAID'),
+      ).toMatchObject({ productName: '团购套餐已付', salePrice: -398 });
+      expect(
+        result.orderItems.some(
+          (item) =>
+            item.productId === 'SYS_PREPAID_DEDUCTION' ||
+            item.productId === 'SYS_RENEW_DEDUCTION' ||
+            item.productId === 'SYS_TIME_BILLING',
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it('含时 180 分钟：179分59秒/正好180分钟收 0，180分钟+1毫秒收 1 元，210分钟收 30 元', () => {
+    const buildAt = (offsetMs: number) =>
+      buildSpaceSessionSettlement({
+        session: makePackageSession(),
+        checkoutAt: BASE_TIME.getTime() + offsetMs,
+        payload: {},
+        items: NO_ITEMS,
+        renewRecords: NO_RENEW,
+      });
+    expect(buildAt(179 * 60_000 + 59_000).timeCost).toBe(0);
+    expect(buildAt(180 * 60_000).timeCost).toBe(0);
+    expect(buildAt(180 * 60_000 + 1).timeCost).toBe(1);
+    expect(buildAt(210 * 60_000).timeCost).toBe(30);
+  });
+
+  it('含时超时 + 加购：现场应收只收超时与加购，套餐已付不抵超时费', () => {
+    const items: SpaceSessionItemRecord[] = [
+      {
+        productId: 'P1',
+        productName: '百威啤酒',
+        categoryName: '酒水',
+        salePrice: 12,
+        profit: 5,
+        quantity: 2,
+        lineTotal: 24,
+      },
+    ];
+    const result = buildSpaceSessionSettlement({
+      session: makePackageSession(),
+      checkoutAt: BASE_TIME.getTime() + 210 * 60 * 1000,
+      payload: {},
+      items,
+      renewRecords: NO_RENEW,
+    });
+    expect(result.timeCost).toBe(30);
+    expect(result.itemsCost).toBe(24);
+    expect(result.totalAmount).toBe(54);
+    expect(result.packageConsumption).toBe(398);
+    // 营业额 = 套餐已付 398 + 加购 24 + 超时空间费 30
+    expect(result.grossRevenue).toBe(452);
+    // 利润 = 套餐(398-120) + 加购 10 + 空间费 30
+    expect(result.grossProfit).toBe(318);
+    expect(
+      result.orderItems.find((item) => item.productId === 'SYS_PACKAGE_PAID')
+        ?.salePrice,
+    ).toBe(-398);
+  });
+
+  it('另计空间费：按全程计时收费，30 分钟 60元/小时收 30 元', () => {
+    const result = buildSpaceSessionSettlement({
+      session: makePackageSession({
+        packageSpacePolicy: 'separately_timed',
+        packageIncludedMinutes: 0,
+        packageHourlyRateFen: 6000,
+      }),
+      checkoutAt: BASE_TIME.getTime() + 30 * 60 * 1000,
+      payload: {},
+      items: NO_ITEMS,
+      renewRecords: NO_RENEW,
+    });
+    expect(result.timeCost).toBe(30);
+    expect(result.totalAmount).toBe(30);
+    expect(
+      result.orderItems.find(
+        (item) => item.productId === 'SYS_PACKAGE_SPACE_FEE',
+      ),
+    ).toMatchObject({ productName: '空间费用 30分钟', salePrice: 30 });
+    expect(result.grossRevenue).toBe(428);
+    expect(result.grossProfit).toBe(278 + 30);
+  });
+
+  it('0 元套餐：现场收 0，成本仍按整包扣一次', () => {
+    const result = buildSpaceSessionSettlement({
+      session: makePackageSession({
+        packageSpacePolicy: 'waived',
+        packageIncludedMinutes: null,
+        packageHourlyRateFen: null,
+        packagePaidAmountFen: 0,
+      }),
+      checkoutAt: BASE_TIME.getTime() + 30 * 60 * 1000,
+      payload: {},
+      items: NO_ITEMS,
+      renewRecords: NO_RENEW,
+    });
+    expect(result.packageConsumption).toBe(0);
+    expect(result.totalAmount).toBe(0);
+    expect(result.grossRevenue).toBe(0);
+    expect(result.grossProfit).toBe(-120);
+    expect(
+      result.orderItems.some((item) => item.productId === 'SYS_PACKAGE_PAID'),
+    ).toBe(false);
+  });
+
+  it('套餐 + 自助下单已付 + 手工加购：只收未付加购，套餐不重复贡献商品件数', () => {
+    const items: SpaceSessionItemRecord[] = [
+      {
+        productId: 'P1',
+        productName: '百威啤酒',
+        categoryName: '酒水',
+        salePrice: 12,
+        profit: 5,
+        quantity: 2,
+        lineTotal: 24,
+        sourceType: 'member_self_order',
+        sourceChannel: 'wechat',
+        sourceOrderNo: 'SO1',
+      },
+      {
+        productId: 'P2',
+        productName: '薯片',
+        categoryName: '零食',
+        salePrice: 10,
+        profit: 4,
+        quantity: 1,
+        lineTotal: 10,
+      },
+    ];
+    const result = buildSpaceSessionSettlement({
+      session: makePackageSession({
+        packageSpacePolicy: 'waived',
+        packageIncludedMinutes: null,
+        packageHourlyRateFen: null,
+      }),
+      checkoutAt: BASE_TIME.getTime() + 30 * 60 * 1000,
+      payload: {},
+      items,
+      renewRecords: NO_RENEW,
+    });
+    expect(result.selfOrderDeduction).toBe(24);
+    expect(result.totalAmount).toBe(10);
+    expect(result.grossRevenue).toBe(408);
+    expect(result.totalQuantity).toBe(3);
+  });
+});
+
 // ---------- timed 模式 ----------
 
 describe('buildSpaceSessionSettlement — timed 模式', () => {

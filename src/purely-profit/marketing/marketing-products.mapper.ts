@@ -24,6 +24,7 @@ import type {
   VoucherUsageValue,
 } from './marketing.utils';
 import type { NormalizedProductBilling } from './marketing-products.billing';
+import { mapVersionRecordToSnapshot } from './marketing-space-package.mapper';
 
 /** 产品行统一 include：分类名 + 当前最新套餐版本（含明细与规格快照） */
 export const MARKETING_PRODUCT_ROW_INCLUDE = {
@@ -44,6 +45,17 @@ export const MARKETING_PRODUCT_ROW_INCLUDE = {
           },
         },
       },
+      spaceLines: {
+        orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+        include: {
+          specs: {
+            orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+          },
+        },
+      },
+      spaceTypes: {
+        orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+      },
     },
   },
 } satisfies Prisma.MarketingProductInclude;
@@ -62,6 +74,17 @@ export function toProductRow(
           (version) => version.version === row.packageVersion,
         )
       : undefined;
+  const isSpaceFixed = row.usage === 'space' && row.packageVersion > 0;
+  const spacePackage =
+    isSpaceFixed && currentVersion
+      ? mapVersionRecordToSnapshot(currentVersion)
+      : null;
+  const packageKind: MarketingProductRow['packageKind'] =
+    row.usage === 'scan_ordering'
+      ? 'catering_fixed'
+      : isSpaceFixed
+        ? 'space_fixed'
+        : 'none';
   return {
     id: row.id,
     storeId: row.storeId,
@@ -83,6 +106,8 @@ export function toProductRow(
     packageVersion: row.packageVersion ?? 0,
     packageOriginalAmountFen: currentVersion?.originalAmountFen ?? 0,
     packageItems: mapPackageItemRows(currentVersion?.items ?? []),
+    packageKind,
+    spacePackage,
     validDays: row.validDays,
     billingMode: row.billingMode,
     hourlyRate: row.hourlyRate,
@@ -113,6 +138,7 @@ function mapPackageItemRows(
     return {
       menuProductId: item.menuProductId,
       menuProductName: item.menuProductNameSnapshot,
+      imageUrl: item.imageUrlSnapshot ?? null,
       categoryName: item.categoryNameSnapshot,
       specOptionIds: specs.map((spec) => spec.specOptionId),
       specNames: specs.map((spec) => spec.specOptionName),

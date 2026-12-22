@@ -137,6 +137,17 @@ describe('SpacePrintDataService.loadOrder', () => {
               },
               orderBy: { sortOrder: 'asc' },
             },
+            packageItems: {
+              select: {
+                id: true,
+                kind: true,
+                productNameSnapshot: true,
+                unitSnapshot: true,
+                totalQuantity: true,
+                sortOrder: true,
+              },
+              orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+            },
           },
         },
       },

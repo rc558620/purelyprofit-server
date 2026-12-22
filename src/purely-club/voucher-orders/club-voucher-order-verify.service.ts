@@ -135,6 +135,15 @@ export class ClubVoucherOrderVerifyService {
         // 已核销（used）幂等返回；开台/录单履约后的 used 也视为已核销。
         // 但仅顾客确认未履约且已过期的 used 券不能继续返回成功，必须按过期拦截。
         if (order.status === 'used') {
+          // 已绑定开台会话/扫码单的券不可重新核销，直接拒绝而不是返回核销成功
+          if (order.usedSessionId != null || order.usedScanOrderId != null) {
+            throw new BadRequestException(
+              clubVoucherError(
+                CLUB_VOUCHER_ERROR_CODE.STATUS_VERIFY_NOT_ALLOWED,
+                '该团购券已到店履约使用，无需重复核销',
+              ),
+            );
+          }
           const fulfillment = {
             verifyAt: toDate(order.verifyAt),
             usedAt: toDate(order.usedAt),
@@ -193,6 +202,7 @@ export class ClubVoucherOrderVerifyService {
           WHERE id = ${order.id}
             AND status = 'pending'
             AND refund_no IS NULL
+            AND used_session_id IS NULL
             AND used_scan_order_id IS NULL
             AND (
               expires_at IS NULL

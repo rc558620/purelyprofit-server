@@ -154,6 +154,13 @@ export class EscPosTicketBuilder {
     const out: number[] = [];
     this.raw(out, ESC, 0x40); // 初始化打印机
 
+    const isPackageOrder = Boolean(
+      ticket.packageName ||
+      (ticket.packageItems?.length ?? 0) > 0 ||
+      (ticket.packagePaid ?? 0) > 0 ||
+      (ticket.spaceFee ?? 0) > 0,
+    );
+
     if (ticket.storeName) {
       this.line(out, ticket.storeName, {
         align: 'center',
@@ -185,12 +192,47 @@ export class EscPosTicketBuilder {
     this.line(out, `时长：${ticket.durationLabel}`);
     this.line(out, `计费：${ticket.billingModeLabel}`);
     if (ticket.hourlyRate != null) {
-      this.line(out, `台位费单价：￥${ticket.hourlyRate.toFixed(2)}/小时`);
+      const rateLabel = isPackageOrder ? '空间费率' : '台位费单价';
+      this.line(out, `${rateLabel}：￥${ticket.hourlyRate.toFixed(2)}/小时`);
     }
     this.line(out, DIVIDER);
 
     // 商品明细：全部会话明细（含系统内置行），商品合计单独行
-    if (ticket.items.length > 0) {
+    if (isPackageOrder) {
+      if (ticket.packageName) {
+        this.line(out, `套餐：${ticket.packageName}`);
+      }
+      if (ticket.packageItems && ticket.packageItems.length > 0) {
+        this.line(out, '套餐已含');
+        for (const item of ticket.packageItems) {
+          const specSuffix =
+            item.specNames && item.specNames.length > 0
+              ? ` [${item.specNames.join('、')}]`
+              : '';
+          this.line(
+            out,
+            `${item.name}${specSuffix} x${item.quantity}  (套餐已含)`,
+          );
+        }
+      }
+      if (ticket.items.length > 0) {
+        this.line(out, '额外消费');
+        for (const item of ticket.items) {
+          const name =
+            item.sourceType === 'member_self_order'
+              ? `${item.name} (自助)`
+              : item.name;
+          this.line(
+            out,
+            `${name} x${item.quantity}  ￥${item.subtotal.toFixed(2)}`,
+          );
+          if (item.specNames && item.specNames.length > 0) {
+            this.line(out, `  ${item.specNames.join('、')}`);
+          }
+        }
+        this.line(out, `额外消费合计：￥${ticket.itemsCost.toFixed(2)}`);
+      }
+    } else if (ticket.items.length > 0) {
       this.line(out, '商品明细');
       for (const item of ticket.items) {
         // 自助下单商品：商品名后拼「 (自助)」，与云打印格式一致
@@ -210,8 +252,16 @@ export class EscPosTicketBuilder {
       this.line(out, `商品合计：￥${ticket.itemsCost.toFixed(2)}`);
     }
 
-    // 台位费：不占商品明细行，作为「商品合计」下方的单列汇总行
-    if (ticket.timeCost > 0) {
+    if (isPackageOrder) {
+      if ((ticket.packagePaid ?? 0) > 0) {
+        this.line(out, `套餐已付：￥${ticket.packagePaid!.toFixed(2)}`);
+      }
+      if ((ticket.spaceFee ?? 0) > 0) {
+        const label = ticket.spaceFeeLabel ? ` (${ticket.spaceFeeLabel})` : '';
+        this.line(out, `空间费用${label}：￥${ticket.spaceFee!.toFixed(2)}`);
+      }
+    } else if (ticket.timeCost > 0) {
+      // 台位费：不占商品明细行，作为「商品合计」下方的单列汇总行
       this.line(
         out,
         `台位费 (${ticket.timeFeeLabel})：￥${ticket.timeCost.toFixed(2)}`,
@@ -227,7 +277,10 @@ export class EscPosTicketBuilder {
       );
     }
 
-    // 抵扣区：续费抵扣 + 预付抵扣 + 自助下单 (已支付) + 会员卡抵扣
+    // 抵扣区：套餐已付抵扣 + 续费抵扣 + 预付抵扣 + 自助下单 (已支付) + 会员卡抵扣
+    if (isPackageOrder && (ticket.packagePaid ?? 0) > 0) {
+      this.line(out, `套餐已付抵扣：-￥${ticket.packagePaid!.toFixed(2)}`);
+    }
     if (ticket.renewDeduction > 0) {
       this.line(out, `续费抵扣：-￥${ticket.renewDeduction.toFixed(2)}`);
     }

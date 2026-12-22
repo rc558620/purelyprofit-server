@@ -6,6 +6,7 @@ model SpaceType {
   updatedAt DateTime @updatedAt @map("updated_at")
   store     Store    @relation(fields: [storeId], references: [id])
   spaces    Space[]
+  spacePackageVersionTypes MarketingProductSpacePackageSpaceType[]
 
   @@unique([storeId, name])
   @@index([storeId, updatedAt])
@@ -151,12 +152,29 @@ model SpaceSession {
   itemsCost                    Int                       @default(0) @map("items_cost")
   /// 技师提成分配快照 [{ technicianId: Int, technicianName, serviceIds: Int[], serviceNames: string[], commission: Int(分) }]
   commissionAssignments        Json?                     @map("commission_assignments")
+  /// 本次开台绑定的空间套餐券单 ID（一券一会话；普通券/无券为空）
+  voucherOrderId               Int?                      @unique @map("voucher_order_id")
+  /// 空间套餐锁定规则：no_fee | waived | included_minutes | separately_timed
+  packageSpacePolicy           String?                   @map("package_space_policy") @db.VarChar(32)
+  /// 空间套餐包含分钟数（含时规则）
+  packageIncludedMinutes       Int?                      @map("package_included_minutes")
+  /// 空间套餐超时/另计小时费率（分/小时）
+  packageHourlyRateFen         Int?                      @map("package_hourly_rate_fen")
+  /// 券单真实已付金额快照（分，含 0 元）
+  packagePaidAmountFen         Int?                      @map("package_paid_amount_fen")
+  /// 套餐整单成本快照（分，仅父行扣一次）
+  packageCostFen               Int?                      @map("package_cost_fen")
+  /// 空间套餐名称快照
+  packageNameSnapshot          String?                   @map("package_name_snapshot") @db.VarChar(100)
   status                       SpaceSessionStatus        @default(active)
   createdAt                    DateTime                  @default(now()) @map("created_at")
   updatedAt                    DateTime                  @updatedAt @map("updated_at")
   sessionItems                 SpaceSessionItem[]
+  /// 空间套餐履约行（只读，与可变加购行隔离）
+  packageItems                 SpaceSessionPackageItem[]
   sessionRenewRecords          SpaceSessionRenewRecord[]
   commissionRecords            CommissionRecord[]
+  voucherOrder                 ClubVoucherOrder?         @relation("SpaceSessionVoucherOrder", fields: [voucherOrderId], references: [id], onDelete: Restrict)
   openOperatorStaff            Staff?                    @relation("SpaceSessionOpenOperator", fields: [openOperatorStaffId], references: [id])
   activeCard                   MemberCard?               @relation("SpaceSessionActiveCard", fields: [activeCardId], references: [id])
   reservation                  SpaceReservation?         @relation(fields: [reservationId], references: [id])
@@ -272,4 +290,65 @@ enum SpaceBillingMode {
   items
   mixed
   countdown
+}
+
+/// 空间套餐会话履约行：会话开台时按券单冻结明细生成，只读，不参与追加商品合并
+model SpaceSessionPackageItem {
+  id                            Int                                       @id @default(autoincrement())
+  sessionId                     Int                                       @map("session_id")
+  voucherOrderSpaceLineId       Int                                       @map("voucher_order_space_line_id")
+  kind                          String                                    @db.VarChar(16)
+  productId                     Int?                                      @map("product_id")
+  productNameSnapshot           String                                    @map("product_name_snapshot") @db.VarChar(100)
+  unitSnapshot                  String?                                   @map("unit_snapshot") @db.VarChar(20)
+  /// 规格签名快照（规格选项 ID 升序逗号拼接；无规格为空串）
+  specSignature                 String                                    @default("") @map("spec_signature") @db.VarChar(128)
+  /// 规格快照（JSON 数组：选项 ID/组名/选项名/加价分/排序；无规格为空）
+  specsSnapshot                 Json?                                     @map("specs_snapshot")
+  totalQuantity                 Int                                       @map("total_quantity")
+  unitPriceFen                  Int                                       @map("unit_price_fen")
+  unitCostFen                   Int?                                      @map("unit_cost_fen")
+  serviceMinutes                Int?                                      @map("service_minutes")
+  commissionServiceId           Int?                                      @map("commission_service_id")
+  commissionServiceNameSnapshot String?                                   @map("commission_service_name_snapshot") @db.VarChar(100)
+  sortOrder                     Int                                       @default(0) @map("sort_order")
+  createdAt                     DateTime                                  @default(now()) @map("created_at")
+  session                       SpaceSession                              @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  voucherOrderSpaceLine         ClubVoucherOrderSpacePackageLine          @relation(fields: [voucherOrderSpaceLineId], references: [id], onDelete: Restrict)
+  assignments                   SpaceSessionPackageServiceAssignment[]
+
+  @@unique([sessionId, voucherOrderSpaceLineId], map: "uq_space_session_package_items_session_line")
+  @@index([sessionId, sortOrder], map: "idx_space_session_package_items_session_sort")
+  @@index([productId], map: "idx_space_session_package_items_product")
+  @@map("space_session_package_items")
+}
+
+/// 空间套餐服务行的人员分配：同一履约行 + 技师唯一，次数之和不得超过购买次数
+model SpaceSessionPackageServiceAssignment {
+  id                    Int                     @id @default(autoincrement())
+  packageItemId         Int                     @map("package_item_id")
+  technicianId          Int                     @map("technician_id")
+  technicianNameSnapshot String?                @map("technician_name_snapshot") @db.VarChar(100)
+  times                 Int
+  createdAt             DateTime                @default(now()) @map("created_at")
+  packageItem           SpaceSessionPackageItem @relation(fields: [packageItemId], references: [id], onDelete: Cascade)
+
+  @@unique([packageItemId, technicianId], map: "uq_space_session_package_assignments_item_tech")
+  @@map("space_session_package_service_assignments")
+}
+
+/// 开台请求持久化幂等：同键同参回放原结果，同键异参拒绝
+model SpaceSessionOpenIdempotency {
+  id               Int      @id @default(autoincrement())
+  storeId          Int      @map("store_id")
+  idempotencyKey   String   @map("idempotency_key") @db.VarChar(128)
+  requestHash      String   @map("request_hash") @db.VarChar(64)
+  sessionId        Int      @map("session_id")
+  responseSnapshot Json?    @map("response_snapshot")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@unique([storeId, idempotencyKey], map: "uq_space_session_open_idempotency_store_key")
+  @@index([sessionId], map: "idx_space_session_open_idempotency_session")
+  @@map("space_session_open_idempotencies")
 }

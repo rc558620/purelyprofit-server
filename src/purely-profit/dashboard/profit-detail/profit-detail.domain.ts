@@ -1,10 +1,13 @@
 import {
   isDeductionItem,
   isGrouponVoucherItemName,
+  isSpacePackageConsumptionItemName,
+  SPACE_FEE_NAME_RE,
   toOptionalMediaText,
   toOptionalText,
 } from '../../commerce/commerce.utils';
 import { getShanghaiDayStartMs } from '../../../shared/shanghai-time.utils';
+import { resolveSelfOrderPairing } from '../../commerce/sales-item-pairing.utils';
 import { Money } from '../../../shared/money.utils';
 import type {
   AggregatedRankProduct,
@@ -128,6 +131,29 @@ function isInRange(timestamp: number, range: ProfitDateRange): boolean {
   return timestamp >= range.start && timestamp <= range.end;
 }
 
+/**
+ * 自助下单抵扣行与其配对正向行按金额口径应成对排除（已在小程序侧单独出单），
+ * 返回需要整体跳过的下标集合；配对按「同订单 + 同商品名 + 行金额相等」精确识别，
+ * 避免同名手动加购行被误排除。
+ */
+function resolveSelfOrderExcludedIndexes(
+  rows: SaleOrderItemRow[],
+): Set<number> {
+  const pairing = resolveSelfOrderPairing(
+    rows.map((row) => ({
+      productName: row.productName,
+      salePrice: Number(row.salePrice),
+      profit: Number(row.profit),
+      quantity: row.quantity,
+      orderId: row.order.id,
+    })),
+  );
+  return new Set([
+    ...pairing.pairedPositiveIndexes,
+    ...pairing.deductionIndexes,
+  ]);
+}
+
 function accumulateSaleRow(
   acc: SalesAccumulator,
   row: SaleOrderItemRow,
@@ -174,7 +200,13 @@ function accumulateSaleRow(
   // 只踢出商品排行榜，上方金额汇总（营业额/利润/商品成本）与日趋势仍含券面，
   // 门店真实营收一分不少，券的毛利请到营销中心的团购券维度看。
   if (
-    isGrouponVoucherItemName(row.productName, row.categoryName ?? undefined)
+    isGrouponVoucherItemName(row.productName, row.categoryName ?? undefined) ||
+    // 空间套餐父行 / 空间费用行是记账载体，不进商品排行（金额汇总仍含）
+    isSpacePackageConsumptionItemName(
+      row.productName,
+      row.categoryName ?? undefined,
+    ) ||
+    SPACE_FEE_NAME_RE.test(row.productName)
   ) {
     return;
   }
@@ -238,16 +270,17 @@ export function aggregateSales(
 ): SalesAggregationResult {
   const acc = createSalesAccumulator();
   const range: ProfitDateRange = { start, end };
-  for (const row of rows) {
-    if (!isEligibleSaleRow(row)) {
-      continue;
+  const selfOrderExcludedIndexes = resolveSelfOrderExcludedIndexes(rows);
+  rows.forEach((row, index) => {
+    if (!isEligibleSaleRow(row) || selfOrderExcludedIndexes.has(index)) {
+      return;
     }
     const timestamp = row.order.date.getTime();
     if (!isInRange(timestamp, range)) {
-      continue;
+      return;
     }
     accumulateSaleRow(acc, row, timestamp, options);
-  }
+  });
   return buildSalesAggregation(
     acc,
     options.rank !== false,
@@ -263,16 +296,17 @@ export function aggregateSalesTotals(
 ): SalesAggregationResult {
   const acc = createSalesAccumulator();
   const range: ProfitDateRange = { start, end };
-  for (const row of rows) {
-    if (!isEligibleSaleRow(row)) {
-      continue;
+  const selfOrderExcludedIndexes = resolveSelfOrderExcludedIndexes(rows);
+  rows.forEach((row, index) => {
+    if (!isEligibleSaleRow(row) || selfOrderExcludedIndexes.has(index)) {
+      return;
     }
     const timestamp = row.order.date.getTime();
     if (!isInRange(timestamp, range)) {
-      continue;
+      return;
     }
     accumulateSaleRow(acc, row, timestamp, { daily: false, rank: false });
-  }
+  });
   return buildSalesAggregation(acc, false, false);
 }
 

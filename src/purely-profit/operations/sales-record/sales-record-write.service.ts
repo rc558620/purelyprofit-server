@@ -1,4 +1,9 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { toOptionalText } from '../../commerce/commerce.utils';
@@ -242,7 +247,14 @@ export class SalesRecordWriteService {
   async remove(user: AuthenticatedUser, salesRecordId: number): Promise<void> {
     const record = await this.prisma.saleOrder.findUnique({
       where: { id: salesRecordId },
-      select: { id: true, storeId: true, totalRevenue: true },
+      select: {
+        id: true,
+        storeId: true,
+        totalRevenue: true,
+        spaceSession: {
+          select: { voucherOrderId: true, packageSpacePolicy: true },
+        },
+      },
     });
 
     if (!record) {
@@ -255,6 +267,16 @@ export class SalesRecordWriteService {
       'sales:delete',
       '无权删除该销售记录',
     );
+
+    // 已履约空间套餐：删除销售单会回滚套餐实物出库并抹掉履约事实，禁止绕过核销退款
+    if (
+      record.spaceSession?.voucherOrderId != null ||
+      record.spaceSession?.packageSpacePolicy != null
+    ) {
+      throw new ConflictException(
+        '已履约空间套餐的销售记录不可删除，如需售后请联系平台人工处理',
+      );
+    }
 
     await this.prisma.$transaction(async (transaction) => {
       await this.inventoryService.revertSaleDeduction(transaction, {

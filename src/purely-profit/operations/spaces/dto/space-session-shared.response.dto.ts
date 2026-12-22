@@ -128,12 +128,140 @@ export class SpaceSessionRenewRecordResponseDto {
   renewedAt: number;
 }
 
+export class SpaceSessionPackageServiceAssignmentResponseDto {
+  @ApiProperty({ example: 8, description: '服务人员（技师）ID' })
+  technicianId: number;
+
+  @ApiProperty({ example: '王强', description: '服务人员姓名快照' })
+  technicianName: string;
+
+  @ApiProperty({ example: 1, description: '该技师承担的次数' })
+  times: number;
+}
+
+export class SpaceSessionPackageItemResponseDto {
+  @ApiProperty({ example: '1', description: '会话履约行 ID' })
+  id: string;
+
+  @ApiProperty({ example: 101, description: '券单冻结行 ID（稳定追溯）' })
+  voucherOrderSpaceLineId: number;
+
+  @ApiProperty({ example: 'service', description: '行类型：goods / service' })
+  kind: 'goods' | 'service';
+
+  @ApiPropertyOptional({ example: '12', description: '实物商品 ID' })
+  productId?: string;
+
+  @ApiProperty({ example: '推拿', description: '商品或服务名称快照' })
+  productName: string;
+
+  @ApiPropertyOptional({ example: '次', description: '单位快照' })
+  unit?: string;
+
+  @ApiPropertyOptional({
+    description:
+      '冻结规格快照 [{ specOptionId, groupName?, name, extraPriceFen, sortOrder }]',
+  })
+  specs?: Array<{
+    specOptionId: string;
+    groupName?: string;
+    name: string;
+    extraPriceFen: number;
+    sortOrder: number;
+  }>;
+
+  @ApiPropertyOptional({ description: '规格名称列表' })
+  specNames?: string[];
+
+  @ApiProperty({ example: 2, description: '展开总量 = 每份数量 × 购买份数' })
+  totalQuantity: number;
+
+  @ApiProperty({ example: 3000, description: '单位参考原价（分，仅展示）' })
+  unitPriceFen: number;
+
+  @ApiProperty({ example: 6000, description: '行参考原价（分）= 单价 × 总量' })
+  lineAmountFen: number;
+
+  @ApiPropertyOptional({
+    example: 30,
+    description: '单次服务参考分钟（服务行）',
+  })
+  serviceMinutes?: number;
+
+  @ApiPropertyOptional({ example: 3, description: '关联提成服务 ID（可选）' })
+  commissionServiceId?: number;
+
+  @ApiPropertyOptional({
+    example: '推拿',
+    description: '关联提成服务名称（可选）',
+  })
+  commissionServiceName?: string;
+
+  @ApiPropertyOptional({
+    type: [SpaceSessionPackageServiceAssignmentResponseDto],
+    description: '服务行人员分配（goods 行不返回）',
+  })
+  assignments?: SpaceSessionPackageServiceAssignmentResponseDto[];
+}
+
+/** 空间套餐会话摘要与履约行（开台响应返回，后续详情/结账读同一落库事实） */
+export class SpaceSessionPackageResponseDto {
+  @ApiProperty({ example: '123', description: '绑定的券单 ID' })
+  voucherOrderId: string;
+
+  @ApiProperty({ example: '欢聚套餐', description: '套餐名称快照' })
+  packageName: string;
+
+  @ApiProperty({
+    example: 'waived',
+    description: '锁定空间规则',
+  })
+  spacePolicy: 'no_fee' | 'waived' | 'included_minutes' | 'separately_timed';
+
+  @ApiProperty({ example: '本次免空间费', description: '空间规则中文标签' })
+  spacePolicyLabel: string;
+
+  @ApiProperty({
+    example: '本次开台至结账免空间费',
+    description: '空间费用说明',
+  })
+  feeDescription: string;
+
+  @ApiPropertyOptional({ example: 180, description: '含时规则包含分钟数' })
+  includedMinutes?: number;
+
+  @ApiPropertyOptional({
+    example: 6000,
+    description: '超时/另计小时费率（分）',
+  })
+  hourlyRateFen?: number;
+
+  @ApiProperty({
+    example: 39800,
+    description: '券单真实已付金额（分，只结清套餐）',
+  })
+  paidAmountFen: number;
+
+  @ApiProperty({
+    type: [SpaceSessionPackageItemResponseDto],
+    description: '套餐履约行（只读，与可变加购行隔离）',
+  })
+  items: SpaceSessionPackageItemResponseDto[];
+}
+
 export class SpaceSessionCommissionAssignmentResponseDto {
   @ApiProperty({ example: 1, description: '服务人员 ID' })
   technicianId: number;
 
   @ApiProperty({ example: '王强', description: '服务人员姓名快照' })
   technicianName: string;
+
+  @ApiPropertyOptional({
+    type: [Number],
+    example: [2],
+    description: '每服务累计次数（与 serviceIds 对齐；套餐多次服务聚合时返回）',
+  })
+  serviceQuantities?: number[];
 
   @ApiProperty({ example: [1, 2], description: '关联服务 ID 列表' })
   serviceIds: number[];
@@ -291,6 +419,21 @@ export class SpaceSessionResponseDto {
   @ValidateNested({ each: true })
   @Type(() => SpaceSessionRenewRecordResponseDto)
   renewRecords: SpaceSessionRenewRecordResponseDto[];
+
+  @ApiPropertyOptional({
+    type: SpaceSessionPackageResponseDto,
+    description: '空间套餐锁定摘要与履约行（套餐会话才返回）',
+  })
+  package?: SpaceSessionPackageResponseDto;
+
+  @ApiPropertyOptional({
+    example: 'space_fixed',
+    description: '套餐类型（套餐会话为 space_fixed）',
+  })
+  packageKind?: 'space_fixed';
+
+  @ApiPropertyOptional({ example: '123', description: '绑定的空间套餐券单 ID' })
+  voucherOrderId?: string;
 
   @ApiPropertyOptional({
     type: [SpaceSessionCommissionAssignmentResponseDto],

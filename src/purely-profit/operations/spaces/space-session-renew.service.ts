@@ -26,6 +26,10 @@ import type {
 import { toSpaceSessionResponse } from './space-sessions.mapper';
 import { normalizeRenewPayload } from './space-session-payload.shared';
 import type { SpaceSessionRenewRecord } from './space-sessions.types';
+import {
+  SPACE_SESSION_PACKAGE_ERROR_CODE,
+  spaceSessionPackageConflict,
+} from './space-session-package.errors';
 
 const generateSpaceSessionRenewRecordId = (): string => `rn_${randomUUID()}`;
 
@@ -124,6 +128,14 @@ export class SpaceSessionRenewService {
 
           if (latestSession.status !== PrismaSpaceSessionStatus.active) {
             throw new ConflictException('当前会话已结账，无法继续续费');
+          }
+
+          // 空间套餐会话禁止续费抵扣/重置时长：超时继续按套餐约定费率结算
+          if (latestSession.voucherOrderId != null) {
+            throw spaceSessionPackageConflict(
+              SPACE_SESSION_PACKAGE_ERROR_CODE.RULE_CONFLICT_PAYMENT,
+              '空间套餐会话不支持续费，超时按套餐约定费率结算',
+            );
           }
 
           // 纯消费模式无 hourlyRate，续费语义不成立；timed / mixed / countdown 均可续费

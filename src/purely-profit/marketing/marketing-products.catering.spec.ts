@@ -15,6 +15,7 @@ import type {
   MarketingProductPackageItemRow,
   MarketingProductRow,
 } from './marketing.types';
+import { MarketingProductsSpaceService } from './marketing-products-space.service';
 
 const user: AuthenticatedUser = {
   id: 1,
@@ -44,6 +45,7 @@ const user: AuthenticatedUser = {
 const snapshot: NormalizedPackageItemSnapshot = {
   menuProductId: 101,
   menuProductNameSnapshot: '招牌牛肉面',
+  imageUrlSnapshot: null,
   categoryNameSnapshot: '主食',
   specSignature: '302',
   quantity: 2,
@@ -68,6 +70,7 @@ const buildItemRow = (
 ): MarketingProductPackageItemRow => ({
   menuProductId: 101,
   menuProductName: '招牌牛肉面',
+  imageUrl: 'https://cdn.example.com/beef-noodles.jpg',
   categoryName: '主食',
   specOptionIds: [302],
   specNames: ['大份'],
@@ -110,6 +113,8 @@ const buildProductRow = (
   packageVersion: 1,
   packageOriginalAmountFen: 12800,
   packageItems: [buildItemRow()],
+  packageKind: 'catering_fixed',
+  spacePackage: null,
   validDays: 7,
   billingMode: 'items',
   hourlyRate: null,
@@ -142,6 +147,7 @@ const buildVersionRecord = (version = 1) => ({
       versionId: 10 + version,
       menuProductId: 101,
       menuProductNameSnapshot: '招牌牛肉面',
+      imageUrlSnapshot: 'https://cdn.example.com/beef-noodles.jpg',
       categoryNameSnapshot: '主食',
       specSignature: '302',
       quantity: 2,
@@ -308,6 +314,7 @@ describe('MarketingProductsService · 餐饮固定套餐', () => {
       marketingSharedService as unknown as MarketingSharedService,
       storeBusinessCapabilityService as unknown as StoreBusinessCapabilityService,
       cateringService,
+      {} as unknown as MarketingProductsSpaceService,
     );
   });
 
@@ -373,6 +380,7 @@ describe('MarketingProductsService · 餐饮固定套餐', () => {
         expect.objectContaining({
           menuProductId: '101',
           menuProductName: '招牌牛肉面',
+          imageUrl: 'https://cdn.example.com/beef-noodles.jpg',
           quantity: 2,
           unitPrice: 64,
           lineAmount: 128,

@@ -41,6 +41,7 @@ model Product {
   purchaseItems            PurchaseOrderItem[]
   salesItems               SaleOrderItem[]
   scanOrderingMenuProducts ScanOrderingMenuProduct[]
+  spacePackageLines        MarketingProductSpacePackageLine[]
 
   // 编号唯一性由库内部分唯一索引兜底：只约束未软删除行，软删后编号可复用，
   // 与 findProductCodeConflict 的 deletedAt: null 口径一致。

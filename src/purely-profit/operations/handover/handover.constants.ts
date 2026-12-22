@@ -1,4 +1,9 @@
 import { EmployeeShiftType, SalesPaymentMethod } from '@prisma/client';
+import {
+  PACKAGE_CONSUMPTION_ITEM_SUFFIX,
+  PACKAGE_PAID_PRODUCT_NAME,
+  SPACE_FEE_NAME_RE,
+} from '../../commerce/commerce.utils';
 
 export const SHIFT_TIME_FALLBACKS: Record<
   EmployeeShiftType,
@@ -167,16 +172,25 @@ export const resolveTimeCategory = (
   productName: string,
   paymentLabel: string,
 ): HandoverTimeCategory | null => {
-  // 开台：预付款 / 台位费
+  // 开台：预付款 / 台位费 / 空间套餐已付
   if (isPrepaidDeductionItem(productName) || productName.includes('台位费')) {
+    return HandoverTimeCategory.SESSION_START;
+  }
+  if (
+    productName === PACKAGE_PAID_PRODUCT_NAME ||
+    productName.endsWith(PACKAGE_CONSUMPTION_ITEM_SUFFIX)
+  ) {
     return HandoverTimeCategory.SESSION_START;
   }
   // 续费：续费抵扣
   if (productName === SPACE_RENEW_DEDUCTION_ITEM_NAME) {
     return HandoverTimeCategory.SESSION_RENEW;
   }
-  // 结账：客人应付 / 退款
+  // 结账：客人应付 / 退款 / 空间费用（含时超时或另计，结账时收取）
   if (productName.includes('客人应付') || paymentLabel.includes('退款')) {
+    return HandoverTimeCategory.SESSION_END;
+  }
+  if (SPACE_FEE_NAME_RE.test(productName)) {
     return HandoverTimeCategory.SESSION_END;
   }
   return null;

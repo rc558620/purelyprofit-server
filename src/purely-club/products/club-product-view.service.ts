@@ -1,6 +1,15 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { Money } from '../../shared/money.utils';
+import {
+  CLUB_PRODUCT_ERROR_CODE,
+  clubProductError,
+} from './club-products.errors';
+import {
+  mapClubProductSpacePackage,
+  resolveClubProductPackageKind,
+  resolveClubProductPackageVersion,
+} from './club-product-space-package.mapper';
 import type {
   ClubProductDto,
   ClubServiceProductTypeValue,
@@ -45,14 +54,26 @@ export class ClubProductViewService {
     pricingContext: ClubProductPricingContext,
   ): ClubProductDto {
     const isHot = hotProductIds.has(product.id);
-    const packageVersion =
-      product.usage === 'scan_ordering'
-        ? product.packageVersions?.[0]
+    const packageKind = resolveClubProductPackageKind(product);
+    const packageVersion = resolveClubProductPackageVersion(product);
+    if (
+      (packageKind === 'space_fixed' ||
+        (packageKind === 'catering_fixed' &&
+          (product.packageVersion ?? 0) > 0)) &&
+      !packageVersion
+    ) {
+      throw new BadRequestException(
+        clubProductError(
+          CLUB_PRODUCT_ERROR_CODE.RULE_PACKAGE_NOT_AVAILABLE,
+          '团购套餐内容暂不可售，请稍后重试',
+        ),
+      );
+    }
+    const spacePackage =
+      packageKind === 'space_fixed'
+        ? mapClubProductSpacePackage(packageVersion)
         : undefined;
-    const validDays =
-      product.usage === 'scan_ordering'
-        ? (packageVersion?.validDays ?? product.validDays)
-        : product.validDays;
+    const validDays = packageVersion?.validDays ?? product.validDays;
     const categoryTag = this.getCategoryName(product);
     const stock = this.getProductStock(product);
     const validityDesc = this.buildValidityDesc(product);
@@ -130,7 +151,14 @@ export class ClubProductViewService {
       ...(validityDesc ? { validityDesc } : {}),
       ...(product.usage ? { usage: product.usage } : {}),
       ...(validDays ? { validDays } : {}),
-      ...(packageVersion ? this.buildPackageFields(packageVersion) : {}),
+      packageKind,
+      ...(packageKind === 'space_fixed' && packageVersion
+        ? { packageVersion: packageVersion.version }
+        : {}),
+      ...(packageKind === 'catering_fixed' && packageVersion
+        ? this.buildPackageFields(packageVersion)
+        : {}),
+      ...(spacePackage ? { spacePackage } : {}),
       createdAt: product.createdAt.getTime(),
       updatedAt: product.updatedAt.getTime(),
     };
@@ -159,6 +187,7 @@ export class ClubProductViewService {
       packageItems: version.items.map((item) => ({
         menuProductId: String(item.menuProductId),
         menuProductName: item.menuProductNameSnapshot,
+        ...(item.imageUrlSnapshot ? { imageUrl: item.imageUrlSnapshot } : {}),
         ...(item.categoryNameSnapshot
           ? { categoryName: item.categoryNameSnapshot }
           : {}),

@@ -93,6 +93,71 @@ export class SpaceDashboardActiveSessionSummaryDto {
 
   @ApiPropertyOptional({ example: 88, description: '预付金额（元）' })
   prepaidAmount?: number;
+
+  @ApiPropertyOptional({
+    example: 'space_fixed',
+    description: '空间套餐标识（套餐会话才返回）',
+  })
+  packageKind?: 'space_fixed';
+
+  @ApiPropertyOptional({ example: '欢聚套餐', description: '空间套餐名称快照' })
+  packageName?: string;
+
+  @ApiPropertyOptional({
+    example: 'included_minutes',
+    description: '空间套餐锁定规则',
+  })
+  packageSpacePolicy?:
+    | 'no_fee'
+    | 'waived'
+    | 'included_minutes'
+    | 'separately_timed';
+
+  @ApiPropertyOptional({ example: 180, description: '空间套餐含时分钟数' })
+  packageIncludedMinutes?: number;
+
+  @ApiPropertyOptional({
+    example: 60,
+    description: '空间套餐超时/另计费率（元/小时）',
+  })
+  packageHourlyRate?: number;
+
+  @ApiPropertyOptional({
+    example: 398,
+    description: '空间套餐券单真实已付金额（元，含 0 元）',
+  })
+  packagePaidAmount?: number;
+
+  @ApiPropertyOptional({
+    example: 210,
+    description: '空间套餐已使用分钟数（不足 1 分钟按 1 分钟）',
+  })
+  packageElapsedMinutes?: number;
+
+  @ApiPropertyOptional({
+    example: 0,
+    description: '空间套餐含时剩余分钟数（仅含时规则返回，已超时为 0）',
+  })
+  packageRemainingMinutes?: number;
+
+  @ApiPropertyOptional({
+    example: 30,
+    description: '空间套餐超时分钟数（含时超出部分/另计全程分钟）',
+  })
+  packageOvertimeMinutes?: number;
+
+  @ApiPropertyOptional({
+    example: 30,
+    description: '空间套餐当前已累计空间费用（元，不含套餐已付）',
+  })
+  spaceFee?: number;
+
+  @ApiPropertyOptional({
+    example: 54,
+    description:
+      '当前现场待收（元）= 未支付的套餐外加购 + 当前空间费用（不含套餐已付）',
+  })
+  onSitePayable?: number;
 }
 
 export class SpaceDashboardReservationSummaryDto {

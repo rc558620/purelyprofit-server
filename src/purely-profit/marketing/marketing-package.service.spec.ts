@@ -5,6 +5,7 @@ import type { NormalizedPackageItemSnapshot } from './marketing-package.validato
 const snapshot: NormalizedPackageItemSnapshot = {
   menuProductId: 101,
   menuProductNameSnapshot: '招牌牛肉面',
+  imageUrlSnapshot: null,
   categoryNameSnapshot: '主食',
   specSignature: '302',
   quantity: 2,
@@ -31,6 +32,7 @@ describe('MarketingPackageService', () => {
     id: 101,
     storeId: 18,
     name: '招牌牛肉面',
+    imageUrl: null,
     basePrice: 2800,
     isActive: true,
     deletedAt: null,
@@ -188,6 +190,7 @@ describe('MarketingPackageService', () => {
           {
             menuProductId: 101,
             menuProductNameSnapshot: '招牌牛肉面',
+            imageUrlSnapshot: null,
             categoryNameSnapshot: '主食',
             specSignature: '302',
             quantity: 2,

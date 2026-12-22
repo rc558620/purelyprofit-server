@@ -7,6 +7,7 @@
  */
 import {
   isDeductionProductName,
+  PACKAGE_PAID_PRODUCT_NAME,
   PREPAID_DEDUCTION_PRODUCT_NAME,
   RENEW_DEDUCTION_PRODUCT_NAME,
   SELF_ORDER_DEDUCTION_PRODUCT_NAME,
@@ -39,15 +40,28 @@ const SYS_TIME_BILLING_ID = 'SYS_TIME_BILLING';
  * 明细小计与「商品合计」对不上），券面与已付金额在汇总区单列。
  */
 const SYS_GROUPON_VOUCHER_ID = 'SYS_GROUPON_VOUCHER';
+/** 空间套餐消费父行：承载套餐已付金额（与等额已付行成对）。 */
+const SYS_PACKAGE_CONSUMPTION_ID = 'SYS_PACKAGE_CONSUMPTION';
+/** 空间套餐已付抵扣行：与消费父行等额反号，只结清套餐在线已付。 */
+const SYS_PACKAGE_PAID_ID = 'SYS_PACKAGE_PAID';
+/** 空间费用行：含时超时/另计空间费（正数营收）。 */
+const SYS_PACKAGE_SPACE_FEE_ID = 'SYS_PACKAGE_SPACE_FEE';
 
-/** 票面抵扣分栏：汇总区按这四类分别展示。 */
-export type DeductionBucket = 'renew' | 'prepaid' | 'selfOrder' | 'card';
+/** 票面抵扣分栏：汇总区按这五类分别展示（空间套餐已付只抵套餐本身）。 */
+export type DeductionBucket =
+  | 'renew'
+  | 'prepaid'
+  | 'selfOrder'
+  | 'card'
+  | 'packagePaid';
 
 /** 会话明细行在票面上的角色（唯一判定源）。 */
 export type ReceiptItemBucket =
   | 'item'
   | 'timeBilling'
   | 'voucher'
+  | 'package'
+  | 'spaceFee'
   | DeductionBucket;
 
 /** 台位费行的系统商品 ID：映射时需要单独取出它的标签。 */
@@ -68,6 +82,7 @@ const resolveHistoricalDeductionBucket = (
 ): DeductionBucket => {
   if (productName === RENEW_DEDUCTION_PRODUCT_NAME) return 'renew';
   if (productName === SELF_ORDER_DEDUCTION_PRODUCT_NAME) return 'selfOrder';
+  if (productName === PACKAGE_PAID_PRODUCT_NAME) return 'packagePaid';
   if (productName === PREPAID_DEDUCTION_PRODUCT_NAME) return 'prepaid';
   return 'prepaid';
 };
@@ -94,6 +109,12 @@ export const resolveReceiptItemBucket = (item: {
       return 'timeBilling';
     case SYS_GROUPON_VOUCHER_ID:
       return 'voucher';
+    case SYS_PACKAGE_CONSUMPTION_ID:
+      return 'package';
+    case SYS_PACKAGE_PAID_ID:
+      return 'packagePaid';
+    case SYS_PACKAGE_SPACE_FEE_ID:
+      return 'spaceFee';
     default:
       // 非数字 ID 且名称命中抵扣：早期系统行，同样要进分栏而不是只冲净额
       return !isRealProductId(item.productId) &&
@@ -121,6 +142,17 @@ const PAYMENT_METHOD_LABEL: Record<string, string> = {
   platform: '平台',
   other: '其他',
 };
+
+/** 空间套餐已含履约明细行（小票「套餐已含」分区展示，不带价格）。 */
+export interface SpacePrintPackageItem {
+  name: string;
+  quantity: number;
+  kind: 'goods' | 'service';
+  /** 单位快照（如 瓶 / 次） */
+  unit?: string | null;
+  /** 冻结规格名称快照（无规格缺省） */
+  specNames?: string[];
+}
 
 /** 空间消费小票的商品明细行。 */
 export interface SpacePrintItem {
@@ -184,6 +216,16 @@ export interface SpacePrintOrder {
    * 同时等额冲抵应付，故不进商品明细区，只在汇总区单列。非券单为 0。
    */
   voucherConsumption: number;
+  /** 空间套餐名称（非套餐会话为空） */
+  packageName?: string | null;
+  /** 空间套餐已含履约明细（商品/服务，只读） */
+  packageItems?: SpacePrintPackageItem[];
+  /** 空间套餐券单真实已付金额（元）：与等额抵扣相消，不计入现场应付 */
+  packagePaid?: number;
+  /** 空间费用（元）：含时超时/另计空间费，非套餐会话为 0 */
+  spaceFee?: number;
+  /** 空间费用标签（如「超时 30分钟」「30分钟」），无空间费用行时缺省 */
+  spaceFeeLabel?: string;
   /** 应付总额（元，消费 - 抵扣，可能为负数表示应退）。 */
   totalAmount: number;
   /** 支付方式原始枚举值（浏览器小票样式入参，展示仍用中文标签）。 */
@@ -236,6 +278,14 @@ export const stripSpecSuffix = (name: string): string =>
 export const resolveTimeFeeLabel = (productName: string): string =>
   (productName ?? '')
     .replace(/^台位费\s*/, '')
+    .replace(/^[（(]/, '')
+    .replace(/[）)]$/, '')
+    .trim();
+
+/** 从空间费用行商品名中提取标签：空间费用（超时 30分钟）→ 超时 30分钟；空间费用 30分钟 → 30分钟。 */
+export const resolveSpaceFeeLabel = (productName: string): string =>
+  (productName ?? '')
+    .replace(/^空间费用\s*/, '')
     .replace(/^[（(]/, '')
     .replace(/[）)]$/, '')
     .trim();
