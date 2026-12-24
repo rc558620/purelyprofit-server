@@ -31,8 +31,11 @@ describe('SpaceSessionPreviewService.getLivePreview（elapsed 分钟桶缓存）
   const cacheStore = new Map<string, unknown>();
 
   const prismaService = {
-    spaceSession: { findFirst: jest.fn() },
-    clubVoucherOrder: { findFirst: jest.fn() },
+    spaceSession: { findFirst: jest.fn(), findMany: jest.fn() },
+    clubVoucherOrder: {
+      findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   };
   const commerceAccessService = { ensureCanAccessStore: jest.fn() };
   const refreshableCache = {
@@ -96,6 +99,7 @@ describe('SpaceSessionPreviewService.getLivePreview（elapsed 分钟桶缓存）
                 status: sessionStatus,
                 prepaidVoucherCode: fullRow.prepaidVoucherCode,
                 voucherOrderId: fullRow.voucherOrderId ?? null,
+                packageSpacePolicy: fullRow.packageSpacePolicy ?? null,
               }
             : fullRow,
         ),
@@ -240,6 +244,7 @@ describe('SpaceSessionPreviewService.getLivePreview（elapsed 分钟桶缓存）
         status: true,
         prepaidVoucherCode: true,
         voucherOrderId: true,
+        packageSpacePolicy: true,
       },
     });
   });
@@ -274,6 +279,27 @@ describe('SpaceSessionPreviewService.getLivePreview（elapsed 分钟桶缓存）
     expect(refreshableCache.getOrLoadRefreshableJson).not.toHaveBeenCalled();
   });
 
+  it('仅有 packageSpacePolicy 无 voucherOrderId 也按套餐旁路分钟桶', async () => {
+    fullRow = makeTimedRow({
+      billingMode: SpaceBillingMode.mixed,
+      hourlyRate: 6000,
+      sessionItems: [],
+      voucherOrderId: null,
+      packageSpacePolicy: 'separately_timed',
+      packageIncludedMinutes: 0,
+      packageHourlyRateFen: 6000,
+      packagePaidAmountFen: 39800,
+      packageCostFen: 12000,
+      packageNameSnapshot: '欢聚套餐',
+    });
+
+    setNow(new Date(2026, 5, 4, 10, 30, 0, 0).getTime());
+    const result = await service.getLivePreview(user, 9);
+
+    expect(result.timeCost).toBe(30);
+    expect(refreshableCache.getOrLoadRefreshableJson).not.toHaveBeenCalled();
+  });
+
   it('空间套餐会话续费预览直接返回无效（禁止旧续费抵扣）', async () => {
     fullRow = makeTimedRow({
       billingMode: SpaceBillingMode.mixed,
@@ -292,5 +318,44 @@ describe('SpaceSessionPreviewService.getLivePreview（elapsed 分钟桶缓存）
     expect(result.valid).toBe(false);
     expect(result.reason).toContain('空间套餐会话不支持续费');
     expect(result.addedMinutes).toBe(0);
+  });
+
+  it('批量预览：一次券事实批量查询，只返回本店活跃会话', async () => {
+    const first = makeTimedRow({ id: 9, prepaidVoucherCode: 'VC-1' });
+    const second = makeTimedRow({ id: 10, prepaidVoucherCode: 'VC-2' });
+    prismaService.spaceSession.findMany.mockResolvedValueOnce([first, second]);
+    prismaService.clubVoucherOrder.findMany.mockResolvedValueOnce([
+      {
+        voucherCode: 'VC-1',
+        productName: '套餐券 A',
+        productPrice: 3900,
+        productCostPrice: 1000,
+      },
+      {
+        voucherCode: 'VC-2',
+        productName: '套餐券 B',
+        productPrice: 3900,
+        productCostPrice: 1000,
+      },
+    ]);
+
+    const previews = await service.getLivePreviewsForSessions(18, [9, 10, 11]);
+
+    expect(previews.size).toBe(2);
+    expect(previews.has(9)).toBe(true);
+    expect(previews.has(10)).toBe(true);
+    expect(previews.has(11)).toBe(false);
+    expect(prismaService.spaceSession.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: { in: [9, 10, 11] },
+          storeId: 18,
+          status: 'active',
+          space: { deletedAt: null },
+        }),
+      }),
+    );
+    expect(prismaService.clubVoucherOrder.findMany).toHaveBeenCalledTimes(1);
+    expect(prismaService.clubVoucherOrder.findFirst).not.toHaveBeenCalled();
   });
 });

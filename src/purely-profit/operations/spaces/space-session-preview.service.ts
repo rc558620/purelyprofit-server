@@ -9,8 +9,11 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { MONEY_PRECISION_PATTERN } from './space-session-checkout-payload.shared';
 import { Money } from '../../../shared/money.utils';
 import {
+  LIVE_PREVIEW_SESSION_INCLUDE,
   buildLivePreviewAmounts,
+  computeLivePreviewSnapshot,
   findLivePreviewTarget,
+  loadLivePreviewVoucherFactsByCode,
   resolveLivePreviewBucket,
   type LivePreviewAmounts,
 } from './space-session-live-preview.shared';
@@ -102,8 +105,9 @@ export class SpaceSessionPreviewService {
       '无权查看该门店空间会话预览',
     );
 
-    // 空间套餐按毫秒口径计超时，不能用分钟桶预结算（会在整点边界提前 1 分钟计费）
-    if (target.voucherOrderId != null) {
+    // 空间套餐按毫秒口径计超时，不能用分钟桶预结算（会在整点边界提前 1 分钟计费）。
+    // 判定与结算侧 isSpacePackageSession 完全一致：voucherOrderId 或 packageSpacePolicy 任一非空。
+    if (isSpacePackageSession(target)) {
       const session = await this.findActiveSessionForPreview(sessionId);
       const now = Date.now();
       const amounts = await buildLivePreviewAmounts(
@@ -134,6 +138,49 @@ export class SpaceSessionPreviewService {
 
     // asOf 永远实时取：缓存体内只有金额，没有时间点
     return { asOf: Date.now(), ...amounts };
+  }
+
+  /**
+   * 批量计算指定门店内活跃会话的实时预览（供收银台首屏快照 / 断线补拉一次取齐）。
+   *
+   * 只返回「当前门店 + 活跃 + 空间未软删」的会话；传入的跨门店/已结账会话
+   * ID 会被查询条件自然过滤，不泄露也不越权。
+   */
+  async getLivePreviewsForSessions(
+    storeId: number,
+    sessionIds: number[],
+    now = Date.now(),
+  ): Promise<Map<number, LivePreviewResult>> {
+    const uniqueIds = Array.from(
+      new Set(sessionIds.filter((id) => Number.isInteger(id) && id > 0)),
+    );
+    const previews = new Map<number, LivePreviewResult>();
+    if (uniqueIds.length === 0) return previews;
+
+    const sessions = await this.prisma.spaceSession.findMany({
+      where: {
+        id: { in: uniqueIds },
+        storeId,
+        status: PrismaSpaceSessionStatus.active,
+        space: { deletedAt: null },
+      },
+      include: LIVE_PREVIEW_SESSION_INCLUDE,
+    });
+    const voucherFactsByCode = await loadLivePreviewVoucherFactsByCode(
+      this.prisma,
+      storeId,
+      sessions.map((session) => session.prepaidVoucherCode),
+    );
+    for (const session of sessions) {
+      const snapshot = await computeLivePreviewSnapshot(
+        this.prisma,
+        session,
+        now,
+        voucherFactsByCode,
+      );
+      previews.set(session.id, snapshot);
+    }
+    return previews;
   }
 
   /** 缓存未命中路径：完整读取会话明细后按桶内固定时点结算 */

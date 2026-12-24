@@ -23,6 +23,9 @@ import type {
   JoinVoucherOrderPayload,
 } from './scan-ordering-socket.types';
 
+/** 在线态心跳刷新间隔（毫秒）：早于在线态 TTL，保证长连接期间门店持续视为在线 */
+const SPACE_STORE_PRESENCE_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+
 /** 门店维度房间订阅的权限口径（订阅事件、权限集、拒绝文案）。 */
 interface StoreRoomSubscriptionSpec {
   event: string;
@@ -38,6 +41,9 @@ interface StoreRoomSubscriptionSpec {
 @Injectable()
 export class ScanOrderingSubscriptionService {
   private readonly logger = new Logger(ScanOrderingSubscriptionService.name);
+  /** 本实例上已订阅空间门店房间的连接（用于周期性刷新 Redis 在线态 TTL） */
+  private readonly spaceStoreConnections = new Map<string, number>();
+  private presenceHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -208,7 +214,45 @@ export class ScanOrderingSubscriptionService {
     });
     const room = this.realtimeService.spaceStoreRoom(payload.storeId);
     await this.joinRoom(client, 'subscribe.space-store', room);
+    // 记录门店在线订阅态（分钟任务据此跳过无人在线门店的计算）；
+    // 断开连接时清理，TTL 兜底进程异常退出，周期心跳续期长连接
+    this.spaceStoreConnections.set(client.id, payload.storeId);
+    this.ensurePresenceHeartbeat();
+    await this.realtimeService.trackSpaceStorePresence(
+      payload.storeId,
+      client.id,
+    );
+    if (typeof client.once === 'function') {
+      client.once('disconnect', () => {
+        this.spaceStoreConnections.delete(client.id);
+        this.stopPresenceHeartbeatIfIdle();
+        void this.realtimeService.clearSpaceStorePresence(
+          payload.storeId,
+          client.id,
+        );
+      });
+    }
     return { room, storeId: payload.storeId };
+  }
+
+  /** 启动在线态心跳：只在本实例存在空间门店订阅时运行，避免空转定时器 */
+  private ensurePresenceHeartbeat(): void {
+    if (this.presenceHeartbeatTimer) return;
+    this.presenceHeartbeatTimer = setInterval(() => {
+      this.spaceStoreConnections.forEach((storeId, socketId) => {
+        void this.realtimeService.trackSpaceStorePresence(storeId, socketId);
+      });
+    }, SPACE_STORE_PRESENCE_REFRESH_INTERVAL_MS);
+    // 心跳不应阻止进程退出
+    this.presenceHeartbeatTimer.unref?.();
+  }
+
+  private stopPresenceHeartbeatIfIdle(): void {
+    if (this.spaceStoreConnections.size > 0) return;
+    if (this.presenceHeartbeatTimer) {
+      clearInterval(this.presenceHeartbeatTimer);
+      this.presenceHeartbeatTimer = null;
+    }
   }
 
   /** 门店维度订阅统一权限校验，失败时保留可定位的审计日志。 */
@@ -228,10 +272,20 @@ export class ScanOrderingSubscriptionService {
         spec.forbiddenMessage,
       );
     } catch (error) {
-      this.logger.error(
-        `${spec.event} failed: socketId=${client.id}, userId=${identity.userId}, storeId=${spec.storeId}, membership=${JSON.stringify(identity.currentMembership)}, error=${error instanceof Error ? error.message : String(error)}`,
-        error instanceof Error ? error.stack : undefined,
-      );
+      const logLine = `${spec.event} failed: socketId=${client.id}, userId=${identity.userId}, storeId=${spec.storeId}, membership=${JSON.stringify(identity.currentMembership)}, error=${error instanceof Error ? error.message : String(error)}`;
+      // 权限不满足属于可预期的订阅边界拒绝（前端传错/缓存门店分叉），不是服务端未处理异常：
+      // 降级为 warn 且不输出堆栈，避免客户端重试时持续刷 ERROR 告警
+      if (
+        error instanceof ForbiddenException ||
+        error instanceof UnauthorizedException
+      ) {
+        this.logger.warn(logLine);
+      } else {
+        this.logger.error(
+          logLine,
+          error instanceof Error ? error.stack : undefined,
+        );
+      }
       throw error;
     }
   }

@@ -8,6 +8,7 @@ import {
 import { CommissionCoreService } from '../commission/commission-core.service';
 import type { CommissionAssignmentRecord } from '../commission/commission.types';
 import {
+  assertOrdinaryVoucherBillingConfirmed,
   bindVoucherOnOpen,
   type BindVoucherResult,
 } from './space-session-voucher.shared';
@@ -46,6 +47,8 @@ export interface ExecuteOpenSessionTransactionOutput {
   sessionId: number;
   responseDto: SpaceSessionResponseDto;
   bindResult: BindVoucherResult;
+  /** 事务内创建的完整会话记录（供事务提交后复用计算实时预览，避免二次回查） */
+  sessionRecord: SpaceSessionRecord;
 }
 
 /** 开台事务体：行锁 → 复检 → 预约履约 → 建会话/履约行/出库/绑券 → 幂等落库 */
@@ -121,6 +124,11 @@ export const executeOpenSessionTransaction = async (
     });
     sessionRecord = created.session as unknown as SpaceSessionRecord;
   } else {
+    await assertOrdinaryVoucherBillingConfirmed(transaction, {
+      storeId: space.storeId,
+      voucherCode: payload.prepaidVoucherCode,
+      billingConfigConfirmed: payload.billingConfigConfirmed,
+    });
     const commissionAssignments = await resolveOrdinaryAssignmentsSnapshot(
       transaction,
       input.commissionCoreService,
@@ -189,6 +197,7 @@ export const executeOpenSessionTransaction = async (
     sessionId: Number(sessionRecord.id),
     responseDto,
     bindResult,
+    sessionRecord,
   };
 };
 

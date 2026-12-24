@@ -71,6 +71,10 @@ export type OrderItemRow = {
     id: number;
     date: Date;
     paymentMethod: SalesPaymentMethod;
+    /** 多资产核销收款构成（分）：会员卡抵台位费金额 */
+    cardDeductAmount?: number | null;
+    /** 多资产核销收款构成（分）：储值余额支付金额 */
+    balancePaidAmount?: number | null;
     /** 手工补录单（录入单子）标识：交班明细按整单合并展示（与退款行组成 2 行） */
     manualEntry: boolean;
     /** 手工补录单就餐方式（dineIn=堂食/takeaway=自取/platform=外卖），用于商品名前缀区分 */
@@ -164,6 +168,10 @@ export type PaymentOrderItemSource = {
   order: {
     id: number;
     paymentMethod: SalesPaymentMethod;
+    /** 多资产核销收款构成（分）：会员卡抵台位费金额 */
+    cardDeductAmount?: number | null;
+    /** 多资产核销收款构成（分）：储值余额支付金额 */
+    balancePaidAmount?: number | null;
     grouponCode: string | null;
     scanOrder: unknown;
     spaceSession: {

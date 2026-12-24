@@ -37,6 +37,8 @@ import { buildSpacePackageOpenRequestHash } from './space-session-package.shared
 import { findOpenIdempotencyReplay } from './space-session-open-idempotency.helper';
 import type { SpacePackageOrderRecord } from './space-session-package-order.shared';
 import type { NormalizedOpenSessionPayload } from './space-sessions.types';
+import { SpaceSessionLivePreviewPublisherService } from './space-session-live-preview-publisher.service';
+import type { LivePreviewSessionInput } from './space-session-live-preview.shared';
 
 /** 开台分布式锁超时（秒）：事务最长耗时预估 + 冗余 */
 const OPEN_SESSION_LOCK_TTL_SECONDS = 15;
@@ -67,6 +69,7 @@ export class SpaceSessionOpenService {
     private readonly commissionCoreService: CommissionCoreService,
     private readonly downgradeService: MembershipDowngradeService,
     private readonly cacheInvalidatorService: CacheInvalidatorService,
+    private readonly livePreviewPublisher: SpaceSessionLivePreviewPublisherService,
   ) {}
 
   async openSession(
@@ -342,6 +345,11 @@ export class SpaceSessionOpenService {
 
     await this.cacheInvalidatorService.invalidateSpacesReadCaches(
       space.storeId,
+    );
+    // 开台事务已提交：复用事务内会话记录推送实时预览（含套餐核销开台），避免二次查库
+    await this.livePreviewPublisher.publishFromSessionRecord(
+      outcome.sessionRecord as unknown as LivePreviewSessionInput,
+      { force: true },
     );
     return outcome.responseDto;
   }

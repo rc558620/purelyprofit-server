@@ -13,6 +13,7 @@ import {
   buildMarketingPaginationMeta,
   resolveMarketingPagination,
 } from './marketing.utils';
+import { filterRefundedOrdersWithConsumption } from './marketing-customer-consumption-stats.util';
 
 const MARKETING_CUSTOMERS_LIST_CACHE_TTL_SECONDS = 60;
 const MARKETING_CUSTOMERS_LIST_REFRESH_AFTER_MS = 20_000;
@@ -156,7 +157,7 @@ export class MarketingCustomerListService {
 
     // 累计消费取全部流水净额（退款冲减记录为负数）；
     // 次数与最后消费时间只统计正向流水，退款不会虚增次数
-    const [totals, positiveCounts, refunds] = await Promise.all([
+    const [totals, positiveCounts, refundedOrders] = await Promise.all([
       this.prisma.marketingConsumption.groupBy({
         by: ['customerId'],
         where: { customerId: { in: customerIds } },
@@ -169,18 +170,27 @@ export class MarketingCustomerListService {
         _max: { createdAt: true },
       }),
       // 已退款团购券：流水保持消费事实，退款金额与笔数单独冲减
-      this.prisma.clubVoucherOrder.groupBy({
-        by: ['customerId'],
+      // （是否计入按是否确实记过消费判定，兼容历史微信券未记消费的数据）
+      this.prisma.clubVoucherOrder.findMany({
         where: {
           customerId: { in: customerIds },
           status: 'refunded',
-          paymentChannel: 'balance',
           refundAmountFen: { not: null },
         },
-        _sum: { refundAmountFen: true, pointsDeductFen: true },
-        _count: { _all: true },
+        select: {
+          customerId: true,
+          orderNo: true,
+          paymentChannel: true,
+          refundAmountFen: true,
+          pointsDeductFen: true,
+        },
       }),
     ]);
+
+    const countedRefunds = await filterRefundedOrdersWithConsumption(
+      this.prisma,
+      refundedOrders,
+    );
 
     const aggregateMap = new Map<
       number,
@@ -192,18 +202,17 @@ export class MarketingCustomerListService {
         { visitCount: a._count._all, lastVisitAt: a._max.createdAt ?? null },
       ]),
     );
-    const refundMap = new Map(
-      refunds
-        .filter((a) => a.customerId !== null)
-        .map((a) => [
-          a.customerId as number,
-          {
-            cents:
-              (a._sum.refundAmountFen ?? 0) + (a._sum.pointsDeductFen ?? 0),
-            count: a._count._all,
-          },
-        ]),
-    );
+    const refundMap = new Map<number, { cents: number; count: number }>();
+    for (const order of countedRefunds) {
+      if (order.customerId === null || order.customerId === undefined) continue;
+      const existing = refundMap.get(order.customerId) ?? {
+        cents: 0,
+        count: 0,
+      };
+      existing.cents += (order.refundAmountFen ?? 0) + order.pointsDeductFen;
+      existing.count += 1;
+      refundMap.set(order.customerId, existing);
+    }
     for (const a of totals) {
       const positive = positiveMap.get(a.customerId);
       const refund = refundMap.get(a.customerId);

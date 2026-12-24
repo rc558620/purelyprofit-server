@@ -13,6 +13,8 @@ interface BuildOrderOverrides {
   voucherOrderId?: number | null;
   packageSpacePolicy?: string | null;
   packagePaidAmountFen?: number | null;
+  cardDeductAmount?: number | null;
+  balancePaidAmount?: number | null;
 }
 
 const buildOrder = (overrides: BuildOrderOverrides = {}): SaleOrderWithItems =>
@@ -26,6 +28,8 @@ const buildOrder = (overrides: BuildOrderOverrides = {}): SaleOrderWithItems =>
     voucherCode: overrides.voucherCode ?? null,
     voucherPlatform: overrides.voucherPlatform ?? null,
     voucherFaceAmount: overrides.voucherFaceAmount ?? null,
+    cardDeductAmount: overrides.cardDeductAmount ?? 0,
+    balancePaidAmount: overrides.balancePaidAmount ?? 0,
     grouponPlatform: null,
     refund: null,
     spaceSession: {
@@ -126,6 +130,40 @@ describe('buildSalesRecordPaymentEvents 空间套餐', () => {
     ]);
   });
 
+  it('套餐已付 + 余额支付现场尾款：事件拆为团购与余额，不把余额算成现金', () => {
+    const events = buildSalesRecordPaymentEvents(
+      buildOrder({
+        voucherOrderId: 501,
+        packageSpacePolicy: 'waived',
+        packagePaidAmountFen: 19800,
+        balancePaidAmount: 3600,
+      }),
+      234,
+    );
+
+    expect(events).toEqual([
+      {
+        kind: 'open_voucher',
+        method: 'groupon_voucher',
+        platform: 'chunlibao',
+        amount: 198,
+        direction: 'in',
+      },
+      {
+        kind: 'checkout_due',
+        method: 'balance',
+        amount: 36,
+        direction: 'in',
+      },
+    ]);
+    const total = events.reduce(
+      (sum, event) =>
+        sum + (event.direction === 'out' ? -event.amount : event.amount),
+      0,
+    );
+    expect(total).toBe(234);
+  });
+
   it('0 元套餐只记现场尾款，不漏算也不造负数退款', () => {
     const events = buildSalesRecordPaymentEvents(
       buildOrder({
@@ -138,6 +176,22 @@ describe('buildSalesRecordPaymentEvents 空间套餐', () => {
 
     expect(events).toEqual([
       { kind: 'checkout_due', method: 'cash', amount: 24, direction: 'in' },
+    ]);
+  });
+
+  it('会员卡抵扣 + 余额抵扣 + 现金补差：按真实资金来源拆行且合计等于实付', () => {
+    const events = buildSalesRecordPaymentEvents(
+      buildOrder({
+        cardDeductAmount: 2500,
+        balancePaidAmount: 1000,
+      }),
+      85,
+    );
+
+    expect(events).toEqual([
+      { kind: 'checkout_due', method: 'card', amount: 25, direction: 'in' },
+      { kind: 'checkout_due', method: 'balance', amount: 10, direction: 'in' },
+      { kind: 'checkout_due', method: 'cash', amount: 50, direction: 'in' },
     ]);
   });
 });

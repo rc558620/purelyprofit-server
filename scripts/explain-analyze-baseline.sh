@@ -114,6 +114,17 @@ run_explain \
   "营销顾客列表 - 手机号前缀搜索 (store_id=${STORE_ID}, phone startsWith '138')" \
   "SELECT id, name, phone, tier, balance, points, updated_at FROM marketing_customers WHERE store_id = ${STORE_ID} AND deleted_at IS NULL AND phone LIKE '138%' ORDER BY updated_at DESC, id DESC LIMIT 20"
 
+# ═══════════════════════════════════════════════════════════
+# 6. 空间实时预览（live-preview）定时任务候选与批量券查询
+# ═══════════════════════════════════════════════════════════
+run_explain \
+  "实时预览定时任务候选 - 在线门店活跃套餐会话 (store_id=${STORE_ID}, 套餐候选)" \
+  "SELECT ss.id, ss.store_id, ss.space_id, ss.voucher_order_id, ss.package_space_policy FROM space_sessions ss JOIN spaces s ON s.id = ss.space_id WHERE ss.status = 'active' AND s.deleted_at IS NULL AND ss.store_id IN (${STORE_ID}) AND (ss.voucher_order_id IS NOT NULL OR ss.package_space_policy IS NOT NULL)"
+
+run_explain \
+  "实时预览定时任务券事实批量查询 (store_id=${STORE_ID})" \
+  "SELECT voucher_code, product_name, product_price, product_cost_price FROM club_voucher_orders WHERE store_id = ${STORE_ID} AND voucher_code IN ('DEMO-CODE')"
+
 echo "════════════════════════════════════════════════════════════"
 echo "  ✅ 基线采集完成"
 echo "════════════════════════════════════════════════════════════"

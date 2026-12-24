@@ -1,5 +1,8 @@
 // 净额还原与券面行判定：小票「合计」与整单退款依赖的口径
 import {
+  isAmountDeductionSalesRecordRow,
+  isDeductionItem,
+  isDeductionProductName,
   isGrouponVoucherItemName,
   isNonQuantitySalesRecordRow,
   sumNetPayableCents,
@@ -101,5 +104,25 @@ describe('isNonQuantitySalesRecordRow', () => {
     expect(isNonQuantitySalesRecordRow('预付款', '场地费')).toBe(true);
     expect(isNonQuantitySalesRecordRow('台位费 1分钟', '场地费')).toBe(true);
     expect(isNonQuantitySalesRecordRow('橙汁', '饮品')).toBe(false);
+  });
+});
+
+describe('会员卡抵扣行统一排除口径', () => {
+  it('会员卡抵扣行纳入公共抵扣判定（件数 / 金额 / 系统 ID 一致）', () => {
+    expect(isDeductionProductName('会员卡抵扣')).toBe(true);
+    expect(isAmountDeductionSalesRecordRow('会员卡抵扣')).toBe(true);
+    expect(isNonQuantitySalesRecordRow('会员卡抵扣', '场地费')).toBe(true);
+    expect(
+      isDeductionItem({
+        systemProductId: 'SYS_CARD_DEDUCTION',
+        productName: '会员卡抵扣',
+      }),
+    ).toBe(true);
+    expect(
+      isDeductionItem({
+        systemProductId: 'SYS_OTHER',
+        productName: '会员卡抵扣',
+      }),
+    ).toBe(false);
   });
 });

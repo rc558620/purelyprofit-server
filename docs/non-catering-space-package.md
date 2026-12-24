@@ -576,7 +576,7 @@
   - 交班：空间营收 = `timeCost + itemsCost + packagePaidAmountFen`（含时/另计空间费 + 加购 + 套餐已付一次）；支付汇总套餐已付归「团购」桶、现场尾款按结账方式；套餐已付抵扣行只展示不重复计入；套餐父行/已付标记为开台项，空间费用为结账项。
   - 统计：`aggregateOrderStats`、经营分析/毛利明细 SQL 与商品排行排除「团购套餐已付」及套餐父行/空间费用行（金额仍按 grossRevenue/grossProfit 记为一次）；销售列表/报表/CSV/收款事件复用同一套餐行口径。
   - 看板卡片摘要：新增 `packageKind/packageName/packageSpacePolicy/packageIncludedMinutes/packageHourlyRate/packagePaidAmount/packageElapsedMinutes/packageRemainingMinutes/packageOvertimeMinutes/spaceFee/onSitePayable`；已用分钟按不足 1 分钟进 1 分钟，含时恰好到点超时 0，另计按全程分钟，现场待收 = 未支付的套餐外加购（剔除自助已付）+ 当前空间费（套餐已付不抵现场应收）。
-  - 小票/补打：套餐单按「套餐已含（履约明细只读）/额外消费（加购）/空间费用」分组；套餐已付与等额「套餐已付抵扣」成对展示，合计只含现场未付部分；费率标题改「空间费率」；补打与结账共用同一销售单快照与 `packageItems` 数据源。
+  - 小票/补打：套餐单展示套餐名与套餐内容（与普通商品同格式、不带价格，不显示「套餐已含」标签及逐项后缀）/「额外消费」（加购）/「空间费用」（含时规则未超时显示「含N分钟」0 元、超时显示「含N分钟·超时 xxx」；减免规则显示「空间费用（减免）：¥0.00」）；展示「套餐已付」，不展示「套餐已付抵扣」，合计只含现场未付部分；费率标题改「空间费率」；补打与结账共用同一销售单快照与 `packageItems` 数据源。
   - 跨端通知：套餐开台核销沿用 `voucher_order.status_changed (used)` 广播（`usedAt` 由 `statement_timestamp` 返回），purelyClub/purelyProfit 实时刷新；结账沿用 `space_session.settled` 广播。
 - 命令/证据：
   - `pnpm typecheck` → 通过。

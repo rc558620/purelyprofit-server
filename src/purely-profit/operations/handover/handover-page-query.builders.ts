@@ -21,6 +21,9 @@ export const SALE_ORDER_ITEM_SELECT = {
       id: true,
       date: true,
       paymentMethod: true,
+      // 多资产核销收款构成（分）：交班消费行支付来源拆分（会员卡 / 储值余额）
+      cardDeductAmount: true,
+      balancePaidAmount: true,
       // 手工补录单（录入单子）标识：交班明细按整单合并展示（与退款行组成 2 行）
       manualEntry: true,
       // 手工补录单就餐方式：商品名前缀区分堂食/外卖
@@ -149,6 +152,9 @@ export const PAYMENT_ORDER_ITEM_SELECT = {
     select: {
       id: true,
       paymentMethod: true,
+      // 多资产核销收款构成（分）：交班支付汇总按真实资金来源拆分
+      cardDeductAmount: true,
+      balancePaidAmount: true,
       // 团购券码：结账补收资金走团购券时，券码随该笔资金归属到消费行
       grouponCode: true,
       // 仅需判断是否为扫码点餐订单（purelyClub 下单）：非 null 即归入团购桶

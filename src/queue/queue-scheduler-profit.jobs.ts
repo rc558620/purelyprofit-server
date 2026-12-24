@@ -11,6 +11,7 @@ import type { SaleOrderItemsArchiveJobData } from './sale-order-items-archive.pr
 export interface ProfitSchedulerQueues {
   cachePrewarmQueue: Queue<CachePrewarmJobData>;
   spaceAutoCheckoutQueue: Queue<void>;
+  spaceLivePreviewQueue: Queue<void>;
   scanOrderingSessionArchiveQueue: Queue<void>;
   retentionCleanupQueue: Queue<RetentionCleanupJobData>;
   saleOrderItemsArchiveQueue: Queue<SaleOrderItemsArchiveJobData>;
@@ -30,6 +31,7 @@ export async function registerProfitSchedulerJobs(
   const {
     cachePrewarmQueue,
     spaceAutoCheckoutQueue,
+    spaceLivePreviewQueue,
     scanOrderingSessionArchiveQueue,
     retentionCleanupQueue,
     saleOrderItemsArchiveQueue,
@@ -43,6 +45,11 @@ export async function registerProfitSchedulerJobs(
     configService,
     logger,
     spaceAutoCheckoutQueue,
+  );
+  await registerSpaceLivePreviewJob(
+    configService,
+    logger,
+    spaceLivePreviewQueue,
   );
   await registerScanOrderingSessionArchiveJob(
     logger,
@@ -157,6 +164,56 @@ export async function registerSpaceAutoCheckoutJob(
 
   logger.log(
     `[queue-scheduler] space-auto-checkout registered intervalMs=${intervalMs}`,
+  );
+}
+
+/**
+ * 注册空间会话实时金额预览定时广播任务。
+ *
+ * 调度模式：可配置周期（默认 30s，最小 10s），提高时间推进金额的及时性；
+ * 无变化时依赖 Redis 签名去重不重复推送，且有在线门店过滤与单轮时间预算。
+ * 任务由 BullMQ 单 worker 消费 + 发布器全局 Redis 锁，避免多实例重复广播。
+ */
+export async function registerSpaceLivePreviewJob(
+  configService: ConfigService,
+  logger: Logger,
+  queue: Queue<void>,
+): Promise<void> {
+  const enabled =
+    configService.get<boolean>('app.spaceLivePreviewEnabled') ?? true;
+
+  if (!enabled) {
+    logger.log('[queue-scheduler] space-live-preview disabled');
+    return;
+  }
+
+  const configuredIntervalMs =
+    configService.get<number>('app.spaceLivePreviewIntervalMs') ?? 30_000;
+  const intervalMs = Math.max(10_000, configuredIntervalMs);
+
+  // 兼容清理历史 repeatable job（如旧 cron `* * * * *` 或旧周期），避免重复触发
+  try {
+    const legacyJobs = await queue.getRepeatableJobs();
+    for (const job of legacyJobs) {
+      if (job.id === 'space-live-preview-tick') {
+        await queue.removeRepeatableByKey(job.key);
+      }
+    }
+  } catch (error) {
+    logger.warn(
+      `[queue-scheduler] space-live-preview cleanup legacy repeatable failed reason=${
+        error instanceof Error ? error.name : 'UnknownError'
+      }`,
+    );
+  }
+
+  await queue.add('tick', undefined, {
+    repeat: { every: intervalMs },
+    jobId: 'space-live-preview-tick',
+  });
+
+  logger.log(
+    `[queue-scheduler] space-live-preview registered intervalMs=${intervalMs}`,
   );
 }
 

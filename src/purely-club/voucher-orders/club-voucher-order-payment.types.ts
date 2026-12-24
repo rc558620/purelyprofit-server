@@ -47,7 +47,7 @@ export interface VoucherOrderDraftRow {
   paidAmountFen: number;
 }
 
-/** 余额支付结算所需订单字段 */
+/** 团购券支付落账所需订单字段 */
 export interface VoucherBalanceSettlementOrder {
   /** 订单主键（结算后回写赠送积分快照用） */
   id: number;
@@ -60,6 +60,8 @@ export interface VoucherBalanceSettlementOrder {
   pointsDeductFen: number;
   /** 实际扣减积分个数 */
   pointsUsed: number;
+  /** 支付渠道：wechat / balance（决定是否扣余额与赠送积分口径） */
+  paymentChannel: string;
 }
 
 /** 支付完成后广播新订单事件所需的订单快照 */

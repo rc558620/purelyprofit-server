@@ -40,6 +40,9 @@ export type SaleOrderWithItems = Prisma.SaleOrderGetPayload<{
     date: true;
     createdAt: true;
     scanOrderId: true;
+    // 多资产核销收款构成（分）：收款事件按列拆分会员卡 / 储值余额抵扣
+    cardDeductAmount: true;
+    balancePaidAmount: true;
     // ─── 手工补录（录入订单）元数据 ───────────────────────
     manualEntry: true;
     diningMode: true;

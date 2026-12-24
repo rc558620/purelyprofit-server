@@ -370,4 +370,11 @@ export class ReadSpaceSessionVoucherResponseDto {
     description: '计费是否已锁定（空间套餐为 true，前端不得改选计费模式/费率）',
   })
   billingLocked?: boolean;
+
+  @ApiPropertyOptional({
+    example: true,
+    description:
+      '历史普通券缺少计费快照（商品已转为套餐），需人工确认开台计费方式后再开台',
+  })
+  billingMissing?: boolean;
 }

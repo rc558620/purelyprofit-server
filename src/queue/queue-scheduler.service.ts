@@ -40,6 +40,8 @@ export class QueueSchedulerService implements OnModuleInit {
     private readonly cachePrewarmQueue: Queue<CachePrewarmJobData>,
     @InjectQueue('space-auto-checkout')
     private readonly spaceAutoCheckoutQueue: Queue<void>,
+    @InjectQueue('space-live-preview')
+    private readonly spaceLivePreviewQueue: Queue<void>,
     @InjectQueue('scan-ordering-session-archive')
     private readonly scanOrderingSessionArchiveQueue: Queue<void>,
     @InjectQueue('retention-cleanup')
@@ -68,6 +70,7 @@ export class QueueSchedulerService implements OnModuleInit {
     await registerProfitSchedulerJobs(this.configService, this.logger, {
       cachePrewarmQueue: this.cachePrewarmQueue,
       spaceAutoCheckoutQueue: this.spaceAutoCheckoutQueue,
+      spaceLivePreviewQueue: this.spaceLivePreviewQueue,
       scanOrderingSessionArchiveQueue: this.scanOrderingSessionArchiveQueue,
       retentionCleanupQueue: this.retentionCleanupQueue,
       saleOrderItemsArchiveQueue: this.saleOrderItemsArchiveQueue,

@@ -213,6 +213,146 @@ describe('club-voucher-order-space-package-feasibility.helper', () => {
     ]);
   });
 
+  it('购券预检按可用库存口径：扣除客存冻结量与扫码点餐预留量', async () => {
+    const db = buildDb({
+      product: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([buildGoodsProduct({ stock: 30 })]),
+      },
+      custodyOrder: {
+        groupBy: jest
+          .fn()
+          .mockResolvedValue([{ productId: 12, _sum: { remainingQty: 9 } }]),
+      },
+      scanOrderingMenuProduct: {
+        findMany: jest
+          .fn()
+          .mockResolvedValue([{ productId: 12, reservedQuantity: 2 }]),
+      },
+    });
+
+    const issues = await collectSpacePackageFeasibilityIssues(
+      db as never,
+      STORE_ID,
+      buildSnapshot(),
+      10,
+    );
+
+    expect(issues).toEqual([
+      expect.objectContaining({
+        kind: 'goods_stock_shortage',
+        productId: 12,
+        requiredQuantity: 20,
+        availableStock: 19,
+      }),
+    ]);
+  });
+
+  it('冻结规格对应选项已停用时，新购券预检拦截', async () => {
+    const goodsLine = {
+      kind: 'goods' as const,
+      productId: 12,
+      productName: '嘉士伯',
+      unit: '瓶',
+      categoryName: '啤酒',
+      imageUrl: null,
+      specSignature: '102',
+      basePriceFen: 1000,
+      specExtraAmountFen: 200,
+      specs: [
+        {
+          specOptionId: 102,
+          specGroupNameSnapshot: '份量',
+          specOptionNameSnapshot: '大份',
+          extraPriceFen: 200,
+          sortOrder: 0,
+        },
+      ],
+      quantityPerPack: 2,
+      unitPriceFen: 1200,
+      unitCostFen: 600,
+      serviceMinutes: null,
+      commissionServiceId: null,
+      commissionServiceName: null,
+      lineAmountFen: 2400,
+      sortOrder: 0,
+    };
+    const snapshot = buildSnapshot({ lines: [goodsLine] });
+    const buildProductWithOption = (isActive: boolean) =>
+      buildGoodsProduct({
+        scanOrderingMenuProducts: [
+          {
+            specGroups: [
+              {
+                id: 1,
+                name: '份量',
+                selectionType: 'single',
+                minSelections: 1,
+                maxSelections: 1,
+                sortOrder: 0,
+                isActive: true,
+                options: [
+                  {
+                    id: 102,
+                    name: '大份',
+                    extraPrice: 200,
+                    isDefault: true,
+                    isActive,
+                    sortOrder: 0,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+    const activeDb = buildDb({
+      product: {
+        findMany: jest.fn().mockResolvedValue([buildProductWithOption(true)]),
+      },
+    });
+    await expect(
+      collectSpacePackageFeasibilityIssues(
+        activeDb as never,
+        STORE_ID,
+        snapshot,
+        1,
+      ),
+    ).resolves.toEqual([]);
+
+    const inactiveDb = buildDb({
+      product: {
+        findMany: jest.fn().mockResolvedValue([buildProductWithOption(false)]),
+      },
+    });
+    const issues = await collectSpacePackageFeasibilityIssues(
+      inactiveDb as never,
+      STORE_ID,
+      snapshot,
+      1,
+    );
+    expect(issues).toEqual([
+      expect.objectContaining({
+        kind: 'goods_spec_unavailable',
+        productId: 12,
+      }),
+    ]);
+    await expect(
+      assertSpacePackageFeasibleForOrder(
+        inactiveDb as never,
+        STORE_ID,
+        snapshot,
+        1,
+      ),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        code: 'CLUB_VOUCHER_RULE_PACKAGE_NOT_FEASIBLE',
+      }),
+    });
+  });
+
   it('适用空间类型已失效时不能变成全部可用', async () => {
     const db = buildDb({
       spaceType: { findMany: jest.fn().mockResolvedValue([]) },

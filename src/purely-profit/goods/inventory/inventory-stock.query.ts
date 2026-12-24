@@ -166,8 +166,65 @@ export interface InventoryWriteContext {
  * 物理库存 products.stock 要到接单才实扣；普通销售若只看 products.stock，
  * 会把已预留的最后一件卖掉，导致点餐单接单时报库存不足。
  */
+/** 可用库存查询所需的最小客户端（冻结量与扫码预留量缺省按 0 处理） */
+export type InventoryAvailableStockClient = Partial<
+  Pick<Prisma.TransactionClient, 'custodyOrder' | 'scanOrderingMenuProduct'>
+>;
+
+/**
+ * 计算商品当前可用库存（物理库存 − 客存冻结量 − 扫码点餐未接单预留量，最小为 0）。
+ * 上架复检、购券预检、读券预检与开台校验共用同一口径，避免只看物理库存放行。
+ */
+export async function resolveAvailableStockMap(
+  client: InventoryAvailableStockClient,
+  storeId: number,
+  products: ReadonlyArray<{
+    id: number;
+    stock?: number | null;
+  }>,
+): Promise<Map<number, number>> {
+  const availableMap = new Map<number, number>();
+  const validProducts = products.filter(
+    (product): product is { id: number; stock: number } =>
+      Number.isSafeInteger(product.id) &&
+      product.id > 0 &&
+      typeof product.stock === 'number' &&
+      Number.isFinite(product.stock),
+  );
+  if (validProducts.length === 0) {
+    return availableMap;
+  }
+  const ids = validProducts.map((product) => product.id);
+  const frozenMap =
+    typeof client.custodyOrder?.groupBy === 'function'
+      ? await sumCustodyFrozenQty(
+          client as Pick<Prisma.TransactionClient, 'custodyOrder'>,
+          storeId,
+          ids,
+        )
+      : new Map<number, number>();
+  const reservedMap =
+    typeof client.scanOrderingMenuProduct?.findMany === 'function'
+      ? await resolveMenuReservedQtyMap(client, storeId, ids)
+      : new Map<number, number>();
+  for (const product of validProducts) {
+    availableMap.set(
+      product.id,
+      Math.max(
+        0,
+        product.stock -
+          (frozenMap.get(product.id) ?? 0) -
+          (reservedMap.get(product.id) ?? 0),
+      ),
+    );
+  }
+  return availableMap;
+}
+
 export async function resolveMenuReservedQtyMap(
-  transaction: InventoryTransactionClient,
+  transaction: Partial<
+    Pick<Prisma.TransactionClient, 'scanOrderingMenuProduct'>
+  >,
   storeId: number,
   productIds: readonly number[],
 ): Promise<Map<number, number>> {

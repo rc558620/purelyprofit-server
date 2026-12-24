@@ -209,6 +209,101 @@ describe('SalesRecordCreateFlowService', () => {
     );
   });
 
+  it('旧团购券结账：现金流水按实际应收现金入账，不把券面抵扣算作现金', async () => {
+    const orderDate = new Date('2026-12-22T02:00:00.000Z');
+    const createdAt = new Date('2026-12-22T02:05:00.000Z');
+    transactionClient.$queryRaw.mockResolvedValue([{ max_serial: 1 }]);
+    transactionClient.saleOrder.create.mockResolvedValue({
+      id: 31,
+      storeId: 18,
+      operatorStaffId: 8,
+      orderNo: '#20261222-002',
+      totalRevenue: new Prisma.Decimal('7000'),
+      totalProfit: new Prisma.Decimal('7000'),
+      totalQuantity: 1,
+      paymentMethod: 'cash',
+      calcMode: 'business',
+      note: '旧券结账',
+      date: orderDate,
+      createdAt,
+      updatedAt: createdAt,
+      items: [
+        {
+          id: 301,
+          orderId: 31,
+          storeId: 18,
+          productId: null,
+          productName: '台位费 1小时30分钟',
+          categoryName: '场地费',
+          salePrice: new Prisma.Decimal('9000'),
+          profit: new Prisma.Decimal('9000'),
+          quantity: 1,
+          image: null,
+          createdAt,
+        },
+      ],
+      spaceSession: null,
+      refund: null,
+    });
+
+    await service.createRecord({
+      storeId: 18,
+      operatorStaffId: 8,
+      dto: {
+        items: [],
+        totalRevenue: 70,
+        totalProfit: 70,
+        totalQuantity: 1,
+        paymentMethod: 'cash',
+        calcMode: 'business',
+        voucherCode: 'VC-LEGACY-1',
+        voucherPlatform: 'chunlibao',
+        voucherFaceAmount: 20,
+      } as never,
+      preparedItems: [
+        {
+          productId: null,
+          productName: '台位费 1小时30分钟',
+          categoryName: '场地费',
+          salePrice: Money.fromInputYuan(90),
+          profit: Money.fromInputYuan(90),
+          quantity: 1,
+          countsTowardTotalQuantity: true,
+          systemProductId: 'SYS_TIME_BILLING',
+        },
+        {
+          productId: null,
+          productName: '预付款',
+          categoryName: '场地费',
+          salePrice: Money.fromInputYuan(20),
+          profit: Money.fromInputYuan(20),
+          quantity: 1,
+          countsTowardTotalQuantity: false,
+          systemProductId: 'SYS_PREPAID_DEDUCTION',
+        },
+      ],
+      totalRevenue: 70,
+      totalProfit: 70,
+      totalQuantity: 1,
+      note: '旧券结账',
+      orderDate,
+      options: { skipInventoryValidationAndDeduction: true },
+    });
+
+    expect(transactionClient.financeCashFlowRecord.create).toHaveBeenCalledWith(
+      {
+        data: expect.objectContaining({
+          storeId: 18,
+          saleOrderId: 31,
+          direction: 'income',
+          category: 'sales',
+          amount: 7000,
+          payment: 'cash',
+        }),
+      },
+    );
+  });
+
   it('空间套餐：套餐已付按平台来源单独落账，现场加购与空间费记到结账支付方式', async () => {
     const orderDate = new Date('2026-12-20T06:30:00.000Z');
     const createdAt = new Date('2026-12-20T06:31:00.000Z');

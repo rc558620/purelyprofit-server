@@ -1,5 +1,4 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
@@ -7,17 +6,20 @@ import {
   IsInt,
   IsOptional,
   IsString,
-  Matches,
-  Max,
-  MaxLength,
-  Min,
 } from 'class-validator';
-import {
-  transformOptionalBoolean,
-  transformOptionalInt,
-} from '../../../purely-profit/stores/dto/store-response.dto';
 import type { ClubAppliedPromotion } from '../club-products.types';
-import type { SpacePackagePolicyValue } from '../../../purely-profit/marketing/marketing-space-package.constants';
+import {
+  ClubProductPackageItemDto,
+  ClubProductSpacePackageDto,
+} from './club-product-package.dto';
+
+export { ListClubProductsQueryDto } from './club-product-list.dto';
+export {
+  ClubProductPackageItemDto,
+  ClubProductPackageItemSpecDto,
+  ClubProductSpacePackageDto,
+  ClubProductSpacePackageLineDto,
+} from './club-product-package.dto';
 
 const CLUB_SERVICE_PRODUCT_TYPE_VALUES = [
   'product',
@@ -31,269 +33,6 @@ export type ClubServiceProductTypeValue =
 
 /** 商品套餐类型：none=普通券 / space_fixed=空间套餐 / catering_fixed=餐饮固定套餐 */
 export type ClubProductPackageKind = 'none' | 'space_fixed' | 'catering_fixed';
-
-export class ListClubProductsQueryDto {
-  @ApiPropertyOptional({
-    example: true,
-    description: '是否仅返回精选/热门商品；首页可传 true',
-  })
-  @IsOptional()
-  @Transform(transformOptionalBoolean)
-  @IsBoolean({ message: 'featured 必须是布尔值' })
-  featured?: boolean;
-
-  @ApiPropertyOptional({
-    example: 3,
-    description: '按分类 ID 筛选；不传则返回全部分类',
-  })
-  @IsOptional()
-  @Transform(transformOptionalInt)
-  @IsInt({ message: 'categoryId 必须是整数' })
-  @Min(1, { message: 'categoryId 必须大于等于 1' })
-  categoryId?: number;
-
-  @ApiPropertyOptional({
-    example: 6,
-    description: '返回条数上限；不传则按接口默认行为返回',
-  })
-  @IsOptional()
-  @Transform(transformOptionalInt)
-  @IsInt({ message: 'limit 必须是整数' })
-  @Min(1, { message: 'limit 必须大于等于 1' })
-  @Max(50, { message: 'limit 必须小于等于 50' })
-  limit?: number;
-
-  @ApiPropertyOptional({
-    example: 27,
-    description:
-      '游标分页：取上一页最后一条商品的 id，按 id 倒序翻页；与 limit 搭配使用',
-  })
-  @IsOptional()
-  @Transform(transformOptionalInt)
-  @IsInt({ message: 'cursor 必须是整数' })
-  @Min(1, { message: 'cursor 必须大于 0' })
-  cursor?: number;
-
-  @ApiPropertyOptional({
-    example: '泡澡',
-    description:
-      '商品名称模糊搜索关键字；不传或空串返回全部，最长 30 个字符，不支持通配符',
-  })
-  @IsOptional()
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
-  @IsString({ message: 'keyword 必须是字符串' })
-  @MaxLength(30, { message: '搜索关键字长度不能超过 30 个字符' })
-  @Matches(/^[^%_\\]*$/, {
-    message: '搜索关键字不能包含通配符 %、_ 或反斜杠',
-  })
-  keyword?: string;
-}
-
-/** C 端空间套餐明细行快照（金额分；单份口径） */
-export class ClubProductSpacePackageLineDto {
-  @ApiProperty({
-    enum: ['goods', 'service'],
-    description: '行类型：goods=实物商品 / service=服务项目',
-  })
-  kind: 'goods' | 'service';
-
-  @ApiPropertyOptional({
-    example: '12',
-    description: '本店商品 ID（服务行为空）',
-  })
-  productId?: string;
-
-  @ApiProperty({ example: '嘉士伯', description: '商品/服务名称快照' })
-  productName: string;
-
-  @ApiPropertyOptional({ example: '瓶' })
-  unit?: string;
-
-  @ApiPropertyOptional({ example: '啤酒' })
-  categoryName?: string;
-
-  @ApiPropertyOptional({ description: '商品图片快照' })
-  imageUrl?: string;
-
-  @ApiPropertyOptional({
-    example: '',
-    description: '规范化规格签名（规格选项 ID 升序逗号拼接；无规格为空串）',
-  })
-  specSignature?: string;
-
-  @ApiPropertyOptional({
-    type: [Object],
-    description:
-      '冻结规格快照 [{ specOptionId, groupName?, name, extraPriceFen, sortOrder }]',
-  })
-  specs?: Array<{
-    specOptionId: string;
-    groupName?: string;
-    name: string;
-    extraPriceFen: number;
-    sortOrder: number;
-  }>;
-
-  @ApiProperty({ example: 20, description: '每份套餐数量（单份口径）' })
-  quantityPerPack: number;
-
-  @ApiPropertyOptional({ example: 1000, description: '基础单价快照（分）' })
-  basePriceFen?: number;
-
-  @ApiPropertyOptional({ example: 300, description: '规格加价合计快照（分）' })
-  specExtraAmountFen?: number;
-
-  @ApiProperty({ example: 1300, description: '单位参考原价（分，含规格加价）' })
-  unitPriceFen: number;
-
-  @ApiPropertyOptional({
-    example: 30,
-    description: '单次服务参考分钟（仅服务行）',
-  })
-  serviceMinutes?: number;
-
-  @ApiProperty({
-    example: 24000,
-    description:
-      '每份套餐中该行参考原价（分 = unitPriceFen × quantityPerPack）',
-  })
-  lineAmountFen: number;
-
-  @ApiProperty({ example: 0, description: '排序值' })
-  sortOrder: number;
-}
-
-/** C 端空间套餐展示快照（空间规则 + 内容明细 + 适用空间类型） */
-export class ClubProductSpacePackageDto {
-  @ApiProperty({
-    enum: ['no_fee', 'waived', 'included_minutes', 'separately_timed'],
-    description:
-      '空间规则：no_fee=不收空间费 / waived=本次免空间费 / included_minutes=含 N 分钟超时另计 / separately_timed=空间费另计',
-  })
-  spacePolicy: SpacePackagePolicyValue;
-
-  @ApiProperty({ example: '本次免空间费', description: '空间规则中文标签' })
-  spacePolicyLabel: string;
-
-  @ApiProperty({
-    example: '本次开台至结账免空间费',
-    description: '空间费用规则展示文案',
-  })
-  feeDescription: string;
-
-  @ApiPropertyOptional({ example: 180, description: '包含分钟数（含时规则）' })
-  includedMinutes?: number;
-
-  @ApiPropertyOptional({
-    example: 6000,
-    description: '超时/另计小时费率（分/小时）',
-  })
-  hourlyRateFen?: number;
-
-  @ApiProperty({
-    example: 10000,
-    description: '本次包含的空间参考原价（分，仅展示不参与收费）',
-  })
-  referenceSpacePriceFen: number;
-
-  @ApiPropertyOptional({ description: '空间套餐到店使用说明' })
-  usageNotes?: string;
-
-  @ApiProperty({
-    type: [Object],
-    description:
-      '适用空间类型 [{ spaceTypeId, name }]；空数组表示本店全部空间类型',
-  })
-  applicableSpaceTypes: Array<{ spaceTypeId: string; name: string }>;
-
-  @ApiProperty({ type: [ClubProductSpacePackageLineDto] })
-  lines: ClubProductSpacePackageLineDto[];
-
-  @ApiProperty({
-    example: 39800,
-    description: '每份套餐参考原价合计（分 = 各行单份参考原价 + 空间参考原价）',
-  })
-  originalAmountFen: number;
-
-  @ApiProperty({
-    example: 99,
-    description: '每单最大可购买份数（限购规则与展开总量上限共同约束）',
-  })
-  maxPurchaseQuantity: number;
-
-  @ApiProperty({
-    example: '整券一次使用，开台时核销绑定，不可拆分',
-    description: '整券使用限制说明',
-  })
-  singleUseDescription: string;
-}
-
-/** C 端餐饮固定套餐明细规格快照 */
-export class ClubProductPackageItemSpecDto {
-  @ApiProperty({ example: '11', description: '规格选项 ID' })
-  specOptionId: string;
-
-  @ApiProperty({ example: '大份', description: '规格选项名称' })
-  name: string;
-
-  @ApiPropertyOptional({ example: '份量', description: '规格组名称' })
-  groupName?: string;
-
-  @ApiProperty({ example: 2, description: '规格加价（元）' })
-  extraPrice: number;
-
-  @ApiProperty({ example: 0, description: '排序值' })
-  sortOrder: number;
-}
-
-/** C 端餐饮固定套餐明细行快照 */
-export class ClubProductPackageItemDto {
-  @ApiProperty({ example: '12', description: '扫码点餐菜单菜品 ID' })
-  menuProductId: string;
-
-  @ApiProperty({ example: '招牌牛肉面', description: '菜品名称快照' })
-  menuProductName: string;
-
-  @ApiPropertyOptional({ description: '菜品图片快照' })
-  @IsOptional()
-  @IsString()
-  imageUrl?: string;
-
-  @ApiPropertyOptional({ example: '主食', description: '分类名称快照' })
-  categoryName?: string;
-
-  @ApiProperty({
-    type: [String],
-    example: ['11', '23'],
-    description: '规范化排序后的规格选项 ID 列表',
-  })
-  specOptionIds: string[];
-
-  @ApiProperty({
-    type: [String],
-    example: ['大份', '加辣'],
-    description: '规格名称快照列表',
-  })
-  specNames: string[];
-
-  @ApiProperty({
-    type: [ClubProductPackageItemSpecDto],
-    description: '规格明细快照',
-  })
-  specs: ClubProductPackageItemSpecDto[];
-
-  @ApiProperty({ example: 1, description: '每份套餐中该菜品数量' })
-  quantity: number;
-
-  @ApiProperty({ example: 24, description: '单份菜品原价（元）' })
-  unitPrice: number;
-
-  @ApiProperty({ example: 24, description: '每份套餐该菜品行原价（元）' })
-  lineAmount: number;
-
-  @ApiProperty({ example: 0, description: '排序值' })
-  sortOrder: number;
-}
 
 export class ClubProductDto {
   @ApiProperty({ example: '1', description: '商品 ID' })

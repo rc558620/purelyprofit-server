@@ -56,6 +56,7 @@ import { SpacesService } from './spaces.service';
 import { SpacesStatusService } from './spaces-status.service';
 import { SpacesWriteService } from './spaces-write.service';
 import { StoreBusinessCapabilityModule } from '../../stores/store-business-capability.module';
+import { SpaceSessionLivePreviewModule } from './space-session-live-preview.module';
 
 @Module({
   imports: [
@@ -75,6 +76,8 @@ import { StoreBusinessCapabilityModule } from '../../stores/store-business-capab
     ProductsModule,
     // 会员护理档案档位判定（BusinessModeGuard / MemberCareGuard 与能力服务）
     StoreBusinessCapabilityModule,
+    // 实时金额预览推送（开台 / 加单 / 续费 / 换房 / 分钟任务共用发布器）
+    SpaceSessionLivePreviewModule,
   ],
   controllers: [
     SpaceTypesController,

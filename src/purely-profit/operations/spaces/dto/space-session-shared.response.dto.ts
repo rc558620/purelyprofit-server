@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { LivePreviewResponseDto } from './space-session-preview.response.dto';
 import { Type } from 'class-transformer';
 import { IsArray, ValidateNested } from 'class-validator';
 import {
@@ -440,6 +441,13 @@ export class SpaceSessionResponseDto {
     description: '服务人员提成分配（仅非餐饮门店会话）',
   })
   commissionAssignments?: SpaceSessionCommissionAssignmentResponseDto[];
+
+  @ApiPropertyOptional({
+    type: () => LivePreviewResponseDto,
+    description:
+      '活跃套餐会话实时金额预览（首屏/重连快照内嵌；仅本店 active 套餐会话下发）',
+  })
+  livePreview?: LivePreviewResponseDto;
 
   @ApiProperty({
     example: 'active',

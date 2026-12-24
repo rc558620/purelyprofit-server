@@ -34,6 +34,7 @@ import {
   toSpaceSessionResponse,
 } from './space-sessions.mapper';
 import { SpaceSessionReadStateService } from './space-session-read-state.service';
+import { SpaceSessionPreviewService } from './space-session-preview.service';
 import type {
   SpaceSessionListQuery,
   SpaceSessionRecord,
@@ -68,6 +69,7 @@ export class SpaceSessionReadService {
     private readonly configService: ConfigService,
     private readonly readStateService: SpaceSessionReadStateService,
     private readonly refreshableCache: RefreshableCacheService,
+    private readonly previewService: SpaceSessionPreviewService,
   ) {}
 
   /**
@@ -102,10 +104,56 @@ export class SpaceSessionReadService {
       this.listStoreSpaceSessionsByQuery(storeId, normalizedQuery),
       this.canViewSessionCommission(user, storeId),
     ]);
+    // 活跃套餐会话附实时预览：首屏/重连快照一次下发，前端无需逐会话请求或轮询。
+    // 必须放在缓存读取之后计算，避免把带 asOf 的实时金额写进 15s 会话快照缓存。
+    const sessionsWithPreview = await this.attachLivePreviews(
+      storeId,
+      sessions,
+    );
     // 缓存里存的是含金额的完整快照，命中后再按权限裁剪，避免污染缓存
     return canViewCommission
-      ? sessions
-      : sessions.map((session) => maskSpaceSessionCommission(session));
+      ? sessionsWithPreview
+      : sessionsWithPreview.map((session) =>
+          maskSpaceSessionCommission(session),
+        );
+  }
+
+  /**
+   * 为列表中的活跃套餐会话附加实时预览。
+   *
+   * 只对本店 active 套餐会话生效，非套餐/已结账会话不下发 livePreview，
+   * 普通会话继续由前端本地计费口径展示。
+   */
+  private async attachLivePreviews(
+    storeId: number,
+    sessions: SpaceSessionResponseDto[],
+  ): Promise<SpaceSessionResponseDto[]> {
+    const packageSessionIds = sessions
+      .filter(
+        (session) =>
+          session.status === PrismaSpaceSessionStatus.active &&
+          session.packageKind === 'space_fixed',
+      )
+      .map((session) => Number(session.id))
+      .filter((id) => Number.isInteger(id) && id > 0);
+    if (packageSessionIds.length === 0) return sessions;
+
+    const previews = await this.previewService.getLivePreviewsForSessions(
+      storeId,
+      packageSessionIds,
+    );
+    if (previews.size === 0) return sessions;
+
+    return sessions.map((session) => {
+      if (
+        session.status !== PrismaSpaceSessionStatus.active ||
+        session.packageKind !== 'space_fixed'
+      ) {
+        return session;
+      }
+      const preview = previews.get(Number(session.id));
+      return preview ? { ...session, livePreview: preview } : session;
+    });
   }
 
   /**

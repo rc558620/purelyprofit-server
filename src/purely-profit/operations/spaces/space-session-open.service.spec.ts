@@ -9,6 +9,7 @@ import { MembershipDowngradeService } from '../../member/platform-membership/mem
 import { CacheInvalidatorService } from '../../../redis/invalidator';
 import { SpaceReservationsStateService } from './space-reservations-state.service';
 import { SpaceSessionOpenService } from './space-session-open.service';
+import { SpaceSessionLivePreviewPublisherService } from './space-session-live-preview-publisher.service';
 import { aNonNegativeNumber } from '../../../spec-matchers';
 
 describe('SpaceSessionOpenService', () => {
@@ -92,6 +93,11 @@ describe('SpaceSessionOpenService', () => {
     invalidateSpacesReadCaches: jest.fn().mockResolvedValue(undefined),
   };
 
+  const livePreviewPublisher = {
+    publishForSession: jest.fn().mockResolvedValue(undefined),
+    publishFromSessionRecord: jest.fn().mockResolvedValue(undefined),
+  };
+
   const user: AuthenticatedUser = {
     id: 1,
     email: 'boss@example.com',
@@ -166,6 +172,10 @@ describe('SpaceSessionOpenService', () => {
         },
         { provide: MembershipDowngradeService, useValue: downgradeService },
         { provide: CacheInvalidatorService, useValue: cacheInvalidatorService },
+        {
+          provide: SpaceSessionLivePreviewPublisherService,
+          useValue: livePreviewPublisher,
+        },
       ],
     }).compile();
 
@@ -239,6 +249,33 @@ describe('SpaceSessionOpenService', () => {
     expect(result.id).toBe('9');
     expect(
       reservationsStateService.resolveReservationBackStatus,
+    ).not.toHaveBeenCalled();
+    // 事务提交后复用事务记录推送最新实时预览
+    expect(livePreviewPublisher.publishFromSessionRecord).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 9 }),
+      { force: true },
+    );
+  });
+
+  it('开台事务失败时不发布实时预览', async () => {
+    prismaService.space.findFirst.mockResolvedValue({
+      id: 7,
+      storeId: 18,
+      capacity: 4,
+      type: { id: 101, name: '台球桌' },
+    });
+    prismaService.spaceSession.findFirst.mockResolvedValue(null);
+    prismaService.$transaction.mockRejectedValueOnce(new Error('tx failed'));
+
+    await expect(
+      service.openSession(user, 7, {
+        billingMode: 'timed',
+        hourlyRate: 68,
+      }),
+    ).rejects.toThrow('tx failed');
+
+    expect(
+      livePreviewPublisher.publishFromSessionRecord,
     ).not.toHaveBeenCalled();
   });
 

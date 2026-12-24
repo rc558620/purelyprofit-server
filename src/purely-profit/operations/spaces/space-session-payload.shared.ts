@@ -125,6 +125,9 @@ export const normalizeOpenSessionPayload = (
           ),
         }
       : {}),
+    ...(dto.billingConfigConfirmed !== undefined
+      ? { billingConfigConfirmed: dto.billingConfigConfirmed }
+      : {}),
   };
 };
 

@@ -99,6 +99,7 @@ describe('SpaceSessionSettlementService — 空间套餐结账', () => {
   const redisClient = { set: jest.fn(), eval: jest.fn() };
   const redisService = {
     getClient: jest.fn(() => redisClient),
+    del: jest.fn().mockResolvedValue(undefined),
     getJson: jest.fn().mockResolvedValue(null),
     setJson: jest.fn().mockResolvedValue(undefined),
   };

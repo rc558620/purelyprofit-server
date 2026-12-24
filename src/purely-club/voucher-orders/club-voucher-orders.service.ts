@@ -86,6 +86,11 @@ export class ClubVoucherOrdersService {
       personCount,
       usePoints: dto.usePoints === true,
       pricing,
+      billingMode: context.product.billingMode ?? null,
+      hourlyRate: context.product.hourlyRate ?? null,
+      countdownMinutes: context.product.countdownMinutes ?? null,
+      countdownPrice: context.product.countdownPrice ?? null,
+      autoCheckout: context.product.autoCheckout ?? null,
     });
     return {
       originalAmountFen: pricing.originalAmountFen,

@@ -204,4 +204,30 @@ describe('ClubCardQueryService · 我的卡包游标分页', () => {
     expect(result.hasMore).toBe(false);
     expect(result.nextCursor).toBeNull();
   });
+
+  it('kind 筛选：列表与 count 共用同一 kind 条件，翻页时与游标条件并列不互相覆盖', async () => {
+    const createdAt = new Date(1_761_100_000_000);
+    const cursor = encodeClubCursor([createdAt], 9);
+
+    prismaService.memberCard.findMany.mockResolvedValue([]);
+    prismaService.memberCard.count.mockResolvedValue(5);
+
+    await service.listMyCards(buildContext(), { kind: 'monthly', cursor });
+
+    const findManyWhere =
+      prismaService.memberCard.findMany.mock.calls[0][0].where;
+    const countWhere = prismaService.memberCard.count.mock.calls[0][0].where;
+
+    expect(findManyWhere.AND).toHaveLength(3);
+    expect(findManyWhere.AND[0]).toEqual({ status: { not: 'refunded' } });
+    expect(findManyWhere.AND[1]).toEqual({ kind: 'monthly' });
+    expect(findManyWhere.AND[2]).toEqual({
+      OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: 9 } }],
+    });
+    // count 不带游标，但必须带与列表一致的 kind 与状态条件
+    expect(countWhere).toEqual({
+      customerId: { in: [55] },
+      AND: [{ status: { not: 'refunded' } }, { kind: 'monthly' }],
+    });
+  });
 });

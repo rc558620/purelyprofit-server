@@ -64,10 +64,12 @@ export interface MarketingPrismaServiceMock {
     count: jest.Mock;
     create: jest.Mock;
     groupBy: jest.Mock;
+    findMany: jest.Mock;
   };
   clubVoucherOrder: {
     aggregate: jest.Mock;
     groupBy: jest.Mock;
+    findMany: jest.Mock;
   };
   marketingPromotion: {
     count: jest.Mock;
@@ -170,11 +172,13 @@ function createPrismaServiceMock(): MarketingPrismaServiceMock {
       count: jest.fn().mockResolvedValue(0),
       create: jest.fn(),
       groupBy: jest.fn().mockResolvedValue([]),
+      findMany: jest.fn().mockResolvedValue([]),
     },
     // 已退款团购券：默认无退款，展示口径直接取流水聚合
     clubVoucherOrder: {
       aggregate: jest.fn().mockResolvedValue({ _sum: {}, _count: { _all: 0 } }),
       groupBy: jest.fn().mockResolvedValue([]),
+      findMany: jest.fn().mockResolvedValue([]),
     },
     marketingPromotion: {
       count: jest.fn(),

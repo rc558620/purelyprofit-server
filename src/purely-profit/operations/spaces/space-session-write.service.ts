@@ -32,6 +32,8 @@ import { CacheInvalidatorService } from '../../../redis/invalidator';
 import type { SpaceSessionItemDto } from './dto/space-session-items.request.dto';
 import { buildSpaceAddItemInventoryNote } from './spaces.constants';
 import { SPACE_SESSION_PACKAGE_ITEMS_INCLUDE } from './space-session-package-include.shared';
+import { SpaceSessionLivePreviewPublisherService } from './space-session-live-preview-publisher.service';
+import type { LivePreviewSessionInput } from './space-session-live-preview.shared';
 
 @Injectable()
 export class SpaceSessionWriteService {
@@ -39,6 +41,7 @@ export class SpaceSessionWriteService {
     private readonly prisma: PrismaService,
     private readonly specPricing: ProductSpecPricingService,
     private readonly cacheInvalidatorService: CacheInvalidatorService,
+    private readonly livePreviewPublisher: SpaceSessionLivePreviewPublisherService,
   ) {}
 
   async addItemsToSession(
@@ -250,6 +253,11 @@ export class SpaceSessionWriteService {
     // 追加商品改变看板活跃会话摘要（商品消耗）
     await this.cacheInvalidatorService.invalidateSpacesReadCaches(
       session.storeId,
+    );
+    // 追加商品事务已提交：复用事务内已读取的完整会话推送最新实时预览，避免二次查库
+    await this.livePreviewPublisher.publishFromSessionRecord(
+      updated as unknown as LivePreviewSessionInput,
+      { force: true },
     );
 
     // 未提供权限探测时按「不可见」处理，避免金额误下发

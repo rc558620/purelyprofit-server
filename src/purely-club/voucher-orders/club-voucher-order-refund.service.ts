@@ -9,7 +9,6 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import type { ClubVoucherOrder, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClubWechatRefundService } from '../payments/club-wechat-refund.service';
-import { isBalancePaymentChannel } from '../payments/club-payment-channels.constants';
 import { ScanOrderingRealtimeService } from '../scan-ordering/scan-ordering-realtime.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
 import {
@@ -24,7 +23,11 @@ import {
 } from './club-voucher-orders.constants';
 import { publishVoucherRefunded } from './club-voucher-refund-realtime.helper';
 import { runRefundSettlement } from './club-voucher-order-refund-orchestrator.helper';
-import { settleRefundTerminal } from './club-voucher-order-refund-settlement.helper';
+import {
+  isLocalRefundOrder,
+  resolveLocalRefundChannel,
+  settleRefundTerminal,
+} from './club-voucher-order-refund-settlement.helper';
 import {
   reloadSettledSnapshot,
   toRejectResult,
@@ -141,14 +144,9 @@ export class ClubVoucherOrderRefundService {
       CLUB_VOUCHER_REFUND_PROCESSING_MESSAGE,
     );
 
-    // 余额渠道或实付 0 元订单无需调用微信退款，直接本地落终态回补积分/库存
-    if (
-      isBalancePaymentChannel(order.paymentChannel) ||
-      order.paidAmountFen <= 0
-    ) {
-      const channel = isBalancePaymentChannel(order.paymentChannel)
-        ? 'balance'
-        : 'wechat';
+    // 余额渠道、实付 0 元、测试模式订单无需调用微信退款，直接本地落终态回补积分/库存
+    if (isLocalRefundOrder(order)) {
+      const channel = resolveLocalRefundChannel(order);
       await settleRefundTerminal(this.prisma, order, {
         orderId: order.id,
         orderNo: order.orderNo,

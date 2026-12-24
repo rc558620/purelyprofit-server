@@ -11,6 +11,7 @@ import {
   encodeCursor,
 } from '../../../shared/cursor-pagination.utils';
 import { SpaceSessionReadService } from './space-session-read.service';
+import type { SpaceSessionPreviewService } from './space-session-preview.service';
 import type { SpaceSessionReadStateService } from './space-session-read-state.service';
 
 const user = {} as AuthenticatedUser;
@@ -162,6 +163,9 @@ function buildService(dataset: FakeSessionRow[]) {
       configService,
       readState,
       refreshableCache,
+      {
+        getLivePreviewsForSessions: jest.fn().mockResolvedValue(new Map()),
+      } as unknown as SpaceSessionPreviewService,
     ),
     spaceSession,
   };

@@ -14,6 +14,7 @@ import { ClubWechatJsapiService } from '../payments/club-wechat-jsapi.service';
 import { ClubWechatOpenidService } from '../payments/club-wechat-openid.service';
 import { ClubScanOrderingMarketingCustomerService } from '../scan-ordering/club-scan-ordering-marketing-customer.service';
 import { ScanOrderingRealtimeService } from '../scan-ordering/scan-ordering-realtime.service';
+import { SpaceSessionLivePreviewPublisherService } from '../../purely-profit/operations/spaces/space-session-live-preview-publisher.service';
 import { ClubSelfOrderingPaymentService } from './club-self-ordering-payment.service';
 import { ClubSelfOrderingPaymentRepository } from './club-self-ordering-payment.repository';
 import { ClubSelfOrderingPaymentSettlementService } from './club-self-ordering-payment-settlement.service';
@@ -70,6 +71,9 @@ describe('ClubSelfOrderingPaymentService', () => {
   const realtimeService = {
     publishSelfOrderCreated: jest.fn(),
     publishSelfOrderStatusChanged: jest.fn(),
+  };
+  const livePreviewPublisher = {
+    publishForSession: jest.fn().mockResolvedValue(undefined),
   };
 
   const user = { id: 100 } as unknown as AuthenticatedUser;
@@ -149,6 +153,10 @@ describe('ClubSelfOrderingPaymentService', () => {
         },
         { provide: ScanOrderingRealtimeService, useValue: realtimeService },
         {
+          provide: SpaceSessionLivePreviewPublisherService,
+          useValue: livePreviewPublisher,
+        },
+        {
           // 支付落账后需要失效空间读侧缓存（会话快照/列表/看板）
           provide: CacheInvalidatorService,
           useValue: {
@@ -217,6 +225,10 @@ describe('ClubSelfOrderingPaymentService', () => {
           amountFen: 1600,
         }),
       );
+      // 事务提交后推送空间会话最新实时预览
+      expect(livePreviewPublisher.publishForSession).toHaveBeenCalledWith(42, {
+        force: true,
+      });
     });
 
     it('余额不足时拒绝支付', async () => {
@@ -228,6 +240,7 @@ describe('ClubSelfOrderingPaymentService', () => {
       );
       expect(tx.selfOrder.updateMany).not.toHaveBeenCalled();
       expect(sessionBridge.appendPaidItemsToSession).not.toHaveBeenCalled();
+      expect(livePreviewPublisher.publishForSession).not.toHaveBeenCalled();
     });
 
     it('订单状态已变化时不重复落账', async () => {
@@ -360,6 +373,9 @@ describe('ClubSelfOrderingPaymentService', () => {
       // 落账与写入空间账单仍然执行，保证流程与真实支付一致
       expect(tx.selfOrder.updateMany).toHaveBeenCalled();
       expect(sessionBridge.appendPaidItemsToSession).toHaveBeenCalled();
+      expect(livePreviewPublisher.publishForSession).toHaveBeenCalledWith(42, {
+        force: true,
+      });
     });
   });
 });

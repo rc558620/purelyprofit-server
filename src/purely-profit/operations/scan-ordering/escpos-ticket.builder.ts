@@ -1,4 +1,8 @@
 import * as iconv from 'iconv-lite';
+import {
+  formatReceiptSpaceFeeTitle,
+  shouldShowReceiptSpaceFee,
+} from '../spaces/space-print-receipt.shared';
 import { rightAlignReceiptAmount } from './scan-ordering-receipt-layout.utils';
 import type {
   EscPosEncoding,
@@ -173,7 +177,7 @@ export class EscPosTicketBuilder {
     this.line(out, ticket.title, { align: 'center' });
     out.push(LF);
 
-    // 信息区：空间 → 顾客/人数 → 开台 → 结账 → 时长 → 计费 → 台位费单价
+    // 信息区：空间 → 顾客/人数 → 开台 → 结账 → 计费/时长 → 台位费单价
     this.line(out, `空间：${ticket.spaceName}`);
     // 顾客与人数合并一行：顾客在前、人数在后，中间留两个半角空格作间距
     const guestInfoParts: string[] = [];
@@ -189,8 +193,11 @@ export class EscPosTicketBuilder {
     }
     this.line(out, `开台：${ticket.startTimeLabel}`);
     this.line(out, `结账：${ticket.endTimeLabel}`);
-    this.line(out, `时长：${ticket.durationLabel}`);
-    this.line(out, `计费：${ticket.billingModeLabel}`);
+    // 计费与时长合并一行：计费在左、时长在右，中间留两个半角空格（与顾客/人数间距同口径）
+    this.line(
+      out,
+      `计费：${ticket.billingModeLabel}  时长：${ticket.durationLabel}`,
+    );
     if (ticket.hourlyRate != null) {
       const rateLabel = isPackageOrder ? '空间费率' : '台位费单价';
       this.line(out, `${rateLabel}：￥${ticket.hourlyRate.toFixed(2)}/小时`);
@@ -202,17 +209,11 @@ export class EscPosTicketBuilder {
       if (ticket.packageName) {
         this.line(out, `套餐：${ticket.packageName}`);
       }
-      if (ticket.packageItems && ticket.packageItems.length > 0) {
-        this.line(out, '套餐已含');
-        for (const item of ticket.packageItems) {
-          const specSuffix =
-            item.specNames && item.specNames.length > 0
-              ? ` [${item.specNames.join('、')}]`
-              : '';
-          this.line(
-            out,
-            `${item.name}${specSuffix} x${item.quantity}  (套餐已含)`,
-          );
+      // 套餐内容与普通商品同格式（规格另起一行），但不展示价格
+      for (const item of ticket.packageItems ?? []) {
+        this.line(out, `${item.name} x${item.quantity}`);
+        if (item.specNames && item.specNames.length > 0) {
+          this.line(out, `  ${item.specNames.join('、')}`);
         }
       }
       if (ticket.items.length > 0) {
@@ -256,9 +257,12 @@ export class EscPosTicketBuilder {
       if ((ticket.packagePaid ?? 0) > 0) {
         this.line(out, `套餐已付：￥${ticket.packagePaid!.toFixed(2)}`);
       }
-      if ((ticket.spaceFee ?? 0) > 0) {
-        const label = ticket.spaceFeeLabel ? ` (${ticket.spaceFeeLabel})` : '';
-        this.line(out, `空间费用${label}：￥${ticket.spaceFee!.toFixed(2)}`);
+      // 空间费用：含时/减免规则未超时也展示 0 元；另计/超时按实收展示
+      if (shouldShowReceiptSpaceFee(ticket)) {
+        this.line(
+          out,
+          `${formatReceiptSpaceFeeTitle(ticket.spaceFeeLabel)}：￥${(ticket.spaceFee ?? 0).toFixed(2)}`,
+        );
       }
     } else if (ticket.timeCost > 0) {
       // 台位费：不占商品明细行，作为「商品合计」下方的单列汇总行
@@ -277,10 +281,7 @@ export class EscPosTicketBuilder {
       );
     }
 
-    // 抵扣区：套餐已付抵扣 + 续费抵扣 + 预付抵扣 + 自助下单 (已支付) + 会员卡抵扣
-    if (isPackageOrder && (ticket.packagePaid ?? 0) > 0) {
-      this.line(out, `套餐已付抵扣：-￥${ticket.packagePaid!.toFixed(2)}`);
-    }
+    // 抵扣区：续费抵扣 + 预付抵扣 + 自助下单 (已支付) + 会员卡抵扣
     if (ticket.renewDeduction > 0) {
       this.line(out, `续费抵扣：-￥${ticket.renewDeduction.toFixed(2)}`);
     }

@@ -6,6 +6,7 @@
  * （历史行只冲减净额却不进分栏时，¥50 商品 + ¥20 抵扣会打成明细 ¥70、合计 ¥30）。
  */
 import {
+  CARD_DEDUCTION_PRODUCT_NAME,
   isDeductionProductName,
   PACKAGE_PAID_PRODUCT_NAME,
   PREPAID_DEDUCTION_PRODUCT_NAME,
@@ -83,6 +84,7 @@ const resolveHistoricalDeductionBucket = (
   if (productName === RENEW_DEDUCTION_PRODUCT_NAME) return 'renew';
   if (productName === SELF_ORDER_DEDUCTION_PRODUCT_NAME) return 'selfOrder';
   if (productName === PACKAGE_PAID_PRODUCT_NAME) return 'packagePaid';
+  if (productName === CARD_DEDUCTION_PRODUCT_NAME) return 'card';
   if (productName === PREPAID_DEDUCTION_PRODUCT_NAME) return 'prepaid';
   return 'prepaid';
 };
@@ -143,7 +145,7 @@ const PAYMENT_METHOD_LABEL: Record<string, string> = {
   other: '其他',
 };
 
-/** 空间套餐已含履约明细行（小票「套餐已含」分区展示，不带价格）。 */
+/** 空间套餐履约明细行（小票与普通商品同格式展示，不带价格）。 */
 export interface SpacePrintPackageItem {
   name: string;
   quantity: number;
@@ -220,11 +222,15 @@ export interface SpacePrintOrder {
   packageName?: string | null;
   /** 空间套餐已含履约明细（商品/服务，只读） */
   packageItems?: SpacePrintPackageItem[];
+  /** 空间套餐规则：no_fee / waived / included_minutes / separately_timed */
+  packageSpacePolicy?: string | null;
+  /** 空间套餐含时规则包含的分钟数 */
+  packageIncludedMinutes?: number | null;
   /** 空间套餐券单真实已付金额（元）：与等额抵扣相消，不计入现场应付 */
   packagePaid?: number;
   /** 空间费用（元）：含时超时/另计空间费，非套餐会话为 0 */
   spaceFee?: number;
-  /** 空间费用标签（如「超时 30分钟」「30分钟」），无空间费用行时缺省 */
+  /** 空间费用标签（含时规则如「含180分钟·超时 30分钟」），无空间费用行时缺省 */
   spaceFeeLabel?: string;
   /** 应付总额（元，消费 - 抵扣，可能为负数表示应退）。 */
   totalAmount: number;
@@ -289,6 +295,50 @@ export const resolveSpaceFeeLabel = (productName: string): string =>
     .replace(/^[（(]/, '')
     .replace(/[）)]$/, '')
     .trim();
+
+/** 是否为空间费用减免规则（no_fee=配置页「减免」；waived=本次免空间费） */
+const isReceiptSpaceFeeWaivedPolicy = (policy?: string | null): boolean =>
+  policy === 'no_fee' || policy === 'waived';
+
+/**
+ * 空间费用展示标签（票面口径）：
+ * - 含时规则固定带「含N分钟」，有超时时追加「· 超时 xxx」；
+ * - 减免规则固定为「减免」；
+ * - 其余规则沿用空间费用行提取的标签（如「30分钟」）。
+ */
+export const resolveReceiptSpaceFeeLabel = (params: {
+  policy?: string | null;
+  includedMinutes?: number | null;
+  overtimeLabel?: string;
+}): string | undefined => {
+  const { policy, includedMinutes, overtimeLabel } = params;
+  if (policy === 'included_minutes') {
+    const base = `含${includedMinutes ?? 0}分钟`;
+    // 热敏机中文模式下半角空格按全角宽度出纸，分隔符两侧不留空格
+    return overtimeLabel ? `${base}·${overtimeLabel}` : base;
+  }
+  if (isReceiptSpaceFeeWaivedPolicy(policy)) {
+    return '减免';
+  }
+  return overtimeLabel || undefined;
+};
+
+/** 票面空间费用行是否展示：有金额，或为含时/减免规则（未收/未超时也展示 0 元） */
+export const shouldShowReceiptSpaceFee = (params: {
+  spaceFee?: number | null;
+  packageSpacePolicy?: string | null;
+}): boolean => {
+  if ((params.spaceFee ?? 0) > 0) return true;
+  const policy = params.packageSpacePolicy;
+  return policy === 'included_minutes' || isReceiptSpaceFeeWaivedPolicy(policy);
+};
+
+/** 票面空间费用行标题：减免规则用全角括号「空间费用（减免）」，其余沿用半角括号标签 */
+export const formatReceiptSpaceFeeTitle = (label?: string): string => {
+  if (!label) return '空间费用';
+  if (label === '减免') return '空间费用（减免）';
+  return `空间费用 (${label})`;
+};
 
 /** 格式化时间戳为 YYYY-MM-DD HH:mm（Asia/Shanghai，与扫码点餐打印一致）。 */
 export const formatReceiptDateTime = (date: Date): string => {

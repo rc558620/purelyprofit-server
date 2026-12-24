@@ -1,13 +1,14 @@
 // 中断退款收敛：查单结果 → 落终态 / 释放占位 / 人工介入 的回归用例
-jest.mock('./club-voucher-order-refund-settlement.helper', () => ({
-  REFUNDABLE_STATUSES: ['pending', 'used'],
-  settleRefundTerminal: jest.fn(),
-  releaseRefundSlot: jest.fn(),
-  canReleaseRefundSlotAfterChannelClosed: (order: {
-    expiresAt?: Date | null;
-  }): boolean =>
-    order.expiresAt == null || order.expiresAt.getTime() > Date.now(),
-}));
+jest.mock('./club-voucher-order-refund-settlement.helper', () => {
+  const actual = jest.requireActual<
+    typeof import('./club-voucher-order-refund-settlement.helper')
+  >('./club-voucher-order-refund-settlement.helper');
+  return {
+    ...actual,
+    settleRefundTerminal: jest.fn(),
+    releaseRefundSlot: jest.fn(),
+  };
+});
 
 import { BadRequestException } from '@nestjs/common';
 import { ClubVoucherRefundConvergenceService } from './club-voucher-refund-convergence.service';
@@ -163,6 +164,28 @@ describe('ClubVoucherRefundConvergenceService', () => {
       expect.objectContaining({
         orderId: 221,
         paidAmountFen: 0,
+        channel: 'wechat',
+        slotClaimed: true,
+      }),
+    );
+  });
+
+  it('测试模式手动确认支付订单（dev- 交易号）中断退款直接本地落终态，不查微信', async () => {
+    const { service, wechatRefundService } = buildService({
+      order: buildOrder({ transactionId: 'dev-VC221' }),
+    });
+
+    const outcome = await service.reconcileInterruptedRefund(221);
+
+    expect(outcome).toBe('settled');
+    expect(wechatRefundService.queryRefund).not.toHaveBeenCalled();
+    expect(wechatRefundService.requestRefund).not.toHaveBeenCalled();
+    expect(releaseMock).not.toHaveBeenCalled();
+    expect(settleMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 221, refundNo: 'RFVC221' }),
+      expect.objectContaining({
+        orderId: 221,
         channel: 'wechat',
         slotClaimed: true,
       }),

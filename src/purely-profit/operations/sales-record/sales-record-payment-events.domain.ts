@@ -134,6 +134,41 @@ function buildCheckoutDeltaEvent(
 }
 
 /**
+ * 结账阶段非现金资产抵扣（会员卡抵台位费 / 储值余额付尾款）的收款事件。
+ * 两者都是结账时实际付款构成，必须单独成行；否则差额会全部落到结账支付方式
+ * （如现金）上，导致收款事件与财务现金流 / 交班支付汇总口径冲突。
+ */
+function appendCheckoutAssetEvents(
+  order: SaleOrderWithItems,
+  events: SalesRecordPaymentEvent[],
+): Money {
+  let collected = Money.zero();
+  const cardFen = Math.max(0, Number(order.cardDeductAmount ?? 0));
+  if (cardFen > 0) {
+    const cardMoney = Money.fromDbCents(cardFen);
+    events.push({
+      kind: 'checkout_due',
+      method: 'card',
+      amount: cardMoney.toOutputYuan(),
+      direction: 'in',
+    });
+    collected = collected.add(cardMoney);
+  }
+  const balanceFen = Math.max(0, Number(order.balancePaidAmount ?? 0));
+  if (balanceFen > 0) {
+    const balanceMoney = Money.fromDbCents(balanceFen);
+    events.push({
+      kind: 'checkout_due',
+      method: 'balance',
+      amount: balanceMoney.toOutputYuan(),
+      direction: 'in',
+    });
+    collected = collected.add(balanceMoney);
+  }
+  return collected;
+}
+
+/**
  * 团购券结算单：券抵 + 结账两段——
  * 「券抵台位费」= 券面金额（顾客买券付的钱，按券面全额记，不按台位费实际分钟数折算）；
  * 差额按结账方式收或退：券面 < 实付 → 结账补付；券面 > 实付 → 结账退款
@@ -145,6 +180,7 @@ function buildVoucherSettledEvents(
   breakdown: GrouponVoucherBreakdown,
 ): SalesRecordPaymentEvent[] {
   const events: SalesRecordPaymentEvent[] = [];
+  let collected = Money.zero();
   const voucherPart = Money.fromInputYuan(breakdown.voucherFaceRevenue);
   if (voucherPart.isPositive()) {
     events.push({
@@ -154,9 +190,11 @@ function buildVoucherSettledEvents(
       amount: voucherPart.toOutputYuan(),
       direction: 'in',
     });
+    collected = collected.add(voucherPart);
   }
+  collected = collected.add(appendCheckoutAssetEvents(order, events));
   const deltaEvent = buildCheckoutDeltaEvent(
-    Money.fromInputYuan(payableAmount).subtract(voucherPart),
+    Money.fromInputYuan(payableAmount).subtract(collected),
     resolveCheckoutMethod(order),
   );
   if (deltaEvent) events.push(deltaEvent);
@@ -249,6 +287,9 @@ function buildFundFlowEvents(
   const renew = buildRenewEvents(order);
   events.push(...renew.events);
   collected = collected.add(renew.collected);
+
+  // ②' 结账阶段非现金资产抵扣（会员卡 / 储值余额）：与现金流「非现金」口径一致
+  collected = collected.add(appendCheckoutAssetEvents(order, events));
 
   // ③ 结账补差 / ④ 结账退款：差额按结账选择的支付方式收或退
   const deltaEvent = buildCheckoutDeltaEvent(

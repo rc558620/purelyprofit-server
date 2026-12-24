@@ -1,6 +1,7 @@
 import { SalesPaymentMethod } from '@prisma/client';
 import { Money } from '../../../shared/money.utils';
 import {
+  CARD_DEDUCTION_PRODUCT_NAME,
   isSpacePackageConsumptionItemName,
   PACKAGE_PAID_PRODUCT_NAME,
   SELF_ORDER_DEDUCTION_PRODUCT_NAME,
@@ -25,29 +26,31 @@ type PaymentSpaceSession = NonNullable<
 
 /**
  * 空间会话消费行（台位费 / 追加点单）的「实际付款来源」解析。
- *
- * ─── 背景 ────────────────────────────────────────────────────────
- * 空间会话的资金是分批到账的：开台预付 → 续费 → 结账补收。
- * 消费行本身没有独立的收款动作，它的钱来自上面某几笔资金，
- * 因此支付方式不能一律取结账单（SaleOrder.paymentMethod）：
- *   - 预付款已覆盖台位费时，台位费的支付方式应为开台预付的支付方式
- *     （团购券开台 → 显示「淘宝团购」而非结账时的微信）；
- *   - 预付款 + 续费仍不够时，超出部分才是结账时收的，应显示结账支付方式。
- *
- * 规则：按资金到账顺序（预付 → 续费 → 结账补收）依次冲抵消费行
- * （冲抵顺序：台位费 → 追加点单，自助下单行专款专用不参与），
- * 取「覆盖完成该行的那一笔资金」作为该行的支付方式与券码。
- *
- * ─── 适用范围 ────────────────────────────────────────────────────
- * 仅空间会话订单（order.spaceSession 非空）会命中，餐饮账号无空间会话，
- * 天然不触发，无需额外的业态判断。
+ * 资金按到账顺序（预付 → 续费 → 卡抵扣 → 余额 → 结账补收）冲抵消费行
+ * （台位费优先，自助下单专款专用不参与），明细取覆盖完成该行的资金，
+ * 汇总按每行实际覆盖的资金分段分桶。仅空间会话订单命中。
  */
 
 /** 「商品名 · 自助下单抵扣」行后缀：自助下单已在线支付商品的冲减行 */
 const SELF_ORDER_DEDUCTION_SUFFIX = ` · ${SELF_ORDER_DEDUCTION_PRODUCT_NAME}`;
 
+/** 消费行支付来源：真实支付方式 + 多资产核销合成方式（储值余额 / 会员卡抵扣） */
+export type SpaceConsumptionPaymentMethod =
+  | SalesPaymentMethod
+  | 'balance'
+  | 'member_card';
+
+/** 合成支付方式的展示配置（交班支付汇总与明细共用） */
+export const SYNTHETIC_PAYMENT_DISPLAY: Record<
+  'balance' | 'member_card',
+  { label: string; color: string }
+> = {
+  balance: { label: '余额', color: '#f59e0b' },
+  member_card: { label: '会员卡抵扣', color: '#6366f1' },
+};
+
 export interface SpaceConsumptionPaymentSource {
-  paymentMethod: SalesPaymentMethod;
+  paymentMethod: SpaceConsumptionPaymentMethod;
   /** 团购券平台（仅团购券支付方式有值） */
   grouponPlatform: string | null;
   /** 团购券码（仅团购券支付方式有值） */
@@ -62,10 +65,22 @@ export type SpaceConsumptionPaymentIndex = ReadonlyMap<
   SpaceConsumptionPaymentSource
 >;
 
+/** 单行消费被多笔资金共同覆盖时的分段归属（支付汇总按分段累加） */
+export interface SpaceConsumptionFundingAllocation {
+  amountCents: number;
+  source: SpaceConsumptionPaymentSource;
+}
+
+/** saleOrderItem.id → 覆盖该行的资金分段 */
+export type SpaceConsumptionPaymentAllocationIndex = ReadonlyMap<
+  number,
+  SpaceConsumptionFundingAllocation[]
+>;
+
 /** 一笔到账资金 */
 type FundingEntry = {
   amountCents: number;
-  paymentMethod: SalesPaymentMethod;
+  paymentMethod: SpaceConsumptionPaymentMethod;
   grouponPlatform: string | null;
   grouponCode: string | null;
 };
@@ -77,6 +92,7 @@ const isDeductionRow = (productName: string): boolean =>
   isPrepaidDeductionItem(productName) ||
   productName === SPACE_RENEW_DEDUCTION_ITEM_NAME ||
   productName === PACKAGE_PAID_PRODUCT_NAME ||
+  productName === CARD_DEDUCTION_PRODUCT_NAME ||
   isSelfOrderDeductionRow(productName);
 
 const isPriorityChargeRow = (productName: string): boolean =>
@@ -93,6 +109,19 @@ const lineAmountCents = (item: PaymentOrderItemSource): number =>
   Money.fromDbCents(item.salePrice).multiply(item.quantity).toDbCents();
 
 const toPaymentSource = (fund: FundingEntry): SpaceConsumptionPaymentSource => {
+  if (
+    fund.paymentMethod === 'balance' ||
+    fund.paymentMethod === 'member_card'
+  ) {
+    const display = SYNTHETIC_PAYMENT_DISPLAY[fund.paymentMethod];
+    return {
+      paymentMethod: fund.paymentMethod,
+      grouponPlatform: null,
+      grouponCode: null,
+      paymentLabel: display.label,
+      paymentColor: display.color,
+    };
+  }
   const isGroupon = fund.paymentMethod === SalesPaymentMethod.groupon_voucher;
   return {
     paymentMethod: fund.paymentMethod,
@@ -118,13 +147,17 @@ const sortRenewRecords = (
   });
 
 /**
- * 构建资金到账序列：开台预付 → 续费（按时间）→ 结账补收。
- * checkoutFundCents 为结账时补收的金额（消费 − 已付，可能为 0）。
+ * 构建资金到账序列：开台预付 → 续费（按时间）→ 会员卡抵扣 → 储值余额 → 结账补收。
+ * checkoutFundCents 为结账时通过普通渠道补收的金额（消费 − 已付 − 卡 − 余额，可能为 0）。
  */
 const buildFundingEntries = (
   session: PaymentSpaceSession,
   order: PaymentOrderItemSource['order'],
-  checkoutFundCents: number,
+  checkout: {
+    cardCents: number;
+    balanceCents: number;
+    checkoutFundCents: number;
+  },
 ): FundingEntry[] => {
   const entries: FundingEntry[] = [];
 
@@ -160,11 +193,29 @@ const buildFundingEntries = (
     });
   }
 
-  if (checkoutFundCents > 0) {
+  if (checkout.cardCents > 0) {
+    entries.push({
+      amountCents: checkout.cardCents,
+      paymentMethod: 'member_card',
+      grouponPlatform: null,
+      grouponCode: null,
+    });
+  }
+
+  if (checkout.balanceCents > 0) {
+    entries.push({
+      amountCents: checkout.balanceCents,
+      paymentMethod: 'balance',
+      grouponPlatform: null,
+      grouponCode: null,
+    });
+  }
+
+  if (checkout.checkoutFundCents > 0) {
     const isGroupon =
       order.paymentMethod === SalesPaymentMethod.groupon_voucher;
     entries.push({
-      amountCents: checkoutFundCents,
+      amountCents: checkout.checkoutFundCents,
       paymentMethod: order.paymentMethod,
       grouponPlatform: null,
       grouponCode: isGroupon ? order.grouponCode : null,
@@ -178,6 +229,7 @@ const buildFundingEntries = (
 const assignOrderGroup = (
   group: PaymentOrderItemSource[],
   index: Map<number, SpaceConsumptionPaymentSource>,
+  allocations: Map<number, SpaceConsumptionFundingAllocation[]>,
 ): void => {
   const items = [...group].sort((left, right) => left.id - right.id);
   const session = items[0].order.spaceSession;
@@ -238,32 +290,49 @@ const assignOrderGroup = (
       (sum, record) => sum + Math.max(Number(record.amount ?? 0), 0),
       0,
     );
-  const funds = buildFundingEntries(
-    session,
-    items[0].order,
-    Math.max(consumptionCents - paidCents, 0),
+  const cardCents = Math.max(Number(items[0].order.cardDeductAmount ?? 0), 0);
+  const balanceCents = Math.max(
+    Number(items[0].order.balancePaidAmount ?? 0),
+    0,
   );
+  const funds = buildFundingEntries(session, items[0].order, {
+    cardCents,
+    balanceCents,
+    checkoutFundCents: Math.max(
+      consumptionCents - paidCents - cardCents - balanceCents,
+      0,
+    ),
+  });
 
   let fundIndex = 0;
   let fundRemainCents = funds.length > 0 ? funds[0].amountCents : 0;
+  const advanceFund = (): void => {
+    fundIndex += 1;
+    fundRemainCents =
+      fundIndex < funds.length ? funds[fundIndex].amountCents : 0;
+  };
+
   for (const item of ordered) {
     let remainingCents = resolveLineCents(item);
     let covering: FundingEntry | null = funds[fundIndex] ?? null;
+    const portions: SpaceConsumptionFundingAllocation[] = [];
 
     while (remainingCents > 0 && fundIndex < funds.length) {
-      if (fundRemainCents >= remainingCents) {
-        fundRemainCents -= remainingCents;
-        remainingCents = 0;
-        covering = funds[fundIndex];
-        break;
+      if (fundRemainCents <= 0) {
+        advanceFund();
+        continue;
       }
-      remainingCents -= fundRemainCents;
-      fundIndex += 1;
-      if (fundIndex < funds.length) {
-        fundRemainCents = funds[fundIndex].amountCents;
-        covering = funds[fundIndex];
-      } else {
-        covering = null;
+      const fund = funds[fundIndex];
+      const takeCents = Math.min(fundRemainCents, remainingCents);
+      portions.push({
+        amountCents: takeCents,
+        source: toPaymentSource(fund),
+      });
+      fundRemainCents -= takeCents;
+      remainingCents -= takeCents;
+      covering = fund;
+      if (fundRemainCents <= 0) {
+        advanceFund();
       }
     }
 
@@ -274,17 +343,27 @@ const assignOrderGroup = (
       grouponPlatform: null,
       grouponCode: null,
     };
+    if (remainingCents > 0) {
+      const fallbackSource = toPaymentSource(fallback);
+      portions.push({ amountCents: remainingCents, source: fallbackSource });
+      covering = fallback;
+    }
     index.set(item.id, toPaymentSource(covering ?? fallback));
+    allocations.set(item.id, portions);
   }
 };
 
 /**
- * 构建「消费行 → 实际付款来源」索引，供交班明细展示与支付方式金额汇总共用，
- * 保证两处口径完全一致。
+ * 构建消费行的资金归属结果：
+ * - index：每行一个主要/收尾付款来源，供交班明细支付列展示；
+ * - allocations：每行按实际覆盖资金拆分的金额分段，供支付方式金额汇总精确分桶。
  */
-export const buildSpaceConsumptionPaymentIndex = (
+export const buildSpaceConsumptionPaymentBreakdown = (
   items: readonly PaymentOrderItemSource[],
-): SpaceConsumptionPaymentIndex => {
+): {
+  index: SpaceConsumptionPaymentIndex;
+  allocations: SpaceConsumptionPaymentAllocationIndex;
+} => {
   const groups = new Map<number, PaymentOrderItemSource[]>();
   for (const item of items) {
     if (!item.order.spaceSession) continue;
@@ -294,8 +373,18 @@ export const buildSpaceConsumptionPaymentIndex = (
   }
 
   const index = new Map<number, SpaceConsumptionPaymentSource>();
+  const allocations = new Map<number, SpaceConsumptionFundingAllocation[]>();
   for (const [, group] of groups) {
-    assignOrderGroup(group, index);
+    assignOrderGroup(group, index, allocations);
   }
-  return index;
+  return { index, allocations };
 };
+
+/**
+ * 构建「消费行 → 实际付款来源」索引，供交班明细展示与支付方式金额汇总共用，
+ * 保证两处口径完全一致。
+ */
+export const buildSpaceConsumptionPaymentIndex = (
+  items: readonly PaymentOrderItemSource[],
+): SpaceConsumptionPaymentIndex =>
+  buildSpaceConsumptionPaymentBreakdown(items).index;

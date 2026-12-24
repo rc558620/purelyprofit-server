@@ -105,6 +105,10 @@ describe('开台 vs 删除空间 并发（真实库）', () => {
       commissionCoreService as unknown as CommissionCoreService,
       downgradeService as unknown as MembershipDowngradeService,
       cacheInvalidatorService as unknown as CacheInvalidatorService,
+      {
+        publishForSession: jest.fn().mockResolvedValue(undefined),
+        publishFromSessionRecord: jest.fn().mockResolvedValue(undefined),
+      } as never,
     );
 
     const store = await prisma.store.findFirst({

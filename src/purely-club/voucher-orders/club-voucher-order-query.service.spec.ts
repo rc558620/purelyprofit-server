@@ -130,7 +130,7 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
     });
   });
 
-  it('待使用 Tab 包含顾客自核销待录单的餐饮券；已使用 Tab 排除它们', async () => {
+  it('待使用 Tab 包含顾客自核销待履约券（餐饮/空间同口径）；已使用 Tab 排除它们', async () => {
     prismaService.clubVoucherOrder.findMany.mockResolvedValue([]);
 
     await service.listVoucherOrders(buildContext(), { status: 'pending' });
@@ -141,7 +141,6 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
       expect.arrayContaining([
         {
           status: 'used',
-          usage: 'scan_ordering',
           verifyAt: { not: null },
           usedAt: null,
           usedSessionId: null,
@@ -160,7 +159,6 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
       { status: 'used' },
       {
         OR: [
-          { usage: 'space' },
           { verifyAt: null },
           { usedAt: { not: null } },
           { usedSessionId: { not: null } },
@@ -168,6 +166,42 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
         ],
       },
     ]);
+  });
+
+  it('空间套餐券顾客自核销未履约：过期后派生 expired，且已过期/待使用筛选不再限定餐饮用途', async () => {
+    prismaService.clubVoucherOrder.findMany.mockResolvedValue([]);
+    await service.listVoucherOrders(buildContext(), { status: 'expired' });
+    const expiredWhere =
+      prismaService.clubVoucherOrder.findMany.mock.calls[0][0].where;
+    expect(expiredWhere.OR).toEqual(
+      expect.arrayContaining([
+        {
+          status: 'used',
+          expiresAt: expect.anything(),
+          verifyAt: { not: null },
+          usedAt: null,
+          usedSessionId: null,
+          usedScanOrderId: null,
+        },
+      ]),
+    );
+
+    prismaService.clubVoucherOrder.findMany.mockResolvedValue([
+      buildRow(31, {
+        status: 'used',
+        usage: 'space',
+        verifyAt: new Date(1_700_000_000_000),
+        usedAt: null,
+        usedSessionId: null,
+        usedScanOrderId: null,
+        expiresAt: new Date(1_700_000_000_000),
+      }),
+    ]);
+    const result = await service.listVoucherOrders(buildContext(), {});
+    expect(result.items[0]).toMatchObject({
+      status: 'expired',
+      statusLabel: '已过期',
+    });
   });
 
   it('读接口不写库：已过期的 pending 单只在返回态派生为 expired', async () => {

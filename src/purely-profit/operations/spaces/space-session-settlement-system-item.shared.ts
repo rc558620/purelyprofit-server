@@ -1,5 +1,7 @@
 import { Money } from '../../../shared/money.utils';
 import {
+  CARD_DEDUCTION_PRODUCT_ID,
+  CARD_DEDUCTION_PRODUCT_NAME,
   GROUPON_VOUCHER_CATEGORY_NAME,
   GROUPON_VOUCHER_ITEM_SUFFIX,
   PACKAGE_CONSUMPTION_CATEGORY_NAME,
@@ -30,9 +32,9 @@ export const SYS_PACKAGE_SPACE_FEE_PRODUCT_ID = 'SYS_PACKAGE_SPACE_FEE';
  *  - 汇总时再按 SaleOrder.cardDeductAmount 口径加回（见 buildSpaceSessionSettlement）。
  * 该行同样属于系统虚拟行：不计件数、不进商品排行、不进护理档案商品明细。
  */
-export const SYS_CARD_DEDUCTION_PRODUCT_ID = 'SYS_CARD_DEDUCTION';
+export const SYS_CARD_DEDUCTION_PRODUCT_ID = CARD_DEDUCTION_PRODUCT_ID;
 /** 会员卡抵扣行展示名（落库快照，读取侧按 productId 判定，不依赖文案） */
-export const SYS_CARD_DEDUCTION_PRODUCT_NAME = '会员卡抵扣';
+export const SYS_CARD_DEDUCTION_PRODUCT_NAME = CARD_DEDUCTION_PRODUCT_NAME;
 
 /**
  * 纯消费（items）模式下开台团购券的「正向消费行」。

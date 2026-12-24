@@ -4,6 +4,8 @@ import { ConfigService } from '@nestjs/config';
 import { createBullMqConnection } from './queue-bullmq.config';
 import { CachePrewarmProcessor } from './cache-prewarm.processor';
 import { SpaceAutoCheckoutProcessor } from './space-auto-checkout.processor';
+import { SpaceLivePreviewProcessor } from './space-live-preview.processor';
+import { SpaceSessionLivePreviewModule } from '../purely-profit/operations/spaces/space-session-live-preview.module';
 import { QueueSchedulerService } from './queue-scheduler.service';
 import { RedisModule } from '../redis/redis.module';
 import { SpacesModule } from '../purely-profit/operations/spaces/spaces.module';
@@ -109,6 +111,9 @@ import { PlatformPaymentReconcileModule } from '../purely-profit/payments/platfo
         name: 'space-auto-checkout',
       },
       {
+        name: 'space-live-preview',
+      },
+      {
         name: 'scan-ordering-session-archive',
       },
       {
@@ -151,6 +156,7 @@ import { PlatformPaymentReconcileModule } from '../purely-profit/payments/platfo
     ClubSelfOrderingModule, // 提供 ClubSelfOrderingPaymentReconcileService（自助下单支付回调缺失补落账）
     RedisModule, // 提供 CachePrewarmCycleService
     SpacesModule, // 提供 SpaceSessionAutoCheckoutService
+    SpaceSessionLivePreviewModule, // 提供空间实时预览发布器
     ScanOrderingModule,
     PrismaModule, // 提供 PrismaService（RetentionCleanupService / SaleOrderItemsArchiveService 依赖）
     SmsModule, // 提供 SmsBroadcastRecoveryService（群发派发补偿）
@@ -159,6 +165,7 @@ import { PlatformPaymentReconcileModule } from '../purely-profit/payments/platfo
   providers: [
     CachePrewarmProcessor,
     SpaceAutoCheckoutProcessor,
+    SpaceLivePreviewProcessor,
     ScanOrderingSessionArchiveProcessor,
     RetentionCleanupProcessor,
     RetentionCleanupService,

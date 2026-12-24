@@ -121,10 +121,15 @@ describe('SpaceSessionWriteService 规格落库', () => {
     const cacheInvalidatorService = {
       invalidateSpacesReadCaches: jest.fn().mockResolvedValue(undefined),
     };
+    const livePreviewPublisher = {
+      publishForSession: jest.fn().mockResolvedValue(undefined),
+      publishFromSessionRecord: jest.fn().mockResolvedValue(undefined),
+    };
     const service = new SpaceSessionWriteService(
       prismaService as unknown as PrismaService,
       specPricingService as unknown as ProductSpecPricingService,
       cacheInvalidatorService as never,
+      livePreviewPublisher as never,
     );
     const deps = {
       ensureCanAccessStore: jest.fn().mockResolvedValue(undefined),
@@ -141,7 +146,14 @@ describe('SpaceSessionWriteService 规格落库', () => {
       buildSessionWithItems(data),
     );
 
-    return { service, transaction, prismaService, specPricingService, deps };
+    return {
+      service,
+      transaction,
+      prismaService,
+      specPricingService,
+      livePreviewPublisher,
+      deps,
+    };
   };
 
   /** update 返回体需带上 createMany 写入的行，供 toSpaceSessionResponse 映射 */
@@ -151,7 +163,13 @@ describe('SpaceSessionWriteService 规格落库', () => {
   });
 
   it('数字商品 ID + 规格：以服务端定价覆盖前端传值，并落 specSignature / specNames', async () => {
-    const { service, transaction, specPricingService, deps } = setup();
+    const {
+      service,
+      transaction,
+      specPricingService,
+      livePreviewPublisher,
+      deps,
+    } = setup();
     specPricingService.priceManySettled.mockResolvedValue([
       {
         ok: true,
@@ -206,6 +224,10 @@ describe('SpaceSessionWriteService 规格落库', () => {
         specNames: ['大杯'],
       }),
     ]);
+    expect(livePreviewPublisher.publishFromSessionRecord).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 9 }),
+      { force: true },
+    );
   });
 
   it('虚拟商品行（manual_ / SYS_）不走定价服务，沿用前端传值', async () => {
@@ -269,5 +291,56 @@ describe('SpaceSessionWriteService 规格落库', () => {
         deps,
       ),
     ).rejects.toThrow('商品规格已更新，请重新选择');
+  });
+
+  it('追加商品事务提交后发布实时预览，事务失败不发布', async () => {
+    const success = setup();
+    await success.service.addItemsToSession(
+      user,
+      9,
+      {
+        items: [
+          {
+            productId: 'manual_1',
+            productName: '手工录入商品',
+            categoryName: '其他',
+            salePrice: 20,
+            profit: 8,
+            quantity: 1,
+          },
+        ],
+      },
+      success.deps,
+    );
+    expect(
+      success.livePreviewPublisher.publishFromSessionRecord,
+    ).toHaveBeenCalledWith(expect.objectContaining({ id: 9 }), { force: true });
+
+    const failed = setup();
+    failed.transaction.spaceSession.update.mockRejectedValueOnce(
+      new Error('tx failed'),
+    );
+    await expect(
+      failed.service.addItemsToSession(
+        user,
+        9,
+        {
+          items: [
+            {
+              productId: 'manual_1',
+              productName: '手工录入商品',
+              categoryName: '其他',
+              salePrice: 20,
+              profit: 8,
+              quantity: 1,
+            },
+          ],
+        },
+        failed.deps,
+      ),
+    ).rejects.toThrow('tx failed');
+    expect(
+      failed.livePreviewPublisher.publishFromSessionRecord,
+    ).not.toHaveBeenCalled();
   });
 });

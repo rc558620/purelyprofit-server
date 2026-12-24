@@ -9,6 +9,7 @@ import { RedisLockService } from '../../../redis/redis-lock.service';
 import { CacheInvalidatorService } from '../../../redis/invalidator';
 import { aValidDate, aNonNegativeNumber } from '../../../spec-matchers';
 import { SpaceSessionWriteService } from './space-session-write.service';
+import { SpaceSessionLivePreviewPublisherService } from './space-session-live-preview-publisher.service';
 import { ProductSpecPricingService } from '../../goods/products/product-spec-pricing.service';
 import { mapSessionItemRows } from './space-sessions.mapper';
 import type { SpaceSessionItemRow } from './space-sessions.types';
@@ -16,6 +17,10 @@ import { createSpaceTestUser } from './space-session.spec-helpers';
 
 describe('SpaceSession concurrency fixes', () => {
   const user: AuthenticatedUser = createSpaceTestUser();
+  const livePreviewPublisher = {
+    publishForSession: jest.fn().mockResolvedValue(undefined),
+    publishFromSessionRecord: jest.fn().mockResolvedValue(undefined),
+  };
 
   afterEach(() => {
     jest.restoreAllMocks();
@@ -80,6 +85,10 @@ describe('SpaceSession concurrency fixes', () => {
           {
             provide: CacheInvalidatorService,
             useValue: cacheInvalidatorService,
+          },
+          {
+            provide: SpaceSessionLivePreviewPublisherService,
+            useValue: livePreviewPublisher,
           },
         ],
       }).compile();
@@ -243,6 +252,12 @@ describe('SpaceSession concurrency fixes', () => {
       );
       expect(result.session.countdownMinutes).toBe(112);
       expect(result.session.renewRecords).toHaveLength(2);
+      // 续费事务提交后复用事务记录发布实时预览
+      expect(
+        livePreviewPublisher.publishFromSessionRecord,
+      ).toHaveBeenCalledWith(expect.objectContaining({ id: 9 }), {
+        force: true,
+      });
       // Verify the service correctly maps sessionRenewRecords rows back to business records
       expect(result.renewRecord.amount).toBe(30); // 3000分 = 30元
       expect(result.renewRecord.addedMinutes).toBe(26);
@@ -333,6 +348,10 @@ describe('SpaceSession concurrency fixes', () => {
           {
             provide: CacheInvalidatorService,
             useValue: cacheInvalidatorService,
+          },
+          {
+            provide: SpaceSessionLivePreviewPublisherService,
+            useValue: livePreviewPublisher,
           },
         ],
       }).compile();

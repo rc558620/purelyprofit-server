@@ -26,6 +26,7 @@ import { PlatformMembershipAccessModule } from '../../purely-profit/member/platf
 // 新客额度：本店新客在额度耗尽时需阻止下单，依赖该模块提供的预检与扣减
 import { NewCustomerQuotaModule } from '../../purely-profit/member/new-customer-quota/new-customer-quota.module';
 import { ClubNewCustomerQuotaService } from '../shared/club-new-customer-quota.service';
+import { SpaceSessionLivePreviewModule } from '../../purely-profit/operations/spaces/space-session-live-preview.module';
 
 @Module({
   imports: [
@@ -44,6 +45,8 @@ import { ClubNewCustomerQuotaService } from '../shared/club-new-customer-quota.s
     // 复用营销顾客解析（含历史客户认领），避免重复实现这套易错逻辑
     ClubScanOrderingModule,
     NewCustomerQuotaModule,
+    // 支付成功后推送空间会话实时金额预览（复用同一发布器）
+    SpaceSessionLivePreviewModule,
   ],
   controllers: [ClubSelfOrderingController],
   providers: [

@@ -447,7 +447,7 @@ export class SpacePackageOptionsResponseDto {
   @ApiProperty({
     type: [Object],
     description:
-      '本店可售商品 [{ id, name, categoryName, unit, image, priceFen, stock, specGroups }]',
+      '本店可售商品 [{ id, name, categoryName, unit, image, priceFen, stock, availableStock, specGroups }]',
   })
   products: Array<{
     id: string;
@@ -456,7 +456,10 @@ export class SpacePackageOptionsResponseDto {
     unit: string;
     image?: string;
     priceFen: number;
+    /** 物理库存（仅展示原始库存，保存校验与配置页应以 availableStock 为准） */
     stock: number;
+    /** 可用库存（物理库存 − 客存冻结 − 扫码预留，与保存校验同一口径） */
+    availableStock: number;
     specGroups: Array<{
       id: string;
       name: string;

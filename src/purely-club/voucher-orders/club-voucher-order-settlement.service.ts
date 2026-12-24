@@ -22,7 +22,7 @@ import {
 import { deductPointsForSettlement } from '../orders/club-order-settlement-points.utils';
 import { ScanOrderingRealtimeService } from '../scan-ordering/scan-ordering-realtime.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
-import { settleVoucherBalancePayment } from './club-voucher-order-balance-settlement.helper';
+import { settleVoucherOrderPayment } from './club-voucher-order-balance-settlement.helper';
 import {
   isVoucherCodeUniqueViolation,
   pickUniqueVoucherCode,
@@ -323,16 +323,16 @@ export class ClubVoucherOrderSettlementService {
     return order.validDaysSnapshot ?? product.validDays;
   }
 
-  /** 余额支付扣款与积分抵扣扣减：两者都以「顾客档案」为归属，缺失时跳过 */
+  /**
+   * 支付成功落账：会员消费 + 指标（全渠道统一）+ 余额扣款 / 赠送积分（余额渠道）。
+   * 遗留的未预占积分订单仍在落账时补扣一次抵扣积分。
+   */
   private async applyBalanceAndPoints(
     tx: Prisma.TransactionClient,
     order: ClubVoucherOrder,
   ): Promise<void> {
-    if (
-      isBalancePaymentChannel(order.paymentChannel) &&
-      order.customerId !== null
-    ) {
-      await settleVoucherBalancePayment(tx, order, order.customerId);
+    if (order.customerId !== null) {
+      await settleVoucherOrderPayment(tx, order, order.customerId);
     }
 
     // BUG 修复：积分抵扣扣减在支付确认时执行

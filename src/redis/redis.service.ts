@@ -43,6 +43,8 @@ import {
   readSortedRange,
   readSortedScore,
   removeSortedByRank,
+  removeSortedByScore,
+  removeSortedMember,
 } from './redis-sorted-set.util';
 import {
   expireKey,
@@ -301,6 +303,18 @@ export class RedisService
 
   async zrange(key: string, start: number, stop: number): Promise<string[]> {
     return readSortedRange(this.ops, key, start, stop);
+  }
+
+  async zrem(key: string, member: string): Promise<number> {
+    return removeSortedMember(this.ops, key, member);
+  }
+
+  async zremrangebyscore(
+    key: string,
+    min: string | number,
+    max: string | number,
+  ): Promise<number> {
+    return removeSortedByScore(this.ops, key, min, max);
   }
 
   // ── Set ──────────────────────────────────────────────────

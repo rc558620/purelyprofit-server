@@ -23,7 +23,10 @@ describe('ClubVoucherOrderRefundService.restoreBalance', () => {
       update: jest.fn().mockResolvedValue(undefined),
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
-    marketingConsumption: { create: jest.fn().mockResolvedValue({ id: 1 }) },
+    marketingConsumption: {
+      create: jest.fn().mockResolvedValue({ id: 1 }),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
     marketingPointsRecord: { create: jest.fn().mockResolvedValue({ id: 1 }) },
     marketingMemberLevelSetting: {
       findUnique: jest.fn().mockResolvedValue(null),
@@ -81,6 +84,38 @@ describe('ClubVoucherOrderRefundService.restoreBalance', () => {
 
     expect(tx.marketingConsumption.create).not.toHaveBeenCalled();
     expect(deltasOf(tx).slice(0, 4)).toEqual([7040, 0, -7040, -1]);
+  });
+
+  it('微信支付新订单退款：按 orderNo 命中消费流水后回滚会员指标，但不退余额', async () => {
+    const tx = buildTx();
+    tx.marketingConsumption.findFirst.mockResolvedValue({ id: 1 });
+
+    await restoreVoucherBalance(
+      tx as unknown as Parameters<typeof restoreVoucherBalance>[0],
+      order,
+      'wechat',
+    );
+
+    expect(tx.marketingConsumption.findFirst).toHaveBeenCalledWith({
+      where: { customerId: order.customerId, orderNo: order.orderNo },
+      select: { id: true },
+    });
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    // 非余额渠道：余额增量 0、累计消费 -(3520+3520)、到店次数 -1
+    expect(deltasOf(tx).slice(0, 4)).toEqual([0, 0, -7040, -1]);
+  });
+
+  it('历史微信券退款：无消费流水时不动会员指标，避免误冲减', async () => {
+    const tx = buildTx();
+    tx.marketingConsumption.findFirst.mockResolvedValue(null);
+
+    await restoreVoucherBalance(
+      tx as unknown as Parameters<typeof restoreVoucherBalance>[0],
+      { ...order, paidAmountFen: 7040, pointsDeductFen: 0 },
+      'wechat',
+    );
+
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
   });
 });
 
@@ -266,6 +301,30 @@ describe('ClubVoucherOrderRefundService.continueRevokedExpiredRefund', () => {
       where: { id: 21 },
       data: { stock: { increment: 2 } },
     });
+    expect(
+      realtimeService.publishVoucherOrderStatusChanged,
+    ).toHaveBeenCalledWith(expect.objectContaining({ status: 'refunded' }));
+  });
+
+  it('测试模式手动确认支付订单（dev- 交易号）：不调用微信退款，直接本地落终态', async () => {
+    const { service, tx, wechatRefundService, realtimeService } = buildHarness({
+      transactionId: 'dev-VO202612150001',
+      customerId: null,
+    });
+
+    await service.continueRevokedExpiredRefund(params);
+
+    expect(wechatRefundService.requestRefund).not.toHaveBeenCalled();
+    expect(wechatRefundService.queryRefund).not.toHaveBeenCalled();
+    expect(tx.clubVoucherOrder.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'refunded',
+          refundChannel: 'wechat',
+          refundNo: 'RFVO202612150001',
+        }),
+      }),
+    );
     expect(
       realtimeService.publishVoucherOrderStatusChanged,
     ).toHaveBeenCalledWith(expect.objectContaining({ status: 'refunded' }));

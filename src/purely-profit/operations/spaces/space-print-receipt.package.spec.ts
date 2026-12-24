@@ -33,6 +33,7 @@ const buildPackageSaleOrder = (): SpaceReceiptSaleOrder =>
       packagePaidAmountFen: 39800,
       voucherOrderId: 501,
       packageSpacePolicy: 'included_minutes',
+      packageIncludedMinutes: 180,
       prepaidVoucherPlatform: null,
       prepaidGrouponPlatform: null,
       space: { name: 'A02', type: { name: '包间' } },
@@ -80,6 +81,7 @@ const buildPackageSaleOrder = (): SpaceReceiptSaleOrder =>
           kind: 'service',
           productNameSnapshot: '针灸',
           unitSnapshot: '次',
+          specsSnapshot: [{ specOptionNameSnapshot: '深度' }],
           totalQuantity: 1,
           sortOrder: 0,
         },
@@ -101,12 +103,20 @@ describe('空间套餐小票分组', () => {
 
     expect(receipt.packageName).toBe('欢享理疗套餐');
     expect(receipt.packageItems).toEqual([
-      { name: '针灸', quantity: 1, kind: 'service', unit: '次' },
+      {
+        name: '针灸',
+        quantity: 1,
+        kind: 'service',
+        unit: '次',
+        specNames: ['深度'],
+      },
       { name: '精油', quantity: 1, kind: 'goods', unit: '瓶' },
     ]);
     expect(receipt.packagePaid).toBe(398);
+    expect(receipt.packageSpacePolicy).toBe('included_minutes');
+    expect(receipt.packageIncludedMinutes).toBe(180);
     expect(receipt.spaceFee).toBe(30);
-    expect(receipt.spaceFeeLabel).toBe('超时 30分钟');
+    expect(receipt.spaceFeeLabel).toBe('含180分钟·超时 30分钟');
     // 商品明细只保留额外加购（套餐父行/已付行/空间费不进额外消费）
     expect(receipt.items).toEqual([
       {
@@ -124,27 +134,29 @@ describe('空间套餐小票分组', () => {
     expect(receipt.paymentMethodLabel).toBe('微信');
   });
 
-  it('云打印票面：按套餐已含/额外消费/空间费用分组并列出套餐已付抵扣', () => {
+  it('云打印票面：套餐内容按普通商品格式展示（无价格、无套餐已含），额外消费与空间费用分组', () => {
     const receipt = mapSpaceReceiptOrder(buildPackageSaleOrder());
     const content = buildSpaceCloudTicketContent('测试门店', receipt);
 
     expect(content).toContain('套餐：欢享理疗套餐<BR>');
-    expect(content).toContain('套餐已含<BR>');
-    expect(content).toContain('针灸 x1  (套餐已含)<BR>');
-    expect(content).toContain('精油 x1  (套餐已含)<BR>');
+    expect(content).toContain('计费：混合  时长：3小时30分钟<BR>');
+    expect(content).not.toContain('套餐已含');
+    expect(content).toContain('针灸 x1<BR>');
+    expect(content).toContain('  深度<BR>');
+    expect(content).toContain('精油 x1<BR>');
     expect(content).toContain('额外消费<BR>');
     expect(content).toContain('百威啤酒 x2  ￥24.00<BR>');
     expect(content).toContain('额外消费合计：￥24.00<BR>');
     expect(content).toContain('套餐已付：￥398.00<BR>');
-    expect(content).toContain('空间费用 (超时 30分钟)：￥30.00<BR>');
-    expect(content).toContain('套餐已付抵扣：-￥398.00<BR>');
+    expect(content).toContain('空间费用 (含180分钟·超时 30分钟)：￥30.00<BR>');
+    expect(content).not.toContain('套餐已付抵扣');
     expect(content).toContain('合计：￥54.00<BR>');
     expect(content).toContain('空间费率：￥60.00/小时<BR>');
     expect(content).not.toContain('商品明细<BR>');
     expect(content).not.toContain('台位费');
   });
 
-  it('ESC/POS 票面：空间套餐按同样分组下发', () => {
+  it('ESC/POS 票面：套餐内容按同样格式下发（无价格、无套餐已含）', () => {
     const receipt = mapSpaceReceiptOrder(buildPackageSaleOrder());
     const ticket = buildSpaceEscPosTicket(receipt, '测试门店', null);
     const text = new EscPosTicketBuilder('utf8')
@@ -152,13 +164,65 @@ describe('空间套餐小票分组', () => {
       .toString('utf8');
 
     expect(text).toContain('套餐：欢享理疗套餐');
-    expect(text).toContain('套餐已含');
-    expect(text).toContain('针灸 x1  (套餐已含)');
+    expect(text).toContain('计费：混合  时长：3小时30分钟');
+    expect(text).not.toContain('套餐已含');
+    expect(text).toContain('针灸 x1');
+    expect(text).toContain('  深度');
+    expect(text).toContain('精油 x1');
     expect(text).toContain('额外消费');
     expect(text).toContain('额外消费合计：￥24.00');
     expect(text).toContain('套餐已付：￥398.00');
-    expect(text).toContain('空间费用 (超时 30分钟)：￥30.00');
-    expect(text).toContain('套餐已付抵扣：-￥398.00');
+    expect(text).toContain('空间费用 (含180分钟·超时 30分钟)：￥30.00');
+    expect(text).not.toContain('套餐已付抵扣');
     expect(text).toContain('合计：￥54.00');
+  });
+
+  it('含时套餐未超时：空间费用按「含N分钟」展示 0 元（云打印/ESC/POS 同口径）', () => {
+    const saleOrder = buildPackageSaleOrder();
+    const session = saleOrder.spaceSession;
+    if (!session) throw new Error('fixture spaceSession missing');
+    session.sessionItems = session.sessionItems.filter(
+      (item) => item.productId !== 'SYS_PACKAGE_SPACE_FEE',
+    );
+    const receipt = mapSpaceReceiptOrder(saleOrder);
+
+    expect(receipt.spaceFee).toBe(0);
+    expect(receipt.spaceFeeLabel).toBe('含180分钟');
+
+    const content = buildSpaceCloudTicketContent('测试门店', receipt);
+    expect(content).toContain('空间费用 (含180分钟)：￥0.00<BR>');
+    expect(content).toContain('合计：￥24.00<BR>');
+
+    const ticket = buildSpaceEscPosTicket(receipt, '测试门店', null);
+    const text = new EscPosTicketBuilder('utf8')
+      .buildSpaceTicket(ticket)
+      .toString('utf8');
+    expect(text).toContain('空间费用 (含180分钟)：￥0.00');
+    expect(text).toContain('合计：￥24.00');
+  });
+
+  it('减免套餐（no_fee/waived）：空间费用按「空间费用（减免）」展示 0 元（云打印/ESC/POS 同口径）', () => {
+    for (const policy of ['no_fee', 'waived'] as const) {
+      const saleOrder = buildPackageSaleOrder();
+      const session = saleOrder.spaceSession;
+      if (!session) throw new Error('fixture spaceSession missing');
+      session.packageSpacePolicy = policy;
+      session.sessionItems = session.sessionItems.filter(
+        (item) => item.productId !== 'SYS_PACKAGE_SPACE_FEE',
+      );
+      const receipt = mapSpaceReceiptOrder(saleOrder);
+
+      expect(receipt.spaceFee).toBe(0);
+      expect(receipt.spaceFeeLabel).toBe('减免');
+
+      const content = buildSpaceCloudTicketContent('测试门店', receipt);
+      expect(content).toContain('空间费用（减免）：￥0.00<BR>');
+
+      const ticket = buildSpaceEscPosTicket(receipt, '测试门店', null);
+      const text = new EscPosTicketBuilder('utf8')
+        .buildSpaceTicket(ticket)
+        .toString('utf8');
+      expect(text).toContain('空间费用（减免）：￥0.00');
+    }
   });
 });

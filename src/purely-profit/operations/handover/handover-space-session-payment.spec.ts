@@ -1,5 +1,8 @@
 import { SalesPaymentMethod } from '@prisma/client';
-import { buildSpaceConsumptionPaymentIndex } from './handover-space-session-payment';
+import {
+  buildSpaceConsumptionPaymentBreakdown,
+  buildSpaceConsumptionPaymentIndex,
+} from './handover-space-session-payment';
 import type { OrderItemRow } from './handover-order-row.types';
 
 type SessionOverrides = {
@@ -209,5 +212,70 @@ describe('handover-space-session-payment', () => {
     ]);
 
     expect(index.size).toBe(0);
+  });
+
+  it('会员卡抵扣与储值余额作为独立资金来源参与消费行分段归属', () => {
+    const base = buildItem(
+      1,
+      '台位费（固定）',
+      8500,
+      { id: 1, paymentMethod: SalesPaymentMethod.cash },
+      {},
+    );
+    const item = {
+      ...base,
+      order: {
+        ...base.order,
+        cardDeductAmount: 2500,
+        balancePaidAmount: 1000,
+      },
+    } as OrderItemRow;
+
+    const breakdown = buildSpaceConsumptionPaymentBreakdown([item]);
+
+    expect(
+      breakdown.allocations.get(1)?.map((part) => part.amountCents),
+    ).toEqual([2500, 1000, 5000]);
+    expect(
+      breakdown.allocations.get(1)?.map((part) => part.source.paymentMethod),
+    ).toEqual(['member_card', 'balance', SalesPaymentMethod.cash]);
+    expect(breakdown.index.get(1)?.paymentLabel).toBe('现金');
+  });
+
+  it('会员卡抵扣行不参与消费行资金归属（只作展示抵扣行）', () => {
+    const spaceSession = {
+      prepaidPaymentMethod: null,
+      prepaidCustomerPaymentMethod: null,
+      prepaidGrouponPlatform: null,
+      prepaidGrouponCode: null,
+      prepaidAmount: null,
+      sessionRenewRecords: [],
+      space: null,
+      openOperatorNameSnapshot: null,
+      openOperatorStaff: null,
+    };
+    const item = buildItem(
+      1,
+      '会员卡抵扣',
+      2500,
+      { id: 1, paymentMethod: SalesPaymentMethod.cash },
+      {},
+    );
+    const cardRow = {
+      ...item,
+      productName: '会员卡抵扣',
+      order: {
+        ...item.order,
+        cardDeductAmount: 2500,
+        spaceSession: {
+          ...(item.order.spaceSession as Record<string, unknown>),
+          ...spaceSession,
+        },
+      },
+    } as unknown as OrderItemRow;
+
+    const index = buildSpaceConsumptionPaymentIndex([cardRow]);
+
+    expect(index.has(1)).toBe(false);
   });
 });

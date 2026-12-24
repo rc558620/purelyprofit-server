@@ -13,6 +13,7 @@ import {
   resolveBillingModeLabel,
   resolvePaymentMethodLabel,
   resolveReceiptItemBucket,
+  resolveReceiptSpaceFeeLabel,
   resolveSpaceFeeLabel,
   resolveTimeFeeLabel,
   stripSpecSuffix,
@@ -200,7 +201,7 @@ const resolveSessionSpaceFeeLabel = (
   return label || undefined;
 };
 
-/** 套餐已含履约明细：只读展示，带分类与数量，不带价格。 */
+/** 套餐履约明细：只读展示，带分类与数量，不带价格。 */
 const mapReceiptPackageItems = (
   session: SpaceReceiptSession,
 ): SpacePrintPackageItem[] =>
@@ -287,6 +288,8 @@ const mapReceiptAmounts = (
   | 'voucherConsumption'
   | 'packageName'
   | 'packageItems'
+  | 'packageSpacePolicy'
+  | 'packageIncludedMinutes'
   | 'packagePaid'
   | 'spaceFee'
   | 'spaceFeeLabel'
@@ -294,7 +297,13 @@ const mapReceiptAmounts = (
   | 'paymentMethod'
   | 'paymentMethodLabel'
 > => {
-  const spaceFeeLabel = resolveSessionSpaceFeeLabel(session.sessionItems);
+  const packageSpacePolicy = session.packageSpacePolicy ?? null;
+  const packageIncludedMinutes = session.packageIncludedMinutes ?? null;
+  const spaceFeeLabel = resolveReceiptSpaceFeeLabel({
+    policy: packageSpacePolicy,
+    includedMinutes: packageIncludedMinutes,
+    overtimeLabel: resolveSessionSpaceFeeLabel(session.sessionItems),
+  });
   return {
     items: mapReceiptItems(session.sessionItems),
     itemsCost: toYuan(session.itemsCost),
@@ -309,6 +318,8 @@ const mapReceiptAmounts = (
     ...(session.packageItems && session.packageItems.length > 0
       ? { packageItems: mapReceiptPackageItems(session) }
       : {}),
+    packageSpacePolicy,
+    packageIncludedMinutes,
     packagePaid: toYuan(totals.packagePaid),
     spaceFee: toYuan(totals.spaceFee),
     ...(spaceFeeLabel ? { spaceFeeLabel } : {}),

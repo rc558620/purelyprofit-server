@@ -332,7 +332,7 @@ describe('handover-page-payment', () => {
       expect(result[0]!.amount).toBe(55);
     });
 
-    it('台位费未被预付款覆盖时应归入结账支付方式桶', () => {
+    it('台位费由预付款与结账补收共同覆盖时分别归入各自支付方式桶', () => {
       const items: OrderItemRow[] = [
         {
           id: 4,
@@ -370,10 +370,128 @@ describe('handover-page-payment', () => {
 
       const result = mapPaymentItems(items);
 
-      expect(result).toHaveLength(1);
-      expect(result[0]!.method).toBe('cash');
-      expect(result[0]!.label).toBe('现金');
-      expect(result[0]!.amount).toBe(55);
+      expect(result).toHaveLength(2);
+      expect(result.find((item) => item.method === 'groupon_voucher')).toEqual(
+        expect.objectContaining({ label: '团购', amount: 20 }),
+      );
+      expect(result.find((item) => item.method === 'cash')).toEqual(
+        expect.objectContaining({ label: '现金', amount: 35 }),
+      );
+      expect(sumPaymentAmounts(result)).toBe(55);
+    });
+
+    it('会员卡抵扣与余额支付尾款按真实资金来源分桶，不把抵扣算作现金', () => {
+      const spaceSession = {
+        startTime: new Date(),
+        sessionItems: [],
+        prepaidPaymentMethod: null,
+        prepaidCustomerPaymentMethod: null,
+        prepaidGrouponPlatform: null,
+        prepaidGrouponCode: null,
+        prepaidAmount: null,
+        sessionRenewRecords: [],
+        space: { name: 'A22' },
+        openOperatorNameSnapshot: null,
+        openOperatorStaff: null,
+      };
+      const order = {
+        id: 11,
+        date: new Date(),
+        paymentMethod: SalesPaymentMethod.cash,
+        cardDeductAmount: 2500,
+        balancePaidAmount: 1000,
+        manualEntry: false,
+        diningMode: null,
+        sourceChannel: null,
+        grouponCode: null,
+        operatorNameSnapshot: null,
+        operatorStaff: null,
+        scanOrder: null,
+        spaceSession,
+      };
+      const items: OrderItemRow[] = [
+        {
+          id: 111,
+          productName: '台位费（固定）',
+          salePrice: 8500,
+          quantity: 1,
+          product: null,
+          order,
+        },
+        // 会员卡抵扣行只展示不单独计入收款
+        {
+          id: 112,
+          productName: '会员卡抵扣',
+          salePrice: 2500,
+          quantity: 1,
+          product: null,
+          order,
+        },
+      ];
+
+      const result = mapPaymentItems(items);
+
+      expect(result).toHaveLength(3);
+      expect(result.find((item) => item.method === 'member_card')).toEqual(
+        expect.objectContaining({ label: '会员卡抵扣', amount: 25 }),
+      );
+      expect(result.find((item) => item.method === 'balance')).toEqual(
+        expect.objectContaining({ label: '余额', amount: 10 }),
+      );
+      expect(result.find((item) => item.method === 'cash')).toEqual(
+        expect.objectContaining({ label: '现金', amount: 50 }),
+      );
+      expect(sumPaymentAmounts(result)).toBe(85);
+    });
+
+    it('余额支付现场尾款时汇总只计余额桶，不再按结账支付方式虚增现金', () => {
+      const spaceSession = {
+        startTime: new Date(),
+        sessionItems: [],
+        prepaidPaymentMethod: null,
+        prepaidCustomerPaymentMethod: null,
+        prepaidGrouponPlatform: null,
+        prepaidGrouponCode: null,
+        prepaidAmount: null,
+        sessionRenewRecords: [],
+        space: { name: 'A22' },
+        openOperatorNameSnapshot: null,
+        openOperatorStaff: null,
+      };
+      const order = {
+        id: 12,
+        date: new Date(),
+        paymentMethod: SalesPaymentMethod.cash,
+        balancePaidAmount: 3600,
+        manualEntry: false,
+        diningMode: null,
+        sourceChannel: null,
+        grouponCode: null,
+        operatorNameSnapshot: null,
+        operatorStaff: null,
+        scanOrder: null,
+        spaceSession,
+      };
+      const items: OrderItemRow[] = [
+        {
+          id: 121,
+          productName: '加购啤酒',
+          salePrice: 1200,
+          quantity: 3,
+          product: null,
+          order,
+        },
+      ];
+
+      const result = mapPaymentItems(items);
+
+      expect(result).toEqual([
+        expect.objectContaining({
+          method: 'balance',
+          label: '余额',
+          amount: 36,
+        }),
+      ]);
     });
 
     it('同一订单含台位费与预付款/续费抵扣行时收款汇总只计一次', () => {
@@ -434,9 +552,13 @@ describe('handover-page-payment', () => {
 
       const result = mapPaymentItems(items);
 
-      expect(result).toHaveLength(1);
-      expect(result[0]!.method).toBe('cash');
-      expect(result[0]!.amount).toBe(55);
+      expect(result).toHaveLength(2);
+      expect(result.find((item) => item.method === 'groupon_voucher')).toEqual(
+        expect.objectContaining({ amount: 20 }),
+      );
+      expect(result.find((item) => item.method === 'cash')).toEqual(
+        expect.objectContaining({ amount: 35 }),
+      );
       expect(sumPaymentAmounts(result)).toBe(55);
     });
   });

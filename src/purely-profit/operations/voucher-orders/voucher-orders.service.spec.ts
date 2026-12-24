@@ -59,7 +59,6 @@ describe('VoucherOrdersService', () => {
       { status: 'pending' },
       {
         status: 'used',
-        usage: 'scan_ordering',
         verifyAt: { not: null },
         usedAt: null,
         usedSessionId: null,
@@ -99,7 +98,6 @@ describe('VoucherOrdersService', () => {
       { status: 'pending' },
       {
         status: 'used',
-        usage: 'scan_ordering',
         verifyAt: { not: null },
         usedAt: null,
         usedSessionId: null,
@@ -164,7 +162,7 @@ describe('VoucherOrdersService', () => {
     expect(countWhere.where.status.in).toEqual(statuses);
   });
 
-  it('待处理筛选包含顾客已自核销待录单的餐饮券；已消费筛选排除它们', async () => {
+  it('待处理筛选包含顾客已自核销待履约的券（餐饮/空间同口径）；已消费筛选排除它们', async () => {
     const { service, prisma } = await createVoucherOrdersTestService();
     const awaitingEntry = {
       ...buildVoucherOrderListRow(9, new Date('2026-12-15T02:00:00.000Z')),
@@ -195,7 +193,6 @@ describe('VoucherOrdersService', () => {
           { status: 'pending' },
           {
             status: 'used',
-            usage: 'scan_ordering',
             verifyAt: { not: null },
             usedAt: null,
             usedSessionId: null,
@@ -223,7 +220,6 @@ describe('VoucherOrdersService', () => {
         status: 'used',
         NOT: {
           status: 'used',
-          usage: 'scan_ordering',
           verifyAt: { not: null },
           usedAt: null,
           usedSessionId: null,

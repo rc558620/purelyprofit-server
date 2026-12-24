@@ -14,7 +14,8 @@ export type RealtimeEvent =
   | 'self_order.created'
   | 'self_order.status_changed'
   | 'space_session.settled'
-  | 'space_session.auto_checkout_failed';
+  | 'space_session.auto_checkout_failed'
+  | 'space_session.live_preview';
 
 /** Redis 频道内传输的实时消息体（JSON 序列化后的形状）。 */
 export interface RealtimeMessage {
@@ -228,6 +229,45 @@ export interface SpaceSessionSettledPayload {
   source: 'auto' | 'manual';
   /** 结账时间 ISO */
   settledAt: string;
+}
+
+/**
+ * 空间会话实时金额预览（仅推给对应门店 space-store 房间）。
+ *
+ * 只含前端展示所需字段，不含商品明细、顾客信息等敏感数据；
+ * `asOf` 用于前端丢弃乱序/过期推送。
+ */
+export interface SpaceSessionLivePreviewPayload {
+  /** 门店 ID */
+  storeId: number;
+  /** 空间会话 ID */
+  sessionId: number;
+  /** 服务端预览计算时点（毫秒时间戳） */
+  asOf: number;
+  /** 当前计费总分钟数 */
+  durationMinutes: number;
+  /** 时长文案 */
+  durationLabel: string;
+  /** 时间费用（元） */
+  timeCost: number;
+  /** 商品费用（元） */
+  itemsCost: number;
+  /** 续费抵扣（元） */
+  renewDeduction: number;
+  /** 预付款抵扣（元） */
+  prepaidDeduction: number;
+  /** 自助下单已在线支付抵扣（元） */
+  selfOrderDeduction: number;
+  /** 开台团购券券面金额（元） */
+  voucherConsumption: number;
+  /** 空间套餐真实已付金额（元） */
+  packageConsumption: number;
+  /** 待付总金额（元） */
+  totalAmount: number;
+  /** 台位费计费口径 */
+  timeFeeMode?: string;
+  /** 倒计时台位费口径 */
+  countdownFeeMode?: string;
 }
 
 /**

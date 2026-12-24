@@ -5,7 +5,6 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { Prisma } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Money } from '../../shared/money.utils';
@@ -16,33 +15,21 @@ import type {
 } from './dto/marketing-product.dto';
 import { mapProductRow } from './marketing.mapper';
 import { MarketingSpacePackageService } from './marketing-space-package.service';
-import { resolveEffectiveValidDays } from './marketing-package.validator';
 import type { MarketingProductRow } from './marketing.types';
-import {
-  assertOriginalPriceNotLessThanPrice,
-  resolveUpdatedProductBilling,
-} from './marketing-products.billing';
-
+import { assertOriginalPriceNotLessThanPrice } from './marketing-products.billing';
 import { resolveCreatedByStaffId } from './marketing-products-catering.helpers';
+import { assertSpacePackagePriceWithinOriginal } from './marketing-space-package.validator';
 import {
-  assertSpacePackagePriceWithinOriginal,
-  type NormalizedSpacePackageSnapshot,
-} from './marketing-space-package.validator';
-import {
-  buildSpacePackageBilling,
-  buildSpacePackageUpdateData,
   resolveSpaceEffectiveFields,
-  shouldCreateSpaceVersion,
+  readRawSpacePackage,
 } from './marketing-products-space.helpers';
-import { throwOnProductWriteError } from './marketing-products.errors';
 import {
-  MARKETING_PRODUCT_ROW_INCLUDE,
-  buildProductCreateData,
-  buildProductUpdateData,
-  toProductRow,
-} from './marketing-products.mapper';
-
-const SPACE_PACKAGE_TX_TIMEOUT_MS = 15_000;
+  convertVoucherToSpacePackageInTransaction,
+  createSpaceProductInTransaction,
+  updateSpaceProductInTransaction,
+} from './marketing-products-space.persistence';
+import { convertSpacePackageToVoucherRow } from './marketing-products-space.voucher';
+import { throwOnProductWriteError } from './marketing-products.errors';
 
 /** 非餐饮空间商品服务（普通空间券 + 空间套餐） */
 @Injectable()
@@ -71,12 +58,13 @@ export class MarketingProductsSpaceService {
     return this.updateSpacePackageProduct(user, product, dto);
   }
 
-  /** 上架前校验：空间套餐需当前版本可履约；普通券维持原行为 */
+  /** 上架前校验：空间套餐需开关开启且当前版本可履约；普通券维持原行为 */
   async assertSpaceProductListable(
     product: MarketingProductRow,
     nextPriceFen?: number,
   ): Promise<void> {
     if (product.packageKind !== 'space_fixed') return;
+    this.assertSpacePackageEnabled();
     await this.spacePackageService.assertListable(
       this.prisma,
       product.storeId,
@@ -106,45 +94,12 @@ export class MarketingProductsSpaceService {
     assertSpacePackagePriceWithinOriginal(priceFen, snapshot.originalAmountFen);
     const createdByStaffId = resolveCreatedByStaffId(user, storeId);
     try {
-      const created = await this.prisma.$transaction(
-        async (tx) => {
-          const product = await tx.marketingProduct.create({
-            data: {
-              ...buildProductCreateData({
-                storeId,
-                dto,
-                billing: buildSpacePackageBilling(dto.validDays ?? null),
-                usage: 'space',
-                packageVersion: 1,
-                forcedType: 'voucher',
-              }),
-              type: 'voucher',
-              durationMinutes: null,
-            },
-          });
-          await this.writeSpaceVersion(tx, {
-            product,
-            version: 1,
-            snapshot,
-            effective: {
-              name: product.name,
-              description: product.description,
-              personCount: product.personCount,
-              validDays: resolveEffectiveValidDays(product.validDays),
-              priceFen: product.price,
-              originalPriceFen: product.originalPrice,
-              costPriceFen: product.costPrice,
-            },
-            createdByStaffId,
-          });
-          return tx.marketingProduct.findUniqueOrThrow({
-            where: { id: product.id },
-            include: MARKETING_PRODUCT_ROW_INCLUDE,
-          });
-        },
-        { timeout: SPACE_PACKAGE_TX_TIMEOUT_MS },
+      const created = await createSpaceProductInTransaction(
+        this.prisma,
+        this.spacePackageService,
+        { storeId, dto, snapshot, createdByStaffId },
       );
-      return mapProductRow(toProductRow(created));
+      return mapProductRow(created);
     } catch (error: unknown) {
       if (error instanceof BadRequestException) throw error;
       throwOnProductWriteError(error);
@@ -164,7 +119,7 @@ export class MarketingProductsSpaceService {
       return this.convertSpacePackageToVoucher(user, product, dto);
     }
     this.assertSpacePackageEnabled();
-    if (this.readRawSpacePackage(dto) === null) {
+    if (readRawSpacePackage(dto) === null) {
       throw new BadRequestException(
         '空间套餐内容不能清空，如需调整请提交完整套餐内容',
       );
@@ -187,67 +142,13 @@ export class MarketingProductsSpaceService {
       effective.originalPriceYuan,
     );
     const createdByStaffId = resolveCreatedByStaffId(user, product.storeId);
-    const baseVersion = product.packageVersion;
     try {
-      const updated = await this.prisma.$transaction(
-        async (tx) => {
-          const snapshot =
-            this.readRawSpacePackage(dto) !== undefined
-              ? await this.spacePackageService.resolveForSave(
-                  tx,
-                  product.storeId,
-                  dto.spacePackage!,
-                )
-              : currentSnapshot;
-          if (product.isActive) {
-            await this.spacePackageService.assertSnapshotFeasible(
-              tx,
-              product.storeId,
-              snapshot,
-              effective.priceFen,
-            );
-          } else {
-            assertSpacePackagePriceWithinOriginal(
-              effective.priceFen,
-              snapshot.originalAmountFen,
-            );
-          }
-          const nextVersion = shouldCreateSpaceVersion(dto)
-            ? baseVersion + 1
-            : undefined;
-          await this.persistSpaceProductUpdate(tx, {
-            product,
-            dto,
-            effective,
-            baseVersion,
-            nextVersion,
-          });
-          if (nextVersion !== undefined) {
-            await this.writeSpaceVersion(tx, {
-              product: {
-                id: product.id,
-                name: effective.name,
-                description: effective.description,
-                personCount: effective.personCount,
-                validDays: effective.validDays,
-              },
-              version: nextVersion,
-              snapshot,
-              effective: {
-                ...effective,
-                validDays: resolveEffectiveValidDays(effective.validDays),
-              },
-              createdByStaffId,
-            });
-          }
-          return tx.marketingProduct.findUniqueOrThrow({
-            where: { id: product.id },
-            include: MARKETING_PRODUCT_ROW_INCLUDE,
-          });
-        },
-        { timeout: SPACE_PACKAGE_TX_TIMEOUT_MS },
+      const updated = await updateSpaceProductInTransaction(
+        this.prisma,
+        this.spacePackageService,
+        { product, dto, effective, currentSnapshot, createdByStaffId },
       );
-      return mapProductRow(toProductRow(updated));
+      return mapProductRow(updated);
     } catch (error: unknown) {
       if (
         error instanceof BadRequestException ||
@@ -256,44 +157,6 @@ export class MarketingProductsSpaceService {
         throw error;
       }
       throwOnProductWriteError(error);
-    }
-  }
-
-  private async persistSpaceProductUpdate(
-    tx: Prisma.TransactionClient,
-    params: {
-      product: MarketingProductRow;
-      dto: UpdateMarketingProductDto;
-      effective: ReturnType<typeof resolveSpaceEffectiveFields>;
-      baseVersion: number;
-      nextVersion: number | undefined;
-    },
-  ): Promise<void> {
-    const { product, dto, effective, baseVersion, nextVersion } = params;
-    const data = buildSpacePackageUpdateData(dto, effective, nextVersion);
-    const hasStockCondition = dto.stock != null && dto.stockBase !== undefined;
-    const { stock: _stock, ...rest } = data;
-    const updateData: Prisma.MarketingProductUncheckedUpdateManyInput = {
-      ...rest,
-    };
-    if (hasStockCondition && dto.stock != null) {
-      updateData.stock = dto.stock;
-    }
-    const where: Prisma.MarketingProductWhereInput = {
-      id: product.id,
-      packageVersion: baseVersion,
-    };
-    if (hasStockCondition) where.stock = dto.stockBase;
-    const saved = await tx.marketingProduct.updateMany({
-      where,
-      data: updateData,
-    });
-    if (saved.count !== 1) {
-      throw new ConflictException(
-        hasStockCondition
-          ? '商品套餐或库存已变化，请刷新后重试'
-          : '商品套餐已被其他店员更新，请刷新后重试',
-      );
     }
   }
 
@@ -320,64 +183,12 @@ export class MarketingProductsSpaceService {
     );
     const createdByStaffId = resolveCreatedByStaffId(user, product.storeId);
     try {
-      const updated = await this.prisma.$transaction(
-        async (tx) => {
-          const snapshot = await this.spacePackageService.resolveForSave(
-            tx,
-            product.storeId,
-            dto.spacePackage!,
-          );
-          if (product.isActive) {
-            await this.spacePackageService.assertSnapshotFeasible(
-              tx,
-              product.storeId,
-              snapshot,
-              effective.priceFen,
-            );
-          } else {
-            assertSpacePackagePriceWithinOriginal(
-              effective.priceFen,
-              snapshot.originalAmountFen,
-            );
-          }
-          const latestVersion =
-            await tx.marketingProductPackageVersion.findFirst({
-              where: { productId: product.id },
-              orderBy: { version: 'desc' },
-              select: { version: true },
-            });
-          const nextVersion = (latestVersion?.version ?? 0) + 1;
-          await this.persistSpaceProductUpdate(tx, {
-            product,
-            dto,
-            effective,
-            baseVersion: product.packageVersion,
-            nextVersion,
-          });
-          await this.writeSpaceVersion(tx, {
-            product: {
-              id: product.id,
-              name: effective.name,
-              description: effective.description,
-              personCount: effective.personCount,
-              validDays: effective.validDays,
-            },
-            version: nextVersion,
-            snapshot,
-            effective: {
-              ...effective,
-              validDays: resolveEffectiveValidDays(effective.validDays),
-            },
-            createdByStaffId,
-          });
-          return tx.marketingProduct.findUniqueOrThrow({
-            where: { id: product.id },
-            include: MARKETING_PRODUCT_ROW_INCLUDE,
-          });
-        },
-        { timeout: SPACE_PACKAGE_TX_TIMEOUT_MS },
+      const updated = await convertVoucherToSpacePackageInTransaction(
+        this.prisma,
+        this.spacePackageService,
+        { product, dto, effective, createdByStaffId },
       );
-      return mapProductRow(toProductRow(updated));
+      return mapProductRow(updated);
     } catch (error: unknown) {
       if (
         error instanceof BadRequestException ||
@@ -401,53 +212,13 @@ export class MarketingProductsSpaceService {
     ) {
       throw new ConflictException('商品套餐已被其他店员更新，请刷新后重试');
     }
-    const effective = resolveSpaceEffectiveFields(product, dto);
-    assertOriginalPriceNotLessThanPrice(
-      effective.priceYuan,
-      effective.originalPriceYuan,
-    );
-    const billing = resolveUpdatedProductBilling(product, {
-      ...dto,
-      type: 'voucher',
-    });
-    const data = buildProductUpdateData({
-      dto,
-      billing,
-      packageVersion: 0,
-    });
-    const baseData: Prisma.MarketingProductUncheckedUpdateManyInput = {
-      ...data,
-      type: 'voucher',
-      usage: 'space',
-    };
-    const hasStockCondition = dto.stock != null && dto.stockBase !== undefined;
-    const { stock: _stock, ...rest } = baseData;
-    const updateData: Prisma.MarketingProductUncheckedUpdateManyInput = {
-      ...rest,
-      ...(hasStockCondition && dto.stock != null ? { stock: dto.stock } : {}),
-    };
-    const where: Prisma.MarketingProductWhereInput = {
-      id: product.id,
-      packageVersion: product.packageVersion,
-      ...(hasStockCondition ? { stock: dto.stockBase } : {}),
-    };
     try {
-      const saved = await this.prisma.marketingProduct.updateMany({
-        where,
-        data: updateData,
-      });
-      if (saved.count !== 1) {
-        throw new ConflictException(
-          hasStockCondition
-            ? '商品套餐或库存已变化，请刷新后重试'
-            : '商品套餐已被其他店员更新，请刷新后重试',
-        );
-      }
-      const latest = await this.prisma.marketingProduct.findUniqueOrThrow({
-        where: { id: product.id },
-        include: MARKETING_PRODUCT_ROW_INCLUDE,
-      });
-      return mapProductRow(toProductRow(latest));
+      const updated = await convertSpacePackageToVoucherRow(
+        this.prisma,
+        product,
+        dto,
+      );
+      return mapProductRow(updated);
     } catch (error: unknown) {
       if (
         error instanceof BadRequestException ||
@@ -459,50 +230,6 @@ export class MarketingProductsSpaceService {
     }
   }
 
-  private async writeSpaceVersion(
-    tx: Prisma.TransactionClient,
-    params: {
-      product: {
-        id: number;
-        name: string;
-        description: string | null;
-        personCount: number | null;
-        validDays: number | null;
-      };
-      version: number;
-      snapshot: NormalizedSpacePackageSnapshot;
-      effective: {
-        name: string;
-        description: string | null;
-        personCount: number | null;
-        validDays: number;
-        priceFen: number;
-        originalPriceFen: number | null;
-        costPriceFen: number | null;
-      };
-      createdByStaffId: number | null;
-    },
-  ): Promise<void> {
-    await this.spacePackageService.createVersion(tx, {
-      productId: params.product.id,
-      version: params.version,
-      packageName: params.effective.name,
-      rightsDescription: params.effective.description,
-      personCount: params.effective.personCount,
-      validDays: params.effective.validDays,
-      pricingBasis: this.spacePackageService.buildPricingBasis({
-        priceFen: params.effective.priceFen,
-        originalPriceFen: params.effective.originalPriceFen,
-        costPriceFen: params.effective.costPriceFen,
-        snapshot: params.snapshot,
-        validDays: params.effective.validDays,
-        personCount: params.effective.personCount,
-      }),
-      createdByStaffId: params.createdByStaffId,
-      snapshot: params.snapshot,
-    });
-  }
-
   private assertSpacePackageEnabled(): void {
     const enabled = this.configService.get<boolean>('spacePackage.enabled');
     if (enabled === false) {
@@ -510,11 +237,5 @@ export class MarketingProductsSpaceService {
         '空间团购套餐功能已暂停新建与销售，已售团购券仍可正常查询、开台、结账与退款',
       );
     }
-  }
-
-  private readRawSpacePackage(
-    dto: CreateMarketingProductDto | UpdateMarketingProductDto,
-  ): unknown {
-    return (dto as { spacePackage?: unknown }).spacePackage;
   }
 }

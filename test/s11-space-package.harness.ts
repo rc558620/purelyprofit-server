@@ -310,6 +310,10 @@ export function createS11Harness(
     prisma,
     commerceAccess,
   );
+  const livePreviewPublisher = {
+    publishForSession: (): Promise<void> => Promise.resolve(),
+    publishFromSessionRecord: (): Promise<void> => Promise.resolve(),
+  } as never;
   const open = new SpaceSessionOpenService(
     prisma,
     commerceAccess,
@@ -319,11 +323,13 @@ export function createS11Harness(
     commissionCore,
     downgrade,
     cacheInvalidator,
+    livePreviewPublisher,
   );
   const write = new SpaceSessionWriteService(
     prisma,
     specPricing,
     cacheInvalidator,
+    livePreviewPublisher,
   );
   const preview = new SpaceSessionPreviewService(
     prisma,
@@ -335,12 +341,14 @@ export function createS11Harness(
     commerceAccess,
     reservationsState,
     cacheInvalidator,
+    livePreviewPublisher,
   );
   const renew = new SpaceSessionRenewService(
     prisma,
     commerceAccess,
     redisLock,
     cacheInvalidator,
+    livePreviewPublisher,
   );
   const dashboardSummary = new SpaceDashboardSummaryService(prisma);
 

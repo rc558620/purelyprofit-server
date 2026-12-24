@@ -326,6 +326,8 @@ export interface NormalizedOpenSessionPayload {
     technicianId: number;
     times: number;
   }>;
+  /** 历史普通券缺计费快照时，收银员已人工确认开台计费方式 */
+  billingConfigConfirmed?: boolean;
 }
 
 export interface NormalizedRenewPayload {

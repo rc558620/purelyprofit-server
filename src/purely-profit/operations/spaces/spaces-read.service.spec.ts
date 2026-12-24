@@ -5,6 +5,7 @@ import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { SpaceSessionReadService } from './space-session-read.service';
+import { SpaceSessionPreviewService } from './space-session-preview.service';
 import { aValidDate } from '../../../spec-matchers';
 import { SpaceSessionReadStateService } from './space-session-read-state.service';
 import { SpacesReadService } from './spaces-read.service';
@@ -323,6 +324,12 @@ describe('SpaceSessionReadService 状态修复', () => {
         {
           provide: RefreshableCacheService,
           useValue: refreshableCacheService,
+        },
+        {
+          provide: SpaceSessionPreviewService,
+          useValue: {
+            getLivePreviewsForSessions: jest.fn().mockResolvedValue(new Map()),
+          },
         },
       ],
     }).compile();

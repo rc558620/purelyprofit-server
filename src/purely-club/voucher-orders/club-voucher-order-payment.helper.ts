@@ -131,6 +131,11 @@ export function buildVoucherOrderCreateInput(
     productPrice: params.product.price,
     productOriginalPrice: params.product.originalPrice,
     productCostPrice: params.product.costPrice,
+    billingModeSnapshot: params.product.billingMode ?? null,
+    hourlyRateSnapshot: params.product.hourlyRate ?? null,
+    countdownMinutesSnapshot: params.product.countdownMinutes ?? null,
+    countdownPriceSnapshot: params.product.countdownPrice ?? null,
+    autoCheckoutSnapshot: params.product.autoCheckout ?? null,
     quantity: params.quantity,
     personCount: params.personCount,
     guestName: params.guestName?.trim() || null,
@@ -259,6 +264,58 @@ export function isVoucherCodeUniqueViolation(error: unknown): boolean {
     (error as { code?: unknown }).code === 'P2002'
   );
 }
+
+/** 普通空间券计费配置快照字段（未定义字段不参与条件匹配，兼容旧测试/旧数据） */
+export interface VoucherProductBillingFields {
+  billingMode?: string;
+  hourlyRate?: number | null;
+  countdownMinutes?: number | null;
+  countdownPrice?: number | null;
+  autoCheckout?: boolean;
+}
+
+/** 建单预占库存时附带的计费配置条件：与报价凭证同源，改配后旧报价不能建单 */
+export const buildVoucherProductBillingGuardWhere = (
+  product: VoucherProductBillingFields,
+): Prisma.MarketingProductWhereInput => ({
+  ...(product.billingMode !== undefined
+    ? { billingMode: product.billingMode }
+    : {}),
+  ...(product.hourlyRate !== undefined
+    ? { hourlyRate: product.hourlyRate }
+    : {}),
+  ...(product.countdownMinutes !== undefined
+    ? { countdownMinutes: product.countdownMinutes }
+    : {}),
+  ...(product.countdownPrice !== undefined
+    ? { countdownPrice: product.countdownPrice }
+    : {}),
+  ...(product.autoCheckout !== undefined
+    ? { autoCheckout: product.autoCheckout }
+    : {}),
+});
+
+/** 预占失败后按最新商品行判断是否属于计费配置变化（需作为报价变化拒绝） */
+export const hasVoucherProductBillingChanged = (
+  current: {
+    billingMode: string;
+    hourlyRate: number | null;
+    countdownMinutes: number | null;
+    countdownPrice: number | null;
+    autoCheckout: boolean;
+  },
+  product: VoucherProductBillingFields,
+): boolean =>
+  (product.billingMode !== undefined &&
+    current.billingMode !== product.billingMode) ||
+  (product.hourlyRate !== undefined &&
+    current.hourlyRate !== product.hourlyRate) ||
+  (product.countdownMinutes !== undefined &&
+    current.countdownMinutes !== product.countdownMinutes) ||
+  (product.countdownPrice !== undefined &&
+    current.countdownPrice !== product.countdownPrice) ||
+  (product.autoCheckout !== undefined &&
+    current.autoCheckout !== product.autoCheckout);
 
 /** 订单实体 → 草稿响应（订单号作为草稿态 id） */
 export function toVoucherOrderDraftView(

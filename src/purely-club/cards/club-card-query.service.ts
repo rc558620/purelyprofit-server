@@ -149,8 +149,8 @@ export class ClubCardQueryService {
     const now = new Date();
     const position = decodeClubCursor(query?.cursor, CARD_LIST_CURSOR_KEYS);
 
-    // 状态派生过滤（不含游标）供 total 复用；列表再追加游标条件
-    const filters = this.buildListFilters(query?.status, now);
+    // 状态与卡类型派生过滤（不含游标）供 total 复用；列表再追加游标条件
+    const filters = this.buildListFilters(query?.status, query?.kind, now);
     const where: Prisma.MemberCardWhereInput = {
       customerId: { in: customerIds },
       AND: filters,
@@ -216,6 +216,7 @@ export class ClubCardQueryService {
    */
   private buildListFilters(
     status: ClubMemberCardListStatusValue | undefined,
+    kind: MemberCardKind | undefined,
     now: Date,
   ): Prisma.MemberCardWhereInput[] {
     // 已退款的卡不属于「我的卡包」：前端状态枚举也没有 refunded，
@@ -227,6 +228,8 @@ export class ClubCardQueryService {
       status
         ? (buildMemberCardStatusWhere(toDbCardStatus(status), now) ?? {})
         : { status: { not: 'refunded' } },
+      // 卡类型筛选与状态条件并列放在 AND 数组内：游标条件与 count 自动继承同一口径
+      ...(kind ? [{ kind }] : []),
     ];
   }
 

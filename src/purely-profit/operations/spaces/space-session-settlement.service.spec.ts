@@ -43,6 +43,7 @@ describe('SpaceSessionSettlementService', () => {
   };
   const redisService = {
     getClient: jest.fn(() => redisClient),
+    del: jest.fn().mockResolvedValue(undefined),
     getJson: jest.fn().mockResolvedValue(null),
     setJson: jest.fn().mockResolvedValue(undefined),
   };

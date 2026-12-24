@@ -143,6 +143,115 @@ describe('marketing-space-package 规范化与快照', () => {
     });
   });
 
+  it('关联已停用的提成服务时拒绝保存，已启用服务可正常生成名称快照', () => {
+    const dto = buildDto({
+      lines: [
+        {
+          kind: 'service',
+          name: '推拿',
+          quantity: 1,
+          referencePrice: 68,
+          commissionServiceId: 5,
+        },
+      ],
+    });
+    const { policy, lines } = normalizeSpacePackageDto(dto);
+    const disabledStore = buildStoreData({
+      commissionServices: new Map<number, SpacePackageCommissionServiceRecord>([
+        [
+          5,
+          { id: 5, storeId: 1, name: '推拿', enabled: false, deletedAt: null },
+        ],
+      ]),
+    });
+    expect(() =>
+      buildSpacePackageSnapshot({
+        storeId: 1,
+        policy,
+        lines,
+        store: disabledStore,
+        requireActiveProducts: true,
+      }),
+    ).toThrow('关联的提成服务配置不存在、已停用或已删除，请重新选择');
+
+    const existingSnapshot = buildSpacePackageSnapshot({
+      storeId: 1,
+      policy,
+      lines,
+      store: disabledStore,
+      requireActiveProducts: true,
+      allowInactiveCommissionServices: true,
+    });
+    expect(existingSnapshot.lines[0]).toMatchObject({
+      commissionServiceId: 5,
+      commissionServiceNameSnapshot: '推拿',
+    });
+
+    const enabledStore = buildStoreData();
+    const snapshot = buildSpacePackageSnapshot({
+      storeId: 1,
+      policy,
+      lines,
+      store: enabledStore,
+      requireActiveProducts: true,
+    });
+    expect(snapshot.lines[0]).toMatchObject({
+      commissionServiceId: 5,
+      commissionServiceNameSnapshot: '推拿',
+    });
+  });
+
+  it('软删除的提成服务新配置拒绝保存，已有快照复检允许保留关联', () => {
+    const dto = buildDto({
+      lines: [
+        {
+          kind: 'service',
+          name: '推拿',
+          quantity: 1,
+          referencePrice: 68,
+          commissionServiceId: 5,
+        },
+      ],
+    });
+    const { policy, lines } = normalizeSpacePackageDto(dto);
+    const deletedStore = buildStoreData({
+      commissionServices: new Map<number, SpacePackageCommissionServiceRecord>([
+        [
+          5,
+          {
+            id: 5,
+            storeId: 1,
+            name: '推拿',
+            enabled: false,
+            deletedAt: new Date('2026-12-20T00:00:00.000Z'),
+          },
+        ],
+      ]),
+    });
+    expect(() =>
+      buildSpacePackageSnapshot({
+        storeId: 1,
+        policy,
+        lines,
+        store: deletedStore,
+        requireActiveProducts: true,
+      }),
+    ).toThrow('关联的提成服务配置不存在、已停用或已删除，请重新选择');
+
+    const existingSnapshot = buildSpacePackageSnapshot({
+      storeId: 1,
+      policy,
+      lines,
+      store: deletedStore,
+      requireActiveProducts: true,
+      allowInactiveCommissionServices: true,
+    });
+    expect(existingSnapshot.lines[0]).toMatchObject({
+      commissionServiceId: 5,
+      commissionServiceNameSnapshot: '推拿',
+    });
+  });
+
   it('含时规则要求正整数分钟与正小时费率，另计规则清空包含分钟与参考原价', () => {
     expect(() =>
       normalizeSpacePackageDto(buildDto({ spacePolicy: 'included_minutes' })),
@@ -229,6 +338,87 @@ describe('marketing-space-package 规范化与快照', () => {
         }),
       ),
     ).toThrow('合并后单行数量不能超过 999');
+  });
+
+  it('同一商品拆成多规格行时按商品 ID 汇总需求量校验可用库存', () => {
+    const { policy, lines } = normalizeSpacePackageDto(
+      buildDto({
+        lines: [
+          {
+            kind: 'goods',
+            productId: 11,
+            quantity: 10,
+            specOptionIds: [101],
+          },
+          {
+            kind: 'goods',
+            productId: 11,
+            quantity: 10,
+            specOptionIds: [102],
+          },
+        ],
+      }),
+    );
+    const store = buildStoreData({
+      products: new Map([
+        [
+          11,
+          buildProduct({
+            specGroups: [
+              {
+                id: 1,
+                name: '份量',
+                selectionType: 'single',
+                minSelections: 1,
+                maxSelections: 1,
+                sortOrder: 0,
+                isActive: true,
+                options: [
+                  {
+                    id: 101,
+                    name: '小份',
+                    extraPrice: 0,
+                    isDefault: true,
+                    isActive: true,
+                    sortOrder: 0,
+                  },
+                  {
+                    id: 102,
+                    name: '大份',
+                    extraPrice: 0,
+                    isDefault: false,
+                    isActive: true,
+                    sortOrder: 1,
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      ]),
+      availableStock: new Map([[11, 19]]),
+    });
+
+    expect(() =>
+      buildSpacePackageSnapshot({
+        storeId: 1,
+        policy,
+        lines,
+        store,
+        requireActiveProducts: true,
+      }),
+    ).toThrow('套餐商品「嘉士伯」可用库存不足：需要 20，当前可用 19');
+
+    store.availableStock?.set(11, 20);
+    expect(() =>
+      buildSpacePackageSnapshot({
+        storeId: 1,
+        policy,
+        lines,
+        store,
+        requireActiveProducts: true,
+      }),
+    ).not.toThrow();
   });
 
   it('售价不得高于每份参考原价合计；快照还原草稿后可复检', () => {

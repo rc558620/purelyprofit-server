@@ -113,6 +113,10 @@ export interface SpaceEscPosTicket {
     unit?: string | null;
     specNames?: string[];
   }>;
+  /** 空间套餐规则：no_fee / waived / included_minutes / separately_timed */
+  packageSpacePolicy?: string | null;
+  /** 空间套餐含时规则包含的分钟数 */
+  packageIncludedMinutes?: number | null;
   /** 空间套餐已付金额（元） */
   packagePaid?: number;
   /** 空间费用（元）：含时超时/另计空间费 */

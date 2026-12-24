@@ -23,6 +23,8 @@ import {
   extractPackageAllowedSpaceTypeIds,
 } from './space-session-package-transfer.shared';
 import { SPACE_SESSION_PACKAGE_ITEMS_INCLUDE } from './space-session-package-include.shared';
+import { SpaceSessionLivePreviewPublisherService } from './space-session-live-preview-publisher.service';
+import type { LivePreviewSessionInput } from './space-session-live-preview.shared';
 
 @Injectable()
 export class SpaceSessionTransferService {
@@ -31,6 +33,7 @@ export class SpaceSessionTransferService {
     private readonly commerceAccessService: CommerceAccessService,
     private readonly reservationsStateService: SpaceReservationsStateService,
     private readonly cacheInvalidatorService: CacheInvalidatorService,
+    private readonly livePreviewPublisher: SpaceSessionLivePreviewPublisherService,
   ) {}
 
   async transferSession(
@@ -107,6 +110,7 @@ export class SpaceSessionTransferService {
           storeId: true,
           name: true,
           typeId: true,
+          capacity: true,
           enableDirtyRoom: true,
           autoCheckout: true,
         },
@@ -122,6 +126,7 @@ export class SpaceSessionTransferService {
         ? await this.prisma.clubVoucherOrder.findUnique({
             where: { id: session.voucherOrderId },
             select: {
+              personCount: true,
               spacePackageSpaceTypes: { select: { spaceTypeId: true } },
             },
           })
@@ -137,6 +142,8 @@ export class SpaceSessionTransferService {
       targetSpace,
       hasTargetActiveSession: Boolean(targetSpaceActiveSession),
       packageAllowedTypeIds,
+      sessionGuestCount:
+        session.guestCount ?? packageOrder?.personCount ?? null,
     });
 
     const result = await this.prisma.$transaction(
@@ -223,6 +230,7 @@ export class SpaceSessionTransferService {
                 id: true,
                 storeId: true,
                 typeId: true,
+                capacity: true,
                 enableDirtyRoom: true,
                 autoCheckout: true,
                 deletedAt: true,
@@ -241,6 +249,7 @@ export class SpaceSessionTransferService {
             ? await transaction.clubVoucherOrder.findUnique({
                 where: { id: latestSession.voucherOrderId },
                 select: {
+                  personCount: true,
                   spacePackageSpaceTypes: { select: { spaceTypeId: true } },
                 },
               })
@@ -256,6 +265,8 @@ export class SpaceSessionTransferService {
           targetSpace: latestTargetSpace,
           hasTargetActiveSession: Boolean(latestTargetActiveSession),
           packageAllowedTypeIds: latestPackageAllowedTypeIds,
+          sessionGuestCount:
+            latestSession.guestCount ?? latestPackageOrder?.personCount ?? null,
         });
 
         const updatedSession = await transaction.spaceSession.update({
@@ -312,6 +323,11 @@ export class SpaceSessionTransferService {
     await this.cacheInvalidatorService.invalidateSpacesReadCaches(
       session.storeId,
     );
+    // 换房事务已提交：复用事务内已读取的完整会话推送最新实时预览（金额可能不变，但空间映射已变化）
+    await this.livePreviewPublisher.publishFromSessionRecord(
+      result.updatedSession as unknown as LivePreviewSessionInput,
+      { force: true },
+    );
 
     return {
       ok: true,
@@ -339,8 +355,8 @@ export class SpaceSessionTransferService {
  * 换房存在「事务外预检 + 事务内锁后复检」两处调用，历史上是两段几乎逐行重复的
  * 校验代码，改一处容易漏另一处。此处收敛为单一函数保证两条路径口径完全一致：
  * - sourceSpace 为源空间（会话当前所在），targetSpace 为目标空间；
- * - 校验顺序保持与原实现一致：门店 → 目标可用性 → 同类型 → 脏房模式 →
- *   空间级 autoCheckout → 会话级 autoCheckout。
+ * - 校验顺序保持与原实现一致：门店 → 目标可用性 → 同类型 → 套餐适用类型 →
+ *   容量 → 脏房模式 → 空间级 autoCheckout → 会话级 autoCheckout。
  */
 function ensureTransferTargetValid(params: {
   sourceStoreId: number;
@@ -353,12 +369,15 @@ function ensureTransferTargetValid(params: {
   targetSpace: {
     storeId: number;
     typeId: number;
+    capacity?: number | null;
     enableDirtyRoom: boolean;
     autoCheckout: boolean;
   };
   hasTargetActiveSession: boolean;
   /** 空间套餐冻结适用类型 ID 列表；null 表示非套餐会话不限制 */
   packageAllowedTypeIds?: number[] | null;
+  /** 会话当前实际人数（空间套餐优先实际人数，缺省回落券单购买人数） */
+  sessionGuestCount?: number | null;
 }): void {
   if (params.targetSpace.storeId !== params.sourceStoreId) {
     throw new ConflictException('目标空间不属于当前门店，无法换房');
@@ -377,6 +396,20 @@ function ensureTransferTargetValid(params: {
     allowedTypeIds: params.packageAllowedTypeIds ?? null,
     targetTypeId: params.targetSpace.typeId,
   });
+
+  const targetCapacity = params.targetSpace.capacity;
+  const guestCount = params.sessionGuestCount;
+  if (
+    targetCapacity !== null &&
+    targetCapacity !== undefined &&
+    guestCount !== null &&
+    guestCount !== undefined &&
+    guestCount > targetCapacity
+  ) {
+    throw new ConflictException(
+      `目标空间容量不足，当前人数 ${guestCount} 人超过目标空间容量 ${targetCapacity} 人，无法换房`,
+    );
+  }
 
   if (
     params.targetSpace.enableDirtyRoom !== params.sourceSpace.enableDirtyRoom

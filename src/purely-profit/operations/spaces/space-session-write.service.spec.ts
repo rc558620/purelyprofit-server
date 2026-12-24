@@ -6,6 +6,7 @@ import { ProductSpecPricingService } from '../../goods/products/product-spec-pri
 import type { SessionItemPayloadInput } from './space-session-payload.shared';
 import type { SpaceSessionItemDto } from './dto/space-session-items.request.dto';
 import { SpaceSessionWriteService } from './space-session-write.service';
+import { SpaceSessionLivePreviewPublisherService } from './space-session-live-preview-publisher.service';
 
 /**
  * 追加点单的定价回退语义（收银加单主链路）。
@@ -99,6 +100,12 @@ describe('SpaceSessionWriteService 追加点单定价', () => {
         {
           provide: CacheInvalidatorService,
           useValue: cacheInvalidatorService,
+        },
+        {
+          provide: SpaceSessionLivePreviewPublisherService,
+          useValue: {
+            publishForSession: jest.fn().mockResolvedValue(undefined),
+          },
         },
       ],
     }).compile();

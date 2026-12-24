@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type, type TransformFnParams } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
@@ -12,6 +12,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { CommissionAssignmentDto } from '../../commission/dto/commission-assignment.dto';
@@ -284,4 +285,24 @@ export class OpenSpaceSessionDto {
   @ValidateNested({ each: true })
   @Type(() => SpacePackageServiceAssignmentDto)
   packageServiceAssignments?: SpacePackageServiceAssignmentDto[];
+
+  @ApiPropertyOptional({
+    example: true,
+    description:
+      '人工确认开台计费配置：历史普通券缺少计费快照且关联商品已转为空间套餐时，必须由收银员核对并确认计费方式后传 true',
+  })
+  /**
+   * 全局 ValidationPipe 开启了 enableImplicitConversion，class-transformer 会先按
+   * Boolean 反射类型把字符串 "false" 转成 true（Boolean('false') === true），
+   * 导致 @IsBoolean 校验的是转换后的 true、绕过人工确认。从原始入参 obj 回读该字段，
+   * 只接受真正的布尔值（字符串 "false"/"true"、null 均校验失败）。
+   */
+  @Transform(
+    ({ obj }: TransformFnParams) =>
+      (obj as Record<string, unknown>).billingConfigConfirmed,
+    { toClassOnly: true },
+  )
+  @ValidateIf((_: unknown, value: unknown) => value !== undefined)
+  @IsBoolean({ message: '计费配置确认标记必须是布尔值' })
+  billingConfigConfirmed?: boolean;
 }

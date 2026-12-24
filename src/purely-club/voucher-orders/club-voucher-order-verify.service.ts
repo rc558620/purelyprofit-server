@@ -149,7 +149,6 @@ export class ClubVoucherOrderVerifyService {
             usedAt: toDate(order.usedAt),
             usedSessionId: order.usedSessionId,
             usedScanOrderId: order.usedScanOrderId,
-            usage: order.usage,
           };
           if (isUnfulfilledUserVerified(fulfillment) && !notExpired) {
             throw new BadRequestException(

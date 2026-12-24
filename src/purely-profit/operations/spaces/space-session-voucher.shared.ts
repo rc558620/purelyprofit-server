@@ -134,6 +134,61 @@ export interface ReadVoucherResult {
   feasibility?: ReadVoucherFeasibility | null;
   /** 套餐计费是否已锁定（套餐为 true） */
   billingLocked?: boolean;
+  /** 历史普通券缺少计费快照（商品已转套餐）：需人工确认计费方式后才能开台 */
+  billingMissing?: boolean;
+}
+
+/**
+ * 历史普通券缺少计费快照且商品已转为空间套餐时，禁止按默认计费方式静默开台：
+ * 必须由收银员核对计费模式/费率并显式确认后才能提交。
+ */
+export async function assertOrdinaryVoucherBillingConfirmed(
+  db: Pick<Prisma.TransactionClient, 'clubVoucherOrder'>,
+  params: {
+    storeId: number;
+    voucherCode?: string;
+    billingConfigConfirmed?: boolean;
+  },
+): Promise<void> {
+  if (!params.voucherCode) return;
+  if (typeof db.clubVoucherOrder?.findFirst !== 'function') return;
+  const order = await db.clubVoucherOrder.findFirst({
+    where: { voucherCode: params.voucherCode, storeId: params.storeId },
+    select: {
+      usage: true,
+      status: true,
+      expiresAt: true,
+      refundNo: true,
+      usedSessionId: true,
+      usedScanOrderId: true,
+      packageVersionId: true,
+      packageVersion: true,
+      billingModeSnapshot: true,
+      product: { select: { usage: true, packageVersion: true } },
+    },
+  });
+  if (!order || order.usage === 'scan_ordering') return;
+  const isOrdinarySpaceVoucher =
+    (order.packageVersionId ?? 0) <= 0 && (order.packageVersion ?? 0) <= 0;
+  if (!isOrdinarySpaceVoucher || order.billingModeSnapshot !== null) return;
+  const now = new Date();
+  if (
+    order.status === 'expired' ||
+    order.status === 'refunded' ||
+    order.refundNo !== null ||
+    order.usedSessionId !== null ||
+    order.usedScanOrderId !== null ||
+    (order.expiresAt !== null && order.expiresAt <= now)
+  ) {
+    return;
+  }
+  const productConverted =
+    order.product?.usage === 'space' && (order.product.packageVersion ?? 0) > 0;
+  if (productConverted && params.billingConfigConfirmed !== true) {
+    throw new BadRequestException(
+      '该旧团购券缺少历史计费配置，请人工确认开台计费方式后再开台',
+    );
+  }
 }
 
 /**
@@ -168,6 +223,11 @@ export async function assertVoucherReadable(
   packageVersionId: number | null;
   packageVersion: number | null;
   packageName: string | null;
+  billingModeSnapshot: string | null;
+  hourlyRateSnapshot: number | null;
+  countdownMinutesSnapshot: number | null;
+  countdownPriceSnapshot: number | null;
+  autoCheckoutSnapshot: boolean | null;
   spacePolicy: string | null;
   spaceIncludedMinutes: number | null;
   spaceHourlyRateFen: number | null;

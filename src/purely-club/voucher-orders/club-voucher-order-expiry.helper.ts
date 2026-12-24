@@ -12,8 +12,6 @@ export interface VoucherOrderFulfillmentState {
   usedSessionId?: number | null;
   /** 餐饮扫码点餐单 ID */
   usedScanOrderId?: number | null;
-  /** 券用途：仅餐饮固定套餐券参与「顾客确认未履约」过期翻转 */
-  usage?: string | null;
 }
 
 /**
@@ -31,7 +29,7 @@ export const isUnfulfilledUserVerified = (
 /**
  * 可翻转过期的订单条件（定时任务与商家列表惰性过期共用）：
  * - pending 已过有效期；
- * - used 且仅顾客确认、店员未履约的订单已过有效期；
+ * - used 且仅顾客确认、店员未履约的订单已过有效期（餐饮/空间券同口径）；
  * - refund_no 非空（退款占位中）不得翻转：退款落账只接受 pending/used。
  */
 export const buildOverdueVoucherOrderWhere = (
@@ -43,7 +41,6 @@ export const buildOverdueVoucherOrderWhere = (
     { status: 'pending' },
     {
       status: 'used',
-      usage: 'scan_ordering',
       verifyAt: { not: null },
       usedAt: null,
       usedSessionId: null,
@@ -61,9 +58,5 @@ export const isVoucherOverdue = (
 ): boolean => {
   if (expiresAt === null || expiresAt >= now) return false;
   if (status === 'pending') return true;
-  return (
-    status === 'used' &&
-    fulfillment.usage === 'scan_ordering' &&
-    isUnfulfilledUserVerified(fulfillment)
-  );
+  return status === 'used' && isUnfulfilledUserVerified(fulfillment);
 };

@@ -23,6 +23,7 @@ import type {
   RefundOrderRow,
 } from './handover-order-row.types';
 import type { SpaceConsumptionPaymentIndex } from './handover-space-session-payment';
+import { SYNTHETIC_PAYMENT_DISPLAY } from './handover-space-session-payment';
 import {
   buildSaleStockKey,
   type SaleStockSnapshotIndex,
@@ -30,6 +31,7 @@ import {
 import type { HandoverOrderItemDto } from './dto/handover-shared.dto';
 import { Money } from '../../../shared/money.utils';
 import {
+  CARD_DEDUCTION_PRODUCT_NAME,
   isSpacePackageConsumptionItemName,
   PACKAGE_PAID_PRODUCT_NAME,
 } from '../../commerce/commerce.utils';
@@ -177,6 +179,14 @@ export const resolveOrderItemPaymentDisplay = (
     };
   }
 
+  // 会员卡抵扣行为权益核销，支付列展示专属标签（与普通刷卡区分）
+  if (item.productName === CARD_DEDUCTION_PRODUCT_NAME) {
+    return {
+      paymentLabel: SYNTHETIC_PAYMENT_DISPLAY.member_card.label,
+      paymentColor: SYNTHETIC_PAYMENT_DISPLAY.member_card.color,
+    };
+  }
+
   const paymentMethod = resolveOrderItemPaymentMethod(item);
   const spaceSession = item.order.spaceSession;
 
@@ -265,7 +275,8 @@ export const mapOrderItem = (
   const isDeduction =
     isPrepaidDeductionItem(item.productName) ||
     item.productName === SPACE_RENEW_DEDUCTION_ITEM_NAME ||
-    item.productName === PACKAGE_PAID_PRODUCT_NAME;
+    item.productName === PACKAGE_PAID_PRODUCT_NAME ||
+    item.productName === CARD_DEDUCTION_PRODUCT_NAME;
   const salePriceCents = isDeduction
     ? Math.abs(item.salePrice)
     : item.salePrice;

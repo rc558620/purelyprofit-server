@@ -229,12 +229,12 @@ export const buildTimeRange = (
  * 前端「已显示全部 N 条」与 hasMore 判定都会失真。
  */
 /**
- * 餐饮券「顾客已自核销、店员尚未录单」的订单条件：
+ * 顾客已自核销、店员尚未履约的订单条件：
  * 这类券虽然 DB 状态已是 used，但履约尚未完成，不应从商家待处理列表中消失。
+ * 餐饮券待录单与空间套餐券待开台同口径；`usage` 已由外层门店列表 where 限定。
  */
 const AWAITING_ENTRY_WHERE = {
   status: 'used',
-  usage: 'scan_ordering',
   verifyAt: { not: null },
   usedAt: null,
   usedSessionId: null,
@@ -242,14 +242,12 @@ const AWAITING_ENTRY_WHERE = {
 } satisfies Prisma.ClubVoucherOrderWhereInput;
 
 export const isAwaitingMerchantEntry = (row: {
-  usage: string;
   status: string;
   verifyAt: Date | null;
   usedAt: Date | null;
   usedSessionId: number | null;
   usedScanOrderId: number | null;
 }): boolean =>
-  row.usage === 'scan_ordering' &&
   row.status === 'used' &&
   row.verifyAt !== null &&
   row.usedAt === null &&
@@ -287,10 +285,10 @@ export const buildVoucherOrderListWhere = (
     // 未支付草稿单（用户弃付）不进商家端列表：与用户端列表口径一致
     where.status = { in: [...MERCHANT_VISIBLE_STATUSES] };
   } else if (statusFilter === VoucherOrderStatusFilter.PENDING) {
-    // 「已下单」待处理筛选同时包含顾客已自核销、待店员录单的餐饮券
+    // 「已下单」待处理筛选同时包含顾客已自核销、待店员履约的券（餐饮录单 / 空间开台）
     where.AND = [{ OR: [{ status: 'pending' }, AWAITING_ENTRY_WHERE] }];
   } else if (statusFilter === VoucherOrderStatusFilter.USED) {
-    // 「已消费」只包含店员已完成履约的 used 券；待录单的餐饮券不算已消费
+    // 「已消费」只包含店员已完成履约的 used 券；待履约的券不算已消费
     where.AND = [{ status: 'used', NOT: AWAITING_ENTRY_WHERE }];
   } else {
     where.status = statusFilter;

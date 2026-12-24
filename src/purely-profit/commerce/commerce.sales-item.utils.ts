@@ -91,6 +91,13 @@ export const PACKAGE_CONSUMPTION_CATEGORY_NAME = '团购套餐';
 export const PACKAGE_PAID_PRODUCT_NAME = '团购套餐已付';
 
 /**
+ * 会员卡抵扣台位费的系统虚拟行（结账时以正数落库，权益核销/已支付载体）。
+ * 不是真实商品销量，也不得计入营业额/利润聚合，读取侧统一按抵扣行排除。
+ */
+export const CARD_DEDUCTION_PRODUCT_ID = 'SYS_CARD_DEDUCTION';
+export const CARD_DEDUCTION_PRODUCT_NAME = '会员卡抵扣';
+
+/**
  * 空间套餐空间费用行展示名正则：超时/另计空间费（如「空间费用（超时 30分钟）」）。
  * 正数消费行：计入营业额/利润，但不计入销售件数。
  */
@@ -192,7 +199,7 @@ function sumNetBy<T extends { productName: string; quantity: number }>(
 }
 
 /**
- * 判断商品行是否为抵扣行（预付款/续费抵扣/自助下单抵扣），
+ * 判断商品行是否为抵扣行（预付款/续费抵扣/自助下单抵扣/套餐已付/会员卡抵扣），
  * 非财务模块应排除这些行，只算实际消费。
  * 兼容历史数据中 productName = '预付抵扣' 的旧值。
  */
@@ -202,7 +209,8 @@ export function isDeductionProductName(productName: string): boolean {
     productName === '预付抵扣' || // 兼容历史数据
     productName === RENEW_DEDUCTION_PRODUCT_NAME ||
     productName === SELF_ORDER_DEDUCTION_PRODUCT_NAME ||
-    productName === PACKAGE_PAID_PRODUCT_NAME
+    productName === PACKAGE_PAID_PRODUCT_NAME ||
+    productName === CARD_DEDUCTION_PRODUCT_NAME
   );
 }
 
@@ -219,6 +227,7 @@ export function isDeductionItem(item: {
       item.systemProductId === 'SYS_RENEW_DEDUCTION' ||
       item.systemProductId === 'SYS_PREPAID_DEDUCTION' ||
       item.systemProductId === 'SYS_PACKAGE_PAID' ||
+      item.systemProductId === CARD_DEDUCTION_PRODUCT_ID ||
       item.systemProductId === SELF_ORDER_DEDUCTION_PRODUCT_ID
     );
   }

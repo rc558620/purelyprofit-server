@@ -1,36 +1,34 @@
 import type { SpacePrintOrder } from './space-print-receipt.shared';
+import {
+  formatReceiptSpaceFeeTitle,
+  shouldShowReceiptSpaceFee,
+} from './space-print-receipt.shared';
 import type { SpaceEscPosTicket } from '../scan-ordering/escpos-ticket.builder';
 
 /** 云打印文本分隔线（与 80mm 小票宽度对齐）。 */
 const CLOUD_DIVIDER = '--------------------------------';
 
-/** 是否为空间套餐小票（套餐已含/套餐已付/空间费用任一存在即按套餐分组展示） */
+/** 是否为空间套餐小票（套餐内容/套餐已付/空间费用任一存在即按套餐分组展示） */
 const isPackageOrder = (order: SpacePrintOrder): boolean =>
   Boolean(order.packageName) ||
   (order.packageItems?.length ?? 0) > 0 ||
   (order.packagePaid ?? 0) > 0 ||
   (order.spaceFee ?? 0) > 0;
 
-/** 云打印商品明细区：含商品行、规格行与商品合计（套餐单分「套餐已含/额外消费」） */
+/** 云打印商品明细区：含商品行、规格行与商品合计（套餐单分「套餐内容/额外消费」） */
 const buildCloudItemLines = (order: SpacePrintOrder): string[] => {
   const lines: string[] = [];
   if (isPackageOrder(order)) {
     if (order.packageName) {
       lines.push(`套餐：${order.packageName}<BR>`);
     }
-    const packageItems = order.packageItems ?? [];
-    if (packageItems.length > 0) {
-      lines.push('套餐已含<BR>');
-      packageItems.forEach((item) => {
-        const specSuffix =
-          item.specNames && item.specNames.length > 0
-            ? ` [${item.specNames.join('、')}]`
-            : '';
-        lines.push(
-          `${item.name}${specSuffix} x${item.quantity}  (套餐已含)<BR>`,
-        );
-      });
-    }
+    // 套餐内容与普通商品同格式（规格另起一行），但不展示价格
+    (order.packageItems ?? []).forEach((item) => {
+      lines.push(`${item.name} x${item.quantity}<BR>`);
+      if (item.specNames && item.specNames.length > 0) {
+        lines.push(`  ${item.specNames.join('、')}<BR>`);
+      }
+    });
     if (order.items.length > 0) {
       lines.push('额外消费<BR>');
       order.items.forEach((item) => {
@@ -71,14 +69,15 @@ const buildCloudItemLines = (order: SpacePrintOrder): string[] => {
 const buildCloudSummaryLines = (order: SpacePrintOrder): string[] => {
   const lines: string[] = [];
   if (isPackageOrder(order)) {
-    // 套餐已付：券在 purelyClub 已付，与等额已付行相消，只结清套餐本身
+    // 套餐已付：券在 purelyClub 已付，只结清套餐本身
     if ((order.packagePaid ?? 0) > 0) {
       lines.push(`套餐已付：￥${order.packagePaid!.toFixed(2)}<BR>`);
     }
-    // 空间费用：含时超时/另计，现场真实营收
-    if ((order.spaceFee ?? 0) > 0) {
-      const label = order.spaceFeeLabel ? ` (${order.spaceFeeLabel})` : '';
-      lines.push(`空间费用${label}：￥${order.spaceFee!.toFixed(2)}<BR>`);
+    // 空间费用：含时/减免规则未超时也展示 0 元；另计/超时按实收展示
+    if (shouldShowReceiptSpaceFee(order)) {
+      lines.push(
+        `${formatReceiptSpaceFeeTitle(order.spaceFeeLabel)}：￥${(order.spaceFee ?? 0).toFixed(2)}<BR>`,
+      );
     }
   } else if (order.timeCost > 0) {
     // 台位费：不占商品明细行，作为「商品合计」下方的单列汇总行
@@ -92,10 +91,6 @@ const buildCloudSummaryLines = (order: SpacePrintOrder): string[] => {
     lines.push(
       `券面消费 (团购券)：￥${order.voucherConsumption.toFixed(2)}<BR>`,
     );
-  }
-  // 套餐已付抵扣：与「套餐已付」等额反号，仅结清套餐在线已付，不抵加购/空间费
-  if (isPackageOrder(order) && (order.packagePaid ?? 0) > 0) {
-    lines.push(`套餐已付抵扣：-￥${order.packagePaid!.toFixed(2)}<BR>`);
   }
   if (order.renewDeduction > 0) {
     lines.push(`续费抵扣：-￥${order.renewDeduction.toFixed(2)}<BR>`);
@@ -138,8 +133,10 @@ export function buildSpaceCloudTicketContent(
   }
   lines.push(`开台：${order.startTimeLabel}<BR>`);
   lines.push(`结账：${order.endTimeLabel}<BR>`);
-  lines.push(`时长：${order.durationLabel}<BR>`);
-  lines.push(`计费：${order.billingModeLabel}<BR>`);
+  // 计费与时长合并一行：计费在左、时长在右，中间留两个半角空格（与顾客/人数间距同口径）
+  lines.push(
+    `计费：${order.billingModeLabel}  时长：${order.durationLabel}<BR>`,
+  );
   if (order.hourlyRate != null) {
     const rateLabel = isPackageOrder(order) ? '空间费率' : '台位费单价';
     lines.push(`${rateLabel}：￥${order.hourlyRate.toFixed(2)}/小时<BR>`);
@@ -193,6 +190,8 @@ export function buildSpaceEscPosTicket(
     ...(order.packageItems && order.packageItems.length > 0
       ? { packageItems: order.packageItems }
       : {}),
+    packageSpacePolicy: order.packageSpacePolicy ?? null,
+    packageIncludedMinutes: order.packageIncludedMinutes ?? null,
     packagePaid: order.packagePaid ?? 0,
     spaceFee: order.spaceFee ?? 0,
     ...(order.spaceFeeLabel ? { spaceFeeLabel: order.spaceFeeLabel } : {}),

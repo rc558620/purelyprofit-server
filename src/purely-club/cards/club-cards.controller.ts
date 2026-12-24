@@ -167,7 +167,7 @@ export class ClubCardsController {
   @ApiOperation({
     summary: '查询我的卡包',
     description:
-      '返回当前登录者本人名下（跨门店）的会员卡，支持状态筛选与游标分页；不含他人及未绑定手机号的无主档案。',
+      '返回当前登录者本人名下（跨门店）的会员卡，支持状态 / 卡类型筛选与游标分页；不含他人及未绑定手机号的无主档案。',
   })
   @ApiOkResponse({ type: ClubMemberCardPageDto })
   listMyCards(

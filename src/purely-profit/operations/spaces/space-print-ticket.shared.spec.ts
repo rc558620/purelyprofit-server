@@ -46,6 +46,20 @@ describe('buildSpaceCloudTicketContent', () => {
     expect(content).toContain('支付方式：美团团购<BR>');
   });
 
+  it('计费与时长合并一行：计费在左、时长在右，中间留两个空格间距（普通单与套餐单同口径）', () => {
+    const content = buildSpaceCloudTicketContent('测试门店2', buildOrder());
+    expect(content).toContain('计费：混合  时长：3分钟<BR>');
+    const lines = content.split('<BR>');
+    expect(lines).not.toContain('时长：3分钟');
+    expect(lines).not.toContain('计费：混合');
+
+    const packageContent = buildSpaceCloudTicketContent(
+      '测试门店2',
+      buildOrder({ packageName: '欢享理疗套餐', packagePaid: 398 }),
+    );
+    expect(packageContent).toContain('计费：混合  时长：3分钟<BR>');
+  });
+
   it('仅有顾客或仅有人数时保持单字段展示', () => {
     expect(
       buildSpaceCloudTicketContent(

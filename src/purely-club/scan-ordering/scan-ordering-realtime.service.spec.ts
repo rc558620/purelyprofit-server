@@ -25,6 +25,11 @@ describe('ScanOrderingRealtimeService', () => {
     publish: jest.fn(),
     subscribe: jest.fn(),
     checkReadiness: jest.fn(),
+    zadd: jest.fn(),
+    zrem: jest.fn(),
+    zcard: jest.fn(),
+    zrange: jest.fn(),
+    zremrangebyscore: jest.fn(),
   };
 
   const emit = jest.fn();
@@ -37,6 +42,11 @@ describe('ScanOrderingRealtimeService', () => {
     redisService.publish.mockResolvedValue(1);
     redisService.subscribe.mockImplementation(() => () => Promise.resolve());
     redisService.checkReadiness.mockResolvedValue(undefined);
+    redisService.zadd.mockResolvedValue(undefined);
+    redisService.zrem.mockResolvedValue(1);
+    redisService.zcard.mockResolvedValue(0);
+    redisService.zrange.mockResolvedValue([]);
+    redisService.zremrangebyscore.mockResolvedValue(0);
     (namespace.to as jest.Mock).mockReturnValue({ local: { emit } });
 
     const module: TestingModule = await Test.createTestingModule({
@@ -355,6 +365,51 @@ describe('ScanOrderingRealtimeService', () => {
     );
   });
 
+  it('publishSpaceSessionLivePreview 发布 space_session.live_preview 并只分发 space-store 房间', async () => {
+    const livePreviewPayload = {
+      storeId: 11,
+      sessionId: 9,
+      asOf: 1_765_000_000_000,
+      durationMinutes: 90,
+      durationLabel: '1小时30分钟',
+      timeCost: 15,
+      itemsCost: 20,
+      renewDeduction: 0,
+      prepaidDeduction: 0,
+      selfOrderDeduction: 0,
+      voucherConsumption: 0,
+      packageConsumption: 398,
+      totalAmount: 35,
+    };
+    service.publishSpaceSessionLivePreview(livePreviewPayload);
+    await flush();
+
+    expect(redisService.publish).toHaveBeenCalledWith(
+      'purelyprofit:scan-ordering:realtime:v1',
+      JSON.stringify({
+        event: 'space_session.live_preview',
+        payload: livePreviewPayload,
+      }),
+    );
+
+    const handler = redisService.subscribe.mock.calls[0][1];
+    handler(
+      JSON.stringify({
+        event: 'space_session.live_preview',
+        payload: livePreviewPayload,
+      }),
+    );
+    await flush();
+
+    expect(namespace.to).toHaveBeenCalledWith('space-store:11');
+    expect(namespace.to).not.toHaveBeenCalledWith('session:9');
+    expect(namespace.to).not.toHaveBeenCalledWith('store:11');
+    expect(emit).toHaveBeenCalledWith(
+      'space_session.live_preview',
+      livePreviewPayload,
+    );
+  });
+
   it('退订后不再收到该订单事件', async () => {
     const listener = jest.fn();
     const unsubscribe = service.subscribeNativeOrder(100, listener);
@@ -375,5 +430,56 @@ describe('ScanOrderingRealtimeService', () => {
     await flush();
 
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  describe('空间门店在线订阅态', () => {
+    it('入房记录在线态：写入门店+连接成员并带 TTL', async () => {
+      await service.trackSpaceStorePresence(18, 'socket-1', 1_000_000);
+
+      expect(redisService.zadd).toHaveBeenCalledWith(
+        'profit:spaces:space-store-presence',
+        1_000_000 + 15 * 60 * 1000,
+        '18:socket-1',
+        900,
+      );
+    });
+
+    it('断开清理在线态：按成员精确移除', async () => {
+      await service.clearSpaceStorePresence(18, 'socket-1');
+
+      expect(redisService.zrem).toHaveBeenCalledWith(
+        'profit:spaces:space-store-presence',
+        '18:socket-1',
+      );
+    });
+
+    it('读取在线门店：先清理过期成员，再按门店去重返回', async () => {
+      redisService.zrange.mockResolvedValueOnce([
+        '18:socket-1',
+        '18:socket-2',
+        '19:socket-3',
+        'invalid',
+      ]);
+
+      const ids = await service.getOnlineSpaceStoreIds(5_000_000);
+
+      expect(ids).toEqual([18, 19]);
+      expect(redisService.zremrangebyscore).toHaveBeenCalledWith(
+        'profit:spaces:space-store-presence',
+        '-inf',
+        5_000_000,
+      );
+      expect(redisService.zrange).toHaveBeenCalledWith(
+        'profit:spaces:space-store-presence',
+        0,
+        -1,
+      );
+    });
+
+    it('在线态读取失败返回 null，交由调用方按全部门店兜底', async () => {
+      redisService.zrange.mockRejectedValueOnce(new Error('redis down'));
+
+      await expect(service.getOnlineSpaceStoreIds(1_000)).resolves.toBeNull();
+    });
   });
 });

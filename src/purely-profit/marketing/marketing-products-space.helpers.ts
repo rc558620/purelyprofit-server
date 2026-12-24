@@ -1,8 +1,12 @@
 // 非餐饮空间商品（含空间套餐）营销写路径的纯计算辅助（金额计算/版本触发/有效字段合并）
+import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { Money } from '../../shared/money.utils';
 import { toNullableText } from '../commerce/commerce.utils';
-import type { UpdateMarketingProductDto } from './dto/marketing-product.dto';
+import type {
+  CreateMarketingProductDto,
+  UpdateMarketingProductDto,
+} from './dto/marketing-product.dto';
 import type { NormalizedProductBilling } from './marketing-products.billing';
 import { buildProductUpdateData } from './marketing-products.mapper';
 import type { MarketingProductRow } from './marketing.types';
@@ -77,6 +81,55 @@ export function resolveSpaceEffectiveFields(
     validDays:
       dto.validDays !== undefined ? (dto.validDays ?? null) : product.validDays,
   };
+}
+
+/**
+ * 普通团购券 → 空间套餐转换前保护：
+ * 已售未履约的普通券若缺少计费配置快照，转为套餐后旧券会按套餐默认配置开台；
+ * 这类商品必须先等待旧券核销/退款完成后再转换。
+ */
+export async function assertNoLegacyUnfulfilledVoucherOrders(
+  db: Pick<Prisma.TransactionClient, 'clubVoucherOrder'>,
+  productId: number,
+  now: Date = new Date(),
+): Promise<void> {
+  const legacyCount = await db.clubVoucherOrder.count({
+    where: {
+      productId,
+      usage: 'space',
+      packageVersionId: null,
+      billingModeSnapshot: null,
+      OR: [{ packageVersion: null }, { packageVersion: 0 }],
+      AND: [
+        {
+          OR: [
+            { status: { in: ['unpaid', 'pending'] } },
+            {
+              status: 'used',
+              usedSessionId: null,
+              usedScanOrderId: null,
+            },
+          ],
+        },
+        {
+          // 已过期券读券/退款均不可用，不再阻塞商品转换
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+      ],
+    },
+  });
+  if (legacyCount > 0) {
+    throw new BadRequestException(
+      '该商品仍有缺少历史计费配置的未履约普通团购券，暂不能转为团购套餐；请等待已售券核销或退款完成后再转换',
+    );
+  }
+}
+
+/** 读取 PATCH 入参中的原始空间套餐字段（区分未传与显式传 null） */
+export function readRawSpacePackage(
+  dto: CreateMarketingProductDto | UpdateMarketingProductDto,
+): unknown {
+  return (dto as { spacePackage?: unknown }).spacePackage;
 }
 
 /** 修改内容/售价/成本/有效期/人数/名称等均需要生成新的不可变版本 */

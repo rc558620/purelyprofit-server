@@ -39,6 +39,12 @@ model ClubVoucherOrder {
   validDaysSnapshot          Int?                            @map("valid_days_snapshot")
   /// 冻结的定价依据快照（售价/划线价/成本价/折扣/积分抵扣等）
   pricingBasisSnapshot       Json?                           @map("pricing_basis_snapshot")
+  /// 购券时冻结的开台计费配置快照（普通空间券开台回填按此读取，不随商品后续转换/编辑变化）
+  billingModeSnapshot        String?                         @map("billing_mode_snapshot") @db.VarChar(20)
+  hourlyRateSnapshot         Int?                            @map("hourly_rate_snapshot")
+  countdownMinutesSnapshot   Int?                            @map("countdown_minutes_snapshot")
+  countdownPriceSnapshot     Int?                            @map("countdown_price_snapshot")
+  autoCheckoutSnapshot       Boolean?                        @map("auto_checkout_snapshot")
   /// 非餐饮空间套餐冻结的空间规则（普通券/餐饮券为空）
   spacePolicy                String?                         @map("space_policy") @db.VarChar(32)
   /// 空间套餐冻结的包含分钟数

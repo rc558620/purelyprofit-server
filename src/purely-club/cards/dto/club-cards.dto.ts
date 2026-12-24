@@ -110,6 +110,15 @@ export class ListClubCardsQueryDto {
   status?: ClubMemberCardListStatusValue;
 
   @ApiPropertyOptional({
+    enum: CLUB_CARD_KINDS,
+    description:
+      '卡类型筛选：monthly / quarterly / yearly / times；不传返回全部卡类型',
+  })
+  @IsOptional()
+  @IsIn(CLUB_CARD_KINDS, { message: 'kind 取值不合法' })
+  kind?: (typeof CLUB_CARD_KINDS)[number];
+
+  @ApiPropertyOptional({
     example: CLUB_CARD_LIST_DEFAULT_LIMIT,
     default: CLUB_CARD_LIST_DEFAULT_LIMIT,
     description: '每页条数',

@@ -58,3 +58,21 @@ export const readSortedRange = (
   stop: number,
 ): Promise<string[]> =>
   ops.observe('ZRANGE', () => ops.client.zrange(key, start, stop));
+
+/** 从 sorted set 移除指定成员，返回删除数量 */
+export const removeSortedMember = (
+  ops: RedisOpsContext,
+  key: string,
+  member: string,
+): Promise<number> => ops.observe('ZREM', () => ops.client.zrem(key, member));
+
+/** 按 score 区间删除成员（min/max 支持 '-inf' / '+inf'），返回删除数量 */
+export const removeSortedByScore = (
+  ops: RedisOpsContext,
+  key: string,
+  min: string | number,
+  max: string | number,
+): Promise<number> =>
+  ops.observe('ZREMRANGEBYSCORE', () =>
+    ops.client.zremrangebyscore(key, min, max),
+  );

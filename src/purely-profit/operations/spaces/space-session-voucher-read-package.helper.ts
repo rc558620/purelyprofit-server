@@ -1,5 +1,6 @@
 // 空间套餐读券：冻结快照回填、目标空间适用性、实物商品只读可履约检查、开台凭证签发
 import type { Prisma } from '@prisma/client';
+import { resolveAvailableStockMap } from '../../goods/inventory/inventory-stock.query';
 import {
   buildSpacePackageFeeDescription,
   resolveSpacePackagePolicyLabel,
@@ -127,7 +128,10 @@ const buildSpacePackageDto = (
 
 /** 实物商品只读可履约检查（不锁库存、不预占、不扣减） */
 const buildGoodsFeasibility = async (
-  db: Pick<Prisma.TransactionClient, 'product'>,
+  db: Pick<
+    Prisma.TransactionClient,
+    'product' | 'custodyOrder' | 'scanOrderingMenuProduct'
+  >,
   order: SpacePackageOrderRecord,
 ): Promise<SpaceSessionVoucherFeasibilityDto> => {
   const requirements = collectSpacePackageGoodsRequirements(
@@ -147,6 +151,11 @@ const buildGoodsFeasibility = async (
     },
   });
   const productMap = new Map(products.map((product) => [product.id, product]));
+  const availableStockMap = await resolveAvailableStockMap(
+    db,
+    order.storeId,
+    products,
+  );
   const issues: SpaceSessionVoucherIssueDto[] = [];
   for (const requirement of requirements) {
     const product = productMap.get(requirement.productId);
@@ -172,13 +181,15 @@ const buildGoodsFeasibility = async (
       });
       continue;
     }
-    if (product.stock < requirement.requiredQuantity) {
+    const availableStock =
+      availableStockMap.get(requirement.productId) ?? product.stock;
+    if (availableStock < requirement.requiredQuantity) {
       issues.push({
         kind: 'goods_stock_shortage',
-        message: `套餐商品「${requirement.productName}」库存不足：需要 ${requirement.requiredQuantity}，当前可用 ${product.stock}`,
+        message: `套餐商品「${requirement.productName}」库存不足：需要 ${requirement.requiredQuantity}，当前可用 ${availableStock}`,
         productId: String(requirement.productId),
         requiredQuantity: requirement.requiredQuantity,
-        availableStock: product.stock,
+        availableStock,
       });
     }
   }
@@ -259,7 +270,10 @@ const buildSpaceApplicability = async (
 
 /** 组装空间套餐读券所需的冻结回填、锁定计费、凭证与只读检查结果 */
 export const buildSpacePackageReadParts = async (
-  db: Pick<Prisma.TransactionClient, 'product' | 'space'>,
+  db: Pick<
+    Prisma.TransactionClient,
+    'product' | 'space' | 'custodyOrder' | 'scanOrderingMenuProduct'
+  >,
   params: {
     order: SpacePackageOrderRecord;
     spaceId?: number;

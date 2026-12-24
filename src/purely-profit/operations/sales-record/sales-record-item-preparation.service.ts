@@ -94,6 +94,16 @@ export interface CreateSalesRecordOptions {
   totalRevenueOverride?: number;
   /** 覆盖 SaleOrder.totalProfit（元），与 totalRevenueOverride 同理。 */
   totalProfitOverride?: number;
+  /**
+   * 覆盖本次销售单写入现场支付渠道财务流水的金额（元）。
+   * 空间结账按权威收款构成传入：现场应收 + 开台/续费阶段已收的非券款项；
+   * 券面、会员卡、储值余额等非现金抵扣不计入现金流水。
+   */
+  cashFlowAmountOverride?: number;
+  /** 会员卡抵扣台位费金额（分）：与销售单同事务直接落列，供收款事件拆分 */
+  cardDeductAmountCents?: number;
+  /** 储值余额抵扣金额（分）：与销售单同事务直接落列，供收款事件拆分 */
+  balancePaidAmountCents?: number;
   /** 扫码点餐订单的唯一来源关联，用于支付回调幂等。 */
   scanOrderId?: number;
   /** 纯利宝团购券核销单关联的购券订单 ID（仅券核销履约单传入） */

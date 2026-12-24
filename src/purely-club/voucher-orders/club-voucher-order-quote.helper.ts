@@ -19,6 +19,12 @@ export interface VoucherOrderQuoteVersionInput {
   personCount: number;
   usePoints: boolean;
   pricing: ClubVoucherPricing;
+  /** 开台计费配置（普通空间券权益随配置变化，必须绑定到报价凭证；未定义按 null 归一） */
+  billingMode?: string | null;
+  hourlyRate?: number | null;
+  countdownMinutes?: number | null;
+  countdownPrice?: number | null;
+  autoCheckout?: boolean | null;
 }
 
 /** 生成确定性报价凭证：任一绑定项变化都会得到不同结果 */
@@ -32,6 +38,11 @@ export const buildVoucherOrderQuoteVersion = ({
   personCount,
   usePoints,
   pricing,
+  billingMode,
+  hourlyRate,
+  countdownMinutes,
+  countdownPrice,
+  autoCheckout,
 }: VoucherOrderQuoteVersionInput): string => {
   const canonical = {
     storeId,
@@ -42,6 +53,11 @@ export const buildVoucherOrderQuoteVersion = ({
     quantity,
     personCount,
     usePoints,
+    billingMode: billingMode ?? null,
+    hourlyRate: hourlyRate ?? null,
+    countdownMinutes: countdownMinutes ?? null,
+    countdownPrice: countdownPrice ?? null,
+    autoCheckout: autoCheckout ?? null,
     originalAmountFen: pricing.originalAmountFen,
     discountAmountFen: pricing.discountAmountFen,
     paidAmountFen: pricing.paidAmountFen,

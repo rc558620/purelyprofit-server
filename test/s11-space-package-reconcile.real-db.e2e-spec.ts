@@ -186,17 +186,19 @@ describe('S12 空间套餐数据对账（真实库）', () => {
       '对账套餐（团购套餐）',
       '团购套餐已付',
     ]);
-    // 2) 现金流：平台套餐已付 198 + 现场未付手工加购 36；合计与营业额一致
+    // 2) 现金流：平台套餐已付 198；现场尾款 36 由储值余额抵扣，不是门店现场现金
+    //    现场现金流 + 余额收款构成 = 营业额
     const cashFlows = await prisma.financeCashFlowRecord.findMany({
       where: { saleOrderId },
       orderBy: { id: 'asc' },
     });
     expect(cashFlows.map((flow) => [flow.amount, flow.payment])).toEqual([
       [19800, 'platform'],
-      [3600, 'cash'],
     ]);
     const cashFlowTotal = cashFlows.reduce((sum, flow) => sum + flow.amount, 0);
-    expect(cashFlowTotal).toBe(persisted.totalRevenue);
+    expect(cashFlowTotal).toBe(
+      persisted.totalRevenue - persisted.balancePaidAmount,
+    );
 
     const now = Date.now();
     const rangeStart = now - 3_600_000;
@@ -347,7 +349,9 @@ describe('S12 空间套餐数据对账（真实库）', () => {
       paymentItems.map((item) => [item.method, item.amount]),
     );
     expect(paymentByMethod.get('groupon_voucher' as never)).toBe(198);
-    expect(paymentByMethod.get('cash' as never)).toBe(36);
+    // 余额支付现场尾款归入余额桶，不再按结账支付方式虚增现金
+    expect(paymentByMethod.get('balance' as never)).toBe(36);
+    expect(paymentByMethod.has('cash' as never)).toBe(false);
     expect(
       paymentItems.reduce((sum, item) => sum + item.amount, 0),
     ).toBeCloseTo(234, 2);

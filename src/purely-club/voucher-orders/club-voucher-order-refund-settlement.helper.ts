@@ -6,6 +6,7 @@
 import { BadRequestException, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService, TX_TIMEOUT_MEDIUM } from '../../prisma/prisma.service';
+import { isBalancePaymentChannel } from '../payments/club-payment-channels.constants';
 import {
   restorePointsAndStock,
   restoreVoucherBalance,
@@ -17,6 +18,36 @@ const logger = new Logger('ClubVoucherOrderRefundSettlement');
 
 /** 可退款状态：pending（待使用）与 used-未开台 */
 export const REFUNDABLE_STATUSES = ['pending', 'used'] as const;
+
+/** 测试模式（手动确认支付）落账交易号前缀：微信侧不存在真实交易 */
+const DEV_PAYMENT_TRANSACTION_PREFIX = 'dev-';
+
+/**
+ * 是否为无外部渠道出款的本地退款单：
+ * - 余额渠道：本地账户回补，不调微信；
+ * - 实付 0 元订单：从未向微信下单，不能发 0 分退款请求；
+ * - 测试模式手动确认支付订单（transactionId = dev-xxx）：微信侧没有真实交易，
+ *   若按微信渠道发起退款会被微信回 RESOURCE_NOT_EXISTS（订单不存在），
+ *   导致退款占位永远无法收敛。
+ */
+export function isLocalRefundOrder(order: {
+  paymentChannel: string;
+  paidAmountFen: number;
+  transactionId?: string | null;
+}): boolean {
+  return (
+    isBalancePaymentChannel(order.paymentChannel) ||
+    order.paidAmountFen <= 0 ||
+    order.transactionId?.startsWith(DEV_PAYMENT_TRANSACTION_PREFIX) === true
+  );
+}
+
+/** 本地退款单的退款渠道：余额记 balance，零元 / 测试单保留原微信支付方式口径 */
+export function resolveLocalRefundChannel(order: {
+  paymentChannel: string;
+}): 'balance' | 'wechat' {
+  return isBalancePaymentChannel(order.paymentChannel) ? 'balance' : 'wechat';
+}
 
 /**
  * 退款渠道明确 CLOSED 后是否可以释放占位。
@@ -193,9 +224,7 @@ export async function settleRefundTerminal(
       }
 
       await restorePointsAndStock(tx, order);
-      if (params.channel === 'balance') {
-        await restoreVoucherBalance(tx, order);
-      }
+      await restoreVoucherBalance(tx, order, params.channel);
     },
     { timeout: TX_TIMEOUT_MEDIUM },
   );

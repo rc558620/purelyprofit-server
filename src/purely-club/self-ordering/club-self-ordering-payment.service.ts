@@ -29,6 +29,7 @@ import { ClubScanOrderingMarketingCustomerService } from '../scan-ordering/club-
 import { ClubSelfOrderingPaymentNotifierService } from './club-self-ordering-payment-notifier.service';
 import { ClubSelfOrderingPaymentRepository } from './club-self-ordering-payment.repository';
 import { ClubSelfOrderingPaymentSettlementService } from './club-self-ordering-payment-settlement.service';
+import { SpaceSessionLivePreviewPublisherService } from '../../purely-profit/operations/spaces/space-session-live-preview-publisher.service';
 import {
   CLUB_CHANNEL_MARKETING_BALANCE,
   CLUB_CHANNEL_WECHAT_JSAPI,
@@ -64,6 +65,7 @@ export class ClubSelfOrderingPaymentService {
     private readonly settlementService: ClubSelfOrderingPaymentSettlementService,
     private readonly notifier: ClubSelfOrderingPaymentNotifierService,
     private readonly clubWechatOpenidService: ClubWechatOpenidService,
+    private readonly livePreviewPublisher: SpaceSessionLivePreviewPublisherService,
   ) {}
 
   /** 余额支付：扣减储值余额并落账 */
@@ -107,6 +109,12 @@ export class ClubSelfOrderingPaymentService {
         ),
     );
     if (settled) await this.notifier.broadcastOrderPaid(orderId);
+    if (settled) {
+      // 事务已提交：自助下单商品已入空间账单，推送最新实时预览
+      await this.livePreviewPublisher.publishForSession(order.sessionId, {
+        force: true,
+      });
+    }
 
     return this.paymentRepository.findOrderSummary(user, orderId);
   }
@@ -219,6 +227,12 @@ export class ClubSelfOrderingPaymentService {
         ),
     );
     if (settled) await this.notifier.broadcastOrderPaid(orderId);
+    if (settled) {
+      // 事务已提交：自助下单商品已入空间账单，推送最新实时预览
+      await this.livePreviewPublisher.publishForSession(order.sessionId, {
+        force: true,
+      });
+    }
 
     return this.paymentRepository.findOrderSummary(user, orderId);
   }
@@ -254,6 +268,7 @@ export class ClubSelfOrderingPaymentService {
     const { id: attemptId, orderId } = attempt;
 
     let settledNow = false;
+    let settledSessionId: number | null = null;
     await this.paymentLockService.withOrderLock(
       buildOrderLockKey(orderId),
       () =>
@@ -320,12 +335,19 @@ export class ClubSelfOrderingPaymentService {
               transactionId: params.transactionId,
             });
             settledNow = true;
+            settledSessionId = order.sessionId;
           },
           { timeout: TX_TIMEOUT_MEDIUM },
         ),
     );
 
     if (settledNow) await this.notifier.broadcastOrderPaid(orderId);
+    if (settledNow && settledSessionId !== null) {
+      // 事务已提交：自助下单商品已入空间账单，推送最新实时预览
+      await this.livePreviewPublisher.publishForSession(settledSessionId, {
+        force: true,
+      });
+    }
 
     return {
       orderNo: await this.paymentRepository.findOrderNo(orderId),

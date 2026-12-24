@@ -13,6 +13,8 @@ const buildHarness = (businessMode: string | null) => {
     .mockResolvedValue(businessMode === null ? null : { businessMode });
   const ensureCanAccess = jest.fn().mockResolvedValue(undefined);
   const join = jest.fn().mockResolvedValue(undefined);
+  const trackSpaceStorePresence = jest.fn().mockResolvedValue(undefined);
+  const clearSpaceStorePresence = jest.fn().mockResolvedValue(undefined);
   const subscriptionService = new ScanOrderingSubscriptionService(
     { store: { findUnique } } as unknown as PrismaService,
     {
@@ -22,6 +24,9 @@ const buildHarness = (businessMode: string | null) => {
       voucherOrderStoreRoom: jest.fn(
         (storeId: number) => `voucher-store:${storeId}`,
       ),
+      spaceStoreRoom: jest.fn((storeId: number) => `space-store:${storeId}`),
+      trackSpaceStorePresence,
+      clearSpaceStorePresence,
     } as unknown as ScanOrderingRealtimeService,
     {
       identityOf: jest.fn(() => ({
@@ -31,8 +36,23 @@ const buildHarness = (businessMode: string | null) => {
       toAuthenticatedUser: jest.fn(() => ({ id: 1 })),
     } as unknown as ScanOrderingSocketAuthService,
   );
-  const client = { id: 'socket-1', join } as unknown as Socket;
-  return { subscriptionService, ensureCanAccess, join, client };
+  const onceHandlers = new Map<string, () => void>();
+  const client = {
+    id: 'socket-1',
+    join,
+    once: jest.fn((event: string, handler: () => void) => {
+      onceHandlers.set(event, handler);
+    }),
+  } as unknown as Socket;
+  return {
+    subscriptionService,
+    ensureCanAccess,
+    join,
+    client,
+    onceHandlers,
+    trackSpaceStorePresence,
+    clearSpaceStorePresence,
+  };
 };
 
 describe('ScanOrderingSubscriptionService subscribeVoucherStore', () => {
@@ -80,5 +100,28 @@ describe('ScanOrderingSubscriptionService subscribeVoucherStore', () => {
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(ensureCanAccess).not.toHaveBeenCalled();
     expect(join).not.toHaveBeenCalled();
+  });
+});
+
+describe('ScanOrderingSubscriptionService subscribeSpaceStore 在线态', () => {
+  it('入房成功后记录门店在线态，断开连接时清理', async () => {
+    const {
+      subscriptionService,
+      client,
+      onceHandlers,
+      trackSpaceStorePresence,
+      clearSpaceStorePresence,
+    } = buildHarness('general');
+
+    const result = await subscriptionService.subscribeSpaceStore(client, {
+      storeId: 10,
+    });
+
+    expect(result).toEqual({ room: 'space-store:10', storeId: 10 });
+    expect(trackSpaceStorePresence).toHaveBeenCalledWith(10, 'socket-1');
+    expect(typeof onceHandlers.get('disconnect')).toBe('function');
+
+    onceHandlers.get('disconnect')?.();
+    expect(clearSpaceStorePresence).toHaveBeenCalledWith(10, 'socket-1');
   });
 });

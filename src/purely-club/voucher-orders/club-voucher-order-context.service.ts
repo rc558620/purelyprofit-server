@@ -68,6 +68,12 @@ export interface ClubVoucherOrderContext {
     packageSnapshot: ClubVoucherPackageSnapshot | null;
     /** 空间套餐版本快照（普通券/餐饮套餐为 null） */
     spacePackageSnapshot: ClubVoucherSpacePackageSnapshot | null;
+    /** 开台计费配置（普通空间券购券时写入订单计费快照） */
+    billingMode?: string;
+    hourlyRate?: number | null;
+    countdownMinutes?: number | null;
+    countdownPrice?: number | null;
+    autoCheckout?: boolean;
   };
 }
 
@@ -205,6 +211,11 @@ export class ClubVoucherOrderContextService {
           type: true,
           usage: true,
           packageVersion: true,
+          billingMode: true,
+          hourlyRate: true,
+          countdownMinutes: true,
+          countdownPrice: true,
+          autoCheckout: true,
           // 分类名快照：商家端查看订单页展示“类型（如小包/中包）”
           category: { select: { name: true } },
         },
@@ -318,6 +329,11 @@ export class ClubVoucherOrderContextService {
         packageKind,
         packageSnapshot,
         spacePackageSnapshot,
+        billingMode: product.billingMode,
+        hourlyRate: product.hourlyRate,
+        countdownMinutes: product.countdownMinutes,
+        countdownPrice: product.countdownPrice,
+        autoCheckout: product.autoCheckout,
       },
     };
   }

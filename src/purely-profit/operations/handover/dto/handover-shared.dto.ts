@@ -57,13 +57,25 @@ export class HandoverRevenueSummaryDto {
   pettyCache: number;
 }
 
+/** 交班支付汇总方式：真实支付方式 + 多资产核销合成方式（储值余额 / 会员卡抵扣） */
+export type HandoverPaymentMethodValue =
+  | SalesPaymentMethod
+  | 'groupon_voucher'
+  | 'balance'
+  | 'member_card';
+
 export class HandoverPaymentItemDto {
   @ApiProperty({
     description: '支付方式',
-    enum: [...Object.values(SalesPaymentMethod), 'groupon_voucher'],
+    enum: [
+      ...Object.values(SalesPaymentMethod),
+      'groupon_voucher',
+      'balance',
+      'member_card',
+    ],
     example: SalesPaymentMethod.wechat,
   })
-  method: SalesPaymentMethod | 'groupon_voucher';
+  method: HandoverPaymentMethodValue;
 
   @ApiProperty({ example: '微信', description: '支付方式中文标签' })
   label: string;

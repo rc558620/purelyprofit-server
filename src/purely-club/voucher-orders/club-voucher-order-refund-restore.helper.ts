@@ -65,8 +65,8 @@ export async function restorePointsAndStock(
 }
 
 /**
- * 余额退回：储值余额回补 + 累计消费/到店次数回退 + 回收结算时赠送的积分 + 等级重算，
- * 与 settleVoucherBalancePayment 完全对称。
+ * 余额/会员消费回补：储值余额退回（仅余额渠道）+ 累计消费/到店次数回退 + 回收结算时赠送的积分 + 等级重算，
+ * 与 settleVoucherOrderPayment 完全对称（全渠道统一消费流水与指标口径）。
  *
  * 说明：lastVisitAt 不回退。它是「最近一次消费发生的时间」这一既成事实记录，
  * 而 totalSpent / visitCount / 积分属于账目额度，取消消费后必须账面回滚。
@@ -74,23 +74,49 @@ export async function restorePointsAndStock(
 export async function restoreVoucherBalance(
   tx: Prisma.TransactionClient,
   order: RefundRestoreOrder,
+  channel: 'wechat' | 'balance' = 'balance',
 ): Promise<void> {
-  if (order.customerId === null || order.paidAmountFen <= 0) return;
+  if (order.customerId === null) return;
+
+  const isBalance = channel === 'balance';
+  const consumptionAmountFen = order.paidAmountFen + order.pointsDeductFen;
+
+  // 是否回滚会员消费指标：
+  // - 余额渠道：新旧链路都会记消费（历史流水可能没有 orderNo），一律回滚；
+  // - 非余额渠道：只有新链路写了带 orderNo 的消费流水才回滚，避免历史微信券
+  //   没有记过消费却在退款时倒扣会员指标。
+  let shouldRestoreConsumption = isBalance && consumptionAmountFen > 0;
+  if (!isBalance && consumptionAmountFen > 0) {
+    const consumption = await tx.marketingConsumption.findFirst({
+      where: { customerId: order.customerId, orderNo: order.orderNo },
+      select: { id: true },
+    });
+    shouldRestoreConsumption = consumption !== null;
+  }
+  if (!shouldRestoreConsumption && order.pointsAwarded <= 0) return;
 
   const customer = await tx.marketingCustomer.findFirst({
     where: { id: order.customerId, storeId: order.storeId, deletedAt: null },
     select: { id: true, points: true },
   });
-  // 找不到可回补的顾客档案时必须让退款事务回滚：
-  // 静默 return 会产出「订单已退款、储值余额没退回」的资金缺口，顾客无法自助发现。
+  // 找不到可回补的顾客档案时：
+  // - 余额渠道且仍有实付余额需退回：必须让退款事务回滚，否则出现「已退款、余额未退」；
+  // - 其余情况（仅指标/积分回收）记录告警后跳过，不阻塞资金退款。
   if (!customer) {
+    if (isBalance && order.paidAmountFen > 0) {
+      logger.error(
+        `团购券退款余额回补失败（顾客档案不存在或已删除）: orderNo=${order.orderNo}, ` +
+          `customerId=${order.customerId}, storeId=${order.storeId}, 应退=${order.paidAmountFen}分`,
+      );
+      throw new InternalServerErrorException(
+        '退款失败：顾客档案不存在或已删除，储值余额无法原路退回，请联系管理员处理',
+      );
+    }
     logger.error(
-      `团购券退款余额回补失败（顾客档案不存在或已删除）: orderNo=${order.orderNo}, ` +
-        `customerId=${order.customerId}, storeId=${order.storeId}, 应退=${order.paidAmountFen}分`,
+      `团购券退款消费回补跳过（顾客档案不存在或已删除）: orderNo=${order.orderNo}, ` +
+        `customerId=${order.customerId}, storeId=${order.storeId}`,
     );
-    throw new InternalServerErrorException(
-      '退款失败：顾客档案不存在或已删除，储值余额无法原路退回，请联系管理员处理',
-    );
+    return;
   }
 
   // 回收结算时赠送的积分（与 awardPointsForSettlement 对称）。
@@ -122,12 +148,12 @@ export async function restoreVoucherBalance(
     }
   }
 
+  if (!shouldRestoreConsumption) return;
+
   // 累计消费的回滚金额必须与消费流水 amount 同口径（含积分抵扣部分）。
   // 流水本身不冲减：marketing_consumptions 有 amount >= 0 的库级约束，
   // 且它是消费发生时的审计事实；展示侧的退款冲减由退款单据承担
   // （见 computeCustomerConsumptionStats）。
-  const refundAmountFen = order.paidAmountFen + order.pointsDeductFen;
-
   // 余额退回 + totalSpent/visitCount 回滚 + 等级重算一次原子完成：
   // 回滚用 SQL 侧 GREATEST(col - delta, 0)，并发退款不会互相覆盖成负值；
   // 等级按数据库回滚后的真实 totalSpent 重算，不再用本函数开头读到的旧值绝对赋值。
@@ -136,8 +162,8 @@ export async function restoreVoucherBalance(
   await applyCustomerMetrics(tx, {
     customerId: customer.id,
     storeId: order.storeId,
-    balanceDelta: order.paidAmountFen,
-    totalSpentDelta: -refundAmountFen,
+    balanceDelta: isBalance ? order.paidAmountFen : 0,
+    totalSpentDelta: -consumptionAmountFen,
     visitCountDelta: -1,
     touchLastVisitAt: false,
   });

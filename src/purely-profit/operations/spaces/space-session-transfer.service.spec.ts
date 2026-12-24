@@ -6,6 +6,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../../redis/invalidator';
 import { SpaceReservationsStateService } from './space-reservations-state.service';
 import { SpaceSessionTransferService } from './space-session-transfer.service';
+import { SpaceSessionLivePreviewPublisherService } from './space-session-live-preview-publisher.service';
 import { createSpaceSessionRecord } from './space-session.spec-helpers';
 
 describe('SpaceSessionTransferService', () => {
@@ -53,6 +54,11 @@ describe('SpaceSessionTransferService', () => {
 
   const cacheInvalidatorService = {
     invalidateSpacesReadCaches: jest.fn().mockResolvedValue(undefined),
+  };
+
+  const livePreviewPublisher = {
+    publishForSession: jest.fn().mockResolvedValue(undefined),
+    publishFromSessionRecord: jest.fn().mockResolvedValue(undefined),
   };
 
   const user: AuthenticatedUser = {
@@ -131,6 +137,10 @@ describe('SpaceSessionTransferService', () => {
         {
           provide: CacheInvalidatorService,
           useValue: cacheInvalidatorService,
+        },
+        {
+          provide: SpaceSessionLivePreviewPublisherService,
+          useValue: livePreviewPublisher,
         },
       ],
     }).compile();
@@ -232,6 +242,11 @@ describe('SpaceSessionTransferService', () => {
     ).toHaveBeenCalledWith(transaction, 7, false);
     expect(result.sourceSpaceStatus).toBe('reserved');
     expect(result.targetSpaceStatus).toBe('occupied');
+    // 换房事务提交后复用事务记录推送最新实时预览
+    expect(livePreviewPublisher.publishFromSessionRecord).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 5 }),
+      { force: true },
+    );
   });
 
   it('换房时若锁内发现目标空间已软删应阻止继续换房', async () => {
@@ -273,6 +288,9 @@ describe('SpaceSessionTransferService', () => {
     ).rejects.toThrow('目标空间不存在或已删除');
 
     expect(transaction.spaceSession.update).not.toHaveBeenCalled();
+    expect(
+      livePreviewPublisher.publishFromSessionRecord,
+    ).not.toHaveBeenCalled();
   });
 
   it('空间套餐换台：目标空间类型不在冻结适用范围内时拒绝', async () => {
@@ -298,6 +316,101 @@ describe('SpaceSessionTransferService', () => {
       service.transferSession(user, 5, { targetSpaceId: 11 }),
     ).rejects.toThrow('该团购券不适用于当前空间类型，无法开台');
     expect(prismaService.$transaction).not.toHaveBeenCalled();
+    expect(transaction.spaceSession.update).not.toHaveBeenCalled();
+  });
+
+  it('空间套餐换台：目标空间容量小于套餐人数时拒绝', async () => {
+    prismaService.spaceSession.findFirst.mockImplementation(
+      ({ where }: { where?: { id?: number } }) =>
+        Promise.resolve(
+          where?.id === 5
+            ? { ...sourceSession, voucherOrderId: 501, guestCount: null }
+            : null,
+        ),
+    );
+    prismaService.space.findFirst.mockResolvedValue({
+      id: 11,
+      storeId: 18,
+      name: 'A02',
+      typeId: 101,
+      capacity: 2,
+      enableDirtyRoom: false,
+      autoCheckout: false,
+    });
+    prismaService.clubVoucherOrder.findUnique.mockResolvedValue({
+      personCount: 4,
+      spacePackageSpaceTypes: [{ spaceTypeId: 101 }],
+    });
+
+    await expect(
+      service.transferSession(user, 5, { targetSpaceId: 11 }),
+    ).rejects.toThrow('目标空间容量不足');
+    expect(prismaService.$transaction).not.toHaveBeenCalled();
+    expect(transaction.spaceSession.update).not.toHaveBeenCalled();
+  });
+
+  it('普通会话换房：实际人数超过目标空间容量时拒绝', async () => {
+    prismaService.spaceSession.findFirst.mockImplementation(
+      ({ where }: { where?: { id?: number } }) =>
+        Promise.resolve(
+          where?.id === 5 ? { ...sourceSession, guestCount: 5 } : null,
+        ),
+    );
+    prismaService.space.findFirst.mockResolvedValue({
+      id: 11,
+      storeId: 18,
+      name: 'A02',
+      typeId: 101,
+      capacity: 4,
+      enableDirtyRoom: false,
+      autoCheckout: false,
+    });
+
+    await expect(
+      service.transferSession(user, 5, { targetSpaceId: 11 }),
+    ).rejects.toThrow('目标空间容量不足');
+    expect(prismaService.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('换房锁内复检目标空间容量变化后仍拒绝', async () => {
+    prismaService.spaceSession.findFirst.mockImplementation(
+      ({ where }: { where?: { id?: number } }) =>
+        Promise.resolve(
+          where?.id === 5 ? { ...sourceSession, guestCount: 3 } : null,
+        ),
+    );
+    // 事务外预检时目标容量足够
+    prismaService.space.findFirst.mockResolvedValue({
+      id: 11,
+      storeId: 18,
+      name: 'A02',
+      typeId: 101,
+      capacity: 6,
+      enableDirtyRoom: false,
+      autoCheckout: false,
+    });
+    transaction.spaceSession.findUnique.mockResolvedValueOnce({
+      ...sourceSession,
+      guestCount: 3,
+      space: {
+        ...sourceSession.space,
+        type: { id: 101, name: '台球桌' },
+      },
+    });
+    // 锁内复检时目标容量已被改为 2
+    transaction.space.findUnique.mockResolvedValue({
+      id: 11,
+      storeId: 18,
+      typeId: 101,
+      capacity: 2,
+      enableDirtyRoom: false,
+      autoCheckout: false,
+      deletedAt: null,
+    });
+
+    await expect(
+      service.transferSession(user, 5, { targetSpaceId: 11 }),
+    ).rejects.toThrow('目标空间容量不足');
     expect(transaction.spaceSession.update).not.toHaveBeenCalled();
   });
 

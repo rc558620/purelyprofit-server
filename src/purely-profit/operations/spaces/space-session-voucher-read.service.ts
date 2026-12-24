@@ -72,6 +72,8 @@ export class SpaceSessionVoucherReadService {
         where: { id: order.productId },
         select: {
           type: true,
+          usage: true,
+          packageVersion: true,
           billingMode: true,
           hourlyRate: true,
           countdownMinutes: true,
@@ -82,8 +84,23 @@ export class SpaceSessionVoucherReadService {
     ]);
 
     const balanceFen = customer?.balance ?? 0;
-    const billing =
-      product !== null && product.type === 'voucher'
+    const snapshotBilling =
+      order.billingModeSnapshot !== null &&
+      order.billingModeSnapshot !== undefined
+        ? {
+            billingMode: order.billingModeSnapshot,
+            hourlyRateFen: order.hourlyRateSnapshot,
+            countdownMinutes: order.countdownMinutesSnapshot,
+            countdownPriceFen: order.countdownPriceSnapshot,
+            autoCheckout: order.autoCheckoutSnapshot === true,
+          }
+        : undefined;
+    const isConvertedSpacePackage =
+      product !== null &&
+      product.usage === 'space' &&
+      (product.packageVersion ?? 0) > 0;
+    const fallbackBilling =
+      product !== null && product.type === 'voucher' && !isConvertedSpacePackage
         ? {
             billingMode: product.billingMode,
             hourlyRateFen: product.hourlyRate,
@@ -92,6 +109,9 @@ export class SpaceSessionVoucherReadService {
             autoCheckout: product.autoCheckout,
           }
         : undefined;
+    const missingHistoricalBilling =
+      snapshotBilling === undefined && isConvertedSpacePackage;
+    const billing = snapshotBilling ?? fallbackBilling;
 
     return {
       platform: order.platform,
@@ -108,6 +128,7 @@ export class SpaceSessionVoucherReadService {
       status: order.status,
       packageKind: 'none',
       billing,
+      ...(missingHistoricalBilling ? { billingMissing: true } : {}),
     };
   }
 

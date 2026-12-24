@@ -90,6 +90,8 @@ export {
   buildSpaceQrImagePattern,
   buildSpaceLivePreviewCacheKey,
   buildSpaceLivePreviewPattern,
+  buildSpaceLivePreviewBroadcastSnapshotKey,
+  buildSpaceStorePresenceKey,
 } from './keys/spaces.cache-keys';
 
 export {

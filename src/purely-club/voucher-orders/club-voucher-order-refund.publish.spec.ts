@@ -1,15 +1,17 @@
 // 退款发起即广播的回归用例：
 // 占位写入后必须立刻推 refunding，否则商家端会停在「未确认」且按钮可点，
 // 直到退款落终态才刷成「已退款」——这段窗口是真实可操作风险。
-jest.mock('./club-voucher-order-refund-settlement.helper', () => ({
-  claimRefundSlot: jest.fn(),
-  releaseRefundSlot: jest.fn(),
-  settleRefundTerminal: jest.fn(),
-  canReleaseRefundSlotAfterChannelClosed: (order: {
-    expiresAt?: Date | null;
-  }): boolean =>
-    order.expiresAt == null || order.expiresAt.getTime() > Date.now(),
-}));
+jest.mock('./club-voucher-order-refund-settlement.helper', () => {
+  const actual = jest.requireActual<
+    typeof import('./club-voucher-order-refund-settlement.helper')
+  >('./club-voucher-order-refund-settlement.helper');
+  return {
+    ...actual,
+    claimRefundSlot: jest.fn(),
+    releaseRefundSlot: jest.fn(),
+    settleRefundTerminal: jest.fn(),
+  };
+});
 
 import { BadRequestException } from '@nestjs/common';
 import { ClubVoucherOrderRefundService } from './club-voucher-order-refund.service';
@@ -175,6 +177,50 @@ describe('ClubVoucherOrderRefundService 退款发起广播', () => {
         paidAmountFen: 0,
         channel: 'wechat',
         slotClaimed: false,
+      }),
+    );
+  });
+
+  it('测试模式手动确认支付订单（dev- 交易号）退款直接本地落终态，不调用微信退款', async () => {
+    const { service, wechatRefundService } = buildService({
+      transactionId: 'dev-VC-1',
+    });
+
+    await service.refundVoucherOrder({ user: { id: 215 } } as never, 'VC-1');
+
+    expect(wechatRefundService.queryRefund).not.toHaveBeenCalled();
+    expect(wechatRefundService.requestRefund).not.toHaveBeenCalled();
+    expect(claimMock).not.toHaveBeenCalled();
+    expect(releaseMock).not.toHaveBeenCalled();
+    expect(settleMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 1 }),
+      expect.objectContaining({
+        orderId: 1,
+        channel: 'wechat',
+        slotClaimed: false,
+      }),
+    );
+  });
+
+  it('测试模式订单中断退款（已占位）直接本地补齐终态，不再查微信补发', async () => {
+    const { service, wechatRefundService } = buildService({
+      transactionId: 'dev-VC-1',
+      refundNo: 'RFVC-1',
+    });
+
+    await service.refundVoucherOrder({ user: { id: 215 } } as never, 'VC-1');
+
+    expect(wechatRefundService.queryRefund).not.toHaveBeenCalled();
+    expect(wechatRefundService.requestRefund).not.toHaveBeenCalled();
+    expect(releaseMock).not.toHaveBeenCalled();
+    expect(settleMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 1 }),
+      expect.objectContaining({
+        orderId: 1,
+        channel: 'wechat',
+        slotClaimed: true,
       }),
     );
   });

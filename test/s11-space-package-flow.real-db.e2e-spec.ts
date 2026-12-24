@@ -1185,16 +1185,20 @@ describe('S11 空间套餐真实库验收流程（01/02/03/04/05/10）', () => {
         where: { spaceSession: { id: sessionId } },
       }),
     ).toBe(1);
-    // 现金流：平台套餐已付 198 + 现场未付手工加购 36 按结账方式落账；
-    // 会员自助已付 24 元已在线支付，不重复计入本班现金流；余额只体现为收款构成
+    // 现金流：平台套餐已付 198 落 platform；现场未付手工加购 36 由余额支付，
+    // 不是门店现场现金流水。会员自助已付 24 元已在线支付，不重复计入本班现金流。
     const cashFlows = await prisma.financeCashFlowRecord.findMany({
       where: { storeId: env.storeId },
       orderBy: { id: 'asc' },
     });
     expect(cashFlows.map((flow) => [flow.amount, flow.payment])).toEqual([
       [19800, 'platform'],
-      [3600, 'cash'],
     ]);
+    expect(saleOrder.balancePaidAmount).toBe(3600);
+    expect(
+      cashFlows.reduce((sum, flow) => sum + flow.amount, 0) +
+        saleOrder.balancePaidAmount,
+    ).toBe(saleOrder.totalRevenue);
     // 小票快照：套餐已含 + 额外消费，合计 36
     expect(checkout.receiptSnapshot).toMatchObject({
       packagePaid: 198,

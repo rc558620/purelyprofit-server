@@ -11,7 +11,11 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { JwtService } from '@nestjs/jwt';
-import { Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import type { Namespace, Socket } from 'socket.io';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CommerceAccessService } from '../../purely-profit/commerce/commerce-access.service';
@@ -107,10 +111,20 @@ export class ServiceCallGateway implements OnGatewayConnection {
       );
       return { room, storeId: payload.storeId };
     } catch (error) {
-      this.logger.error(
-        `subscribe.service-call-store failed: socketId=${client.id}, userId=${identity.userId}, storeId=${payload.storeId}, membership=${JSON.stringify(identity.currentMembership)}, error=${error instanceof Error ? error.message : String(error)}`,
-        error instanceof Error ? error.stack : undefined,
-      );
+      const logLine = `subscribe.service-call-store failed: socketId=${client.id}, userId=${identity.userId}, storeId=${payload.storeId}, membership=${JSON.stringify(identity.currentMembership)}, error=${error instanceof Error ? error.message : String(error)}`;
+      // 权限不满足属于可预期的订阅边界拒绝（前端传错/缓存门店分叉），不是服务端未处理异常：
+      // 降级为 warn 且不输出堆栈，避免客户端重试时持续刷 ERROR 告警
+      if (
+        error instanceof ForbiddenException ||
+        error instanceof UnauthorizedException
+      ) {
+        this.logger.warn(logLine);
+      } else {
+        this.logger.error(
+          logLine,
+          error instanceof Error ? error.stack : undefined,
+        );
+      }
       throw error;
     }
   }

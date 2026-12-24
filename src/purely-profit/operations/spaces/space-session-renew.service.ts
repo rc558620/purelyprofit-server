@@ -30,6 +30,8 @@ import {
   SPACE_SESSION_PACKAGE_ERROR_CODE,
   spaceSessionPackageConflict,
 } from './space-session-package.errors';
+import { SpaceSessionLivePreviewPublisherService } from './space-session-live-preview-publisher.service';
+import type { LivePreviewSessionInput } from './space-session-live-preview.shared';
 
 const generateSpaceSessionRenewRecordId = (): string => `rn_${randomUUID()}`;
 
@@ -48,6 +50,7 @@ export class SpaceSessionRenewService {
     private readonly commerceAccessService: CommerceAccessService,
     private readonly redisLockService: RedisLockService,
     private readonly cacheInvalidatorService: CacheInvalidatorService,
+    private readonly livePreviewPublisher: SpaceSessionLivePreviewPublisherService,
   ) {}
 
   async renewSession(
@@ -269,6 +272,11 @@ export class SpaceSessionRenewService {
       // 续费改变看板活跃会话摘要（续费次数 / 倒计时到期时间）
       await this.cacheInvalidatorService.invalidateSpacesReadCaches(
         session.storeId,
+      );
+      // 续费事务已提交：复用事务内已读取的完整会话推送最新实时预览，避免二次查库
+      await this.livePreviewPublisher.publishFromSessionRecord(
+        result.updated as unknown as LivePreviewSessionInput,
+        { force: true },
       );
 
       return {

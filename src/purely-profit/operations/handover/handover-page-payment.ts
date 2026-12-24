@@ -1,7 +1,12 @@
-import { buildSpaceConsumptionPaymentIndex } from './handover-space-session-payment';
+import {
+  buildSpaceConsumptionPaymentBreakdown,
+  SYNTHETIC_PAYMENT_DISPLAY,
+  type SpaceConsumptionPaymentMethod,
+} from './handover-space-session-payment';
 import { Prisma, SalesPaymentMethod } from '@prisma/client';
 import { resolveSelfOrderPairing } from '../../commerce/sales-item-pairing.utils';
 import {
+  CARD_DEDUCTION_PRODUCT_NAME,
   isSpacePackageConsumptionItemName,
   PACKAGE_PAID_PRODUCT_NAME,
 } from '../../commerce/commerce.utils';
@@ -24,15 +29,21 @@ import {
 } from './handover.shared';
 import type { HandoverRecordListItemDto } from './dto/handover-records.dto';
 
-type PaymentBucketKey = SalesPaymentMethod | 'groupon_voucher';
+type PaymentBucketKey =
+  | SalesPaymentMethod
+  | 'groupon_voucher'
+  | Exclude<SpaceConsumptionPaymentMethod, SalesPaymentMethod>;
 
 export const mapPaymentItems = (
   items: readonly PaymentOrderItemSource[],
 ): HandoverPaymentItemDto[] => {
   const paymentAmountMap = new Map<PaymentBucketKey, number>();
-  // 空间会话消费行（台位费 / 追加点单）按实际付款来源分桶，
-  // 与交班明细展示（mapOrderItem）共用同一套判定，避免明细与汇总不一致。
-  const consumptionPaymentIndex = buildSpaceConsumptionPaymentIndex(items);
+  // 空间会话消费行（台位费 / 追加点单）按实际付款来源分桶：
+  // 汇总使用资金分段（单行被多笔资金覆盖时分别计入各自支付方式），
+  // 明细展示使用行级收款来源索引，两者共用同一套资金到账序列。
+  const paymentBreakdown = buildSpaceConsumptionPaymentBreakdown(items);
+  const consumptionPaymentIndex = paymentBreakdown.index;
+  const consumptionAllocations = paymentBreakdown.allocations;
   // 含空间消费行的订单：其预付款/续费抵扣行只是结算明细里的"已收款"标记，
   // 金额已随覆盖它的消费行整行计入，不能再单独累加一次（否则收款合计 > 营业额）。
   const allocatedOrderIds = new Set<number>();
@@ -68,6 +79,11 @@ export const mapPaymentItems = (
     ) {
       continue;
     }
+    // 会员卡抵扣行：仅作结账明细展示，实际金额已随被覆盖的消费行归入
+    // 「会员卡抵扣」桶，不能当普通商品再计一次收款
+    if (item.productName === CARD_DEDUCTION_PRODUCT_NAME) {
+      continue;
+    }
     const consumptionPayment = consumptionPaymentIndex.get(item.id);
     const isDeductionMarker =
       isPrepaidDeductionItem(item.productName) ||
@@ -82,6 +98,23 @@ export const mapPaymentItems = (
     const amountCents =
       rawAmountCents > 0 || isDeductionMarker ? Math.abs(rawAmountCents) : 0;
     if (amountCents <= 0) {
+      continue;
+    }
+
+    // 空间会话消费行：按覆盖该行的真实资金分段分桶（卡抵扣 / 余额 / 现金等）
+    const allocations = consumptionAllocations.get(item.id);
+    if (allocations && allocations.length > 0) {
+      for (const allocation of allocations) {
+        if (allocation.amountCents <= 0) continue;
+        const allocationBucketKey = allocation.source
+          .paymentMethod as PaymentBucketKey;
+        paymentAmountMap.set(
+          allocationBucketKey,
+          Money.fromDbCents(paymentAmountMap.get(allocationBucketKey) ?? 0)
+            .add(Money.fromDbCents(allocation.amountCents))
+            .toDbCents(),
+        );
+      }
       continue;
     }
 
@@ -113,9 +146,12 @@ export const mapPaymentItems = (
 
   return Array.from(paymentAmountMap.entries()).map(([method, amountCents]) => {
     const isGroupon = method === 'groupon_voucher';
+    const isSynthetic = method === 'balance' || method === 'member_card';
     const config = isGroupon
       ? GROUPON_VOUCHER_DISPLAY
-      : PAYMENT_METHOD_CONFIG[method as SalesPaymentMethod];
+      : isSynthetic
+        ? SYNTHETIC_PAYMENT_DISPLAY[method]
+        : PAYMENT_METHOD_CONFIG[method as SalesPaymentMethod];
     return {
       method,
       label: config.label,

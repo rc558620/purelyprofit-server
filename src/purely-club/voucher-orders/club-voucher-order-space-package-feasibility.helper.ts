@@ -2,6 +2,11 @@
 // 商品启停/删除/库存、适用空间类型与当前门店可用空间；开台核销时会再次严格校验并出库。
 import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { resolveAvailableStockMap } from '../../purely-profit/goods/inventory/inventory-stock.query';
+import {
+  checkGoodsSpecSelection,
+  type SpacePackageSpecGroupRecord,
+} from '../../purely-profit/marketing/marketing-space-package.validator';
 import {
   CLUB_VOUCHER_ERROR_CODE,
   clubVoucherError,
@@ -12,6 +17,7 @@ import type { ClubVoucherSpacePackageSnapshot } from './club-voucher-order-space
 export type SpacePackageFeasibilityIssueKind =
   | 'goods_unavailable'
   | 'goods_inactive'
+  | 'goods_spec_unavailable'
   | 'goods_stock_shortage'
   | 'space_type_missing'
   | 'space_unavailable';
@@ -27,7 +33,7 @@ export interface SpacePackageFeasibilityIssue {
 /** 空间套餐购券可履约性所需最小读模型 */
 export type SpacePackageFeasibilityDb = Pick<
   Prisma.TransactionClient,
-  'product' | 'spaceType' | 'space'
+  'product' | 'spaceType' | 'space' | 'custodyOrder' | 'scanOrderingMenuProduct'
 >;
 
 interface RequiredGoods {
@@ -113,12 +119,95 @@ const collectSpaceIssues = async (
   return issues;
 };
 
-/** 检查实物商品当前可售/可履约与库存缺口（购券时仅预检不预占） */
+/** 实物商品读侧最小规格结构（仅取购券复检所需字段） */
+interface FeasibilityGoodsProductRow {
+  id: number;
+  storeId: number;
+  name: string;
+  stock: number;
+  isActive: boolean;
+  deletedAt: Date | null;
+  scanOrderingMenuProducts?: Array<{
+    specGroups?: Array<{
+      id: number;
+      name: string;
+      selectionType: string;
+      minSelections: number;
+      maxSelections: number | null;
+      sortOrder: number;
+      isActive: boolean;
+      options: Array<{
+        id: number;
+        name: string;
+        extraPrice: number;
+        isDefault: boolean;
+        isActive: boolean;
+        sortOrder: number;
+      }>;
+    }>;
+  }>;
+}
+
+/** 将商品规格宿主映射为校验入参结构（无规格宿主返回空数组） */
+const mapFeasibilitySpecGroups = (
+  product: FeasibilityGoodsProductRow,
+): SpacePackageSpecGroupRecord[] =>
+  (product.scanOrderingMenuProducts?.[0]?.specGroups ?? []).map((group) => ({
+    id: group.id,
+    name: group.name,
+    selectionType: group.selectionType === 'multiple' ? 'multiple' : 'single',
+    minSelections: group.minSelections,
+    maxSelections: group.maxSelections,
+    sortOrder: group.sortOrder,
+    isActive: group.isActive,
+    options: group.options.map((option) => ({
+      id: option.id,
+      name: option.name,
+      extraPrice: option.extraPrice,
+      isDefault: option.isDefault,
+      isActive: option.isActive,
+      sortOrder: option.sortOrder,
+    })),
+  }));
+
+/** 复检冻结规格是否仍可售：商品停用/加新必选规格/停用已选规格均需拦截新购券 */
+const collectGoodsSpecIssues = (
+  product: FeasibilityGoodsProductRow,
+  snapshot: ClubVoucherSpacePackageSnapshot,
+  displayName: string,
+): SpacePackageFeasibilityIssue[] => {
+  const goodsLines = snapshot.lines.filter(
+    (line) => line.kind === 'goods' && line.productId === product.id,
+  );
+  if (goodsLines.length === 0) {
+    return [];
+  }
+  const specGroups = mapFeasibilitySpecGroups(product);
+  const issues: SpacePackageFeasibilityIssue[] = [];
+  for (const line of goodsLines) {
+    const checked = checkGoodsSpecSelection(
+      { name: product.name, specGroups },
+      line.specs.map((spec) => spec.specOptionId),
+    );
+    if (checked.ok) continue;
+    issues.push({
+      kind: 'goods_spec_unavailable',
+      message: `套餐商品「${displayName}」的规格已变化或停用，暂不可购买该套餐，请联系门店`,
+      productId: product.id,
+    });
+    break;
+  }
+  return issues;
+};
+
+/** 检查实物商品当前可售/可履约、规格有效性与库存缺口（购券时仅预检不预占） */
 const collectGoodsIssues = async (
   db: SpacePackageFeasibilityDb,
   storeId: number,
-  requiredGoods: RequiredGoods[],
+  snapshot: ClubVoucherSpacePackageSnapshot,
+  purchaseQuantity: number,
 ): Promise<SpacePackageFeasibilityIssue[]> => {
+  const requiredGoods = collectRequiredGoods(snapshot, purchaseQuantity);
   if (requiredGoods.length === 0) {
     return [];
   }
@@ -131,9 +220,44 @@ const collectGoodsIssues = async (
       stock: true,
       isActive: true,
       deletedAt: true,
+      scanOrderingMenuProducts: {
+        where: { deletedAt: null },
+        orderBy: [{ id: 'asc' }],
+        take: 1,
+        select: {
+          specGroups: {
+            orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+            select: {
+              id: true,
+              name: true,
+              selectionType: true,
+              minSelections: true,
+              maxSelections: true,
+              sortOrder: true,
+              isActive: true,
+              options: {
+                orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+                select: {
+                  id: true,
+                  name: true,
+                  extraPrice: true,
+                  isDefault: true,
+                  isActive: true,
+                  sortOrder: true,
+                },
+              },
+            },
+          },
+        },
+      },
     },
   });
   const productMap = new Map(products.map((product) => [product.id, product]));
+  const availableStockMap = await resolveAvailableStockMap(
+    db,
+    storeId,
+    products,
+  );
   const issues: SpacePackageFeasibilityIssue[] = [];
   for (const item of requiredGoods) {
     const product = productMap.get(item.productId);
@@ -156,13 +280,17 @@ const collectGoodsIssues = async (
       });
       continue;
     }
-    if (product.stock < item.requiredQuantity) {
+    const specIssues = collectGoodsSpecIssues(product, snapshot, displayName);
+    issues.push(...specIssues);
+    const availableStock =
+      availableStockMap.get(item.productId) ?? product.stock;
+    if (availableStock < item.requiredQuantity) {
       issues.push({
         kind: 'goods_stock_shortage',
         message: `套餐商品「${displayName}」库存不足，暂不可购买该套餐，请稍后重试或联系门店`,
         productId: item.productId,
         requiredQuantity: item.requiredQuantity,
-        availableStock: product.stock,
+        availableStock,
       });
     }
   }
@@ -176,9 +304,8 @@ export const collectSpacePackageFeasibilityIssues = async (
   snapshot: ClubVoucherSpacePackageSnapshot,
   purchaseQuantity: number,
 ): Promise<SpacePackageFeasibilityIssue[]> => {
-  const requiredGoods = collectRequiredGoods(snapshot, purchaseQuantity);
   const [goodsIssues, spaceIssues] = await Promise.all([
-    collectGoodsIssues(db, storeId, requiredGoods),
+    collectGoodsIssues(db, storeId, snapshot, purchaseQuantity),
     collectSpaceIssues(db, storeId, snapshot),
   ]);
   return [...goodsIssues, ...spaceIssues];

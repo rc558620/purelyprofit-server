@@ -270,6 +270,10 @@ const buildHarness = (order: ReturnType<typeof goodsOrder>) => {
   const cacheInvalidator = {
     invalidateSpacesReadCaches: jest.fn().mockResolvedValue(undefined),
   };
+  const livePreviewPublisher = {
+    publishForSession: jest.fn().mockResolvedValue(undefined),
+    publishFromSessionRecord: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new SpaceSessionOpenService(
     prisma as never,
     commerce as never,
@@ -279,6 +283,7 @@ const buildHarness = (order: ReturnType<typeof goodsOrder>) => {
     commission as never,
     downgrade as never,
     cacheInvalidator as never,
+    livePreviewPublisher as never,
   );
   return {
     service,
@@ -287,6 +292,7 @@ const buildHarness = (order: ReturnType<typeof goodsOrder>) => {
     commerce,
     realtime,
     cacheInvalidator,
+    livePreviewPublisher,
   };
 };
 

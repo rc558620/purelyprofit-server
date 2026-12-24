@@ -1,5 +1,6 @@
 // 团购券读取/开台校验回归：过期与退款占位必须在读取阶段就拦住，不能只依赖状态翻转
 import {
+  assertOrdinaryVoucherBillingConfirmed,
   assertVoucherReadable,
   bindVoucherOnOpen,
   VOUCHER_CATERING_SCAN_ONLY_MESSAGE,
@@ -46,6 +47,70 @@ function buildOrder(
     ...overrides,
   };
 }
+
+describe('assertOrdinaryVoucherBillingConfirmed', () => {
+  const convertedOrder = (overrides: Record<string, unknown> = {}) => ({
+    usage: 'space',
+    status: 'pending',
+    expiresAt: new Date(Date.now() + HOUR),
+    refundNo: null,
+    usedSessionId: null,
+    usedScanOrderId: null,
+    packageVersionId: null,
+    packageVersion: null,
+    billingModeSnapshot: null,
+    product: { usage: 'space', packageVersion: 2 },
+    ...overrides,
+  });
+
+  it('商品已转套餐且旧券无计费快照时，未人工确认拒绝开台', async () => {
+    const store = {
+      clubVoucherOrder: {
+        findFirst: jest.fn().mockResolvedValue(convertedOrder()),
+      },
+    };
+
+    await expect(
+      assertOrdinaryVoucherBillingConfirmed(store as never, {
+        storeId: 1,
+        voucherCode: 'VC-1',
+      }),
+    ).rejects.toThrow(
+      '该旧团购券缺少历史计费配置，请人工确认开台计费方式后再开台',
+    );
+    await expect(
+      assertOrdinaryVoucherBillingConfirmed(store as never, {
+        storeId: 1,
+        voucherCode: 'VC-1',
+        billingConfigConfirmed: true,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('有计费快照、未转套餐或已过期券不要求人工确认', async () => {
+    for (const order of [
+      convertedOrder({
+        billingModeSnapshot: 'timed',
+        hourlyRateSnapshot: 6000,
+      }),
+      convertedOrder({ product: { usage: 'space', packageVersion: 0 } }),
+      convertedOrder({ status: 'expired' }),
+      convertedOrder({ expiresAt: new Date(Date.now() - HOUR) }),
+    ]) {
+      const store = {
+        clubVoucherOrder: {
+          findFirst: jest.fn().mockResolvedValue(order),
+        },
+      };
+      await expect(
+        assertOrdinaryVoucherBillingConfirmed(store as never, {
+          storeId: 1,
+          voucherCode: 'VC-1',
+        }),
+      ).resolves.toBeUndefined();
+    }
+  });
+});
 
 describe('assertVoucherReadable', () => {
   it('有效期已过但状态仍为 pending（未被惰性翻转）时，读取即拒绝', async () => {

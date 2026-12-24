@@ -110,6 +110,8 @@ const buildHarness = (params: {
           { id: 11, storeId: 18, stock: 30, isActive: true, deletedAt: null },
         ]),
     },
+    custodyOrder: { groupBy: jest.fn().mockResolvedValue([]) },
+    scanOrderingMenuProduct: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const commerce = {
     resolveSingleStoreId: jest.fn().mockResolvedValue(18),
@@ -231,6 +233,98 @@ describe('SpaceSessionVoucherReadService（空间套餐）', () => {
     await expect(invalid.service.readVoucher(user, 'VC-PKG-1')).rejects.toThrow(
       '套餐内容信息缺失或异常，请联系门店处理',
     );
+  });
+
+  it('读券可履约按可用库存口径：扣除客存冻结量与扫码点餐预留量', async () => {
+    const { service, prisma } = buildHarness({});
+    prisma.custodyOrder.groupBy.mockResolvedValue([
+      { productId: 11, _sum: { remainingQty: 9 } },
+    ]);
+    prisma.scanOrderingMenuProduct.findMany.mockResolvedValue([
+      { productId: 11, reservedQuantity: 2 },
+    ]);
+
+    const result = await service.readVoucher(user, 'VC-PKG-1');
+
+    expect(result.feasibility).toEqual({
+      feasible: false,
+      issues: [
+        expect.objectContaining({
+          kind: 'goods_stock_shortage',
+          requiredQuantity: 20,
+          availableStock: 19,
+        }),
+      ],
+    });
+  });
+
+  it('普通空间券优先读取券单冻结计费配置，不随商品转换后配置变化', async () => {
+    const { service, prisma } = buildHarness({
+      order: buildOrder({
+        packageVersionId: null,
+        packageVersion: null,
+        packageName: null,
+        spacePolicy: null,
+        billingModeSnapshot: 'timed',
+        hourlyRateSnapshot: 6000,
+        countdownMinutesSnapshot: null,
+        countdownPriceSnapshot: null,
+        autoCheckoutSnapshot: false,
+      }),
+    });
+    prisma.marketingProduct.findUnique.mockResolvedValue({
+      type: 'voucher',
+      usage: 'space',
+      packageVersion: 2,
+      billingMode: 'items',
+      hourlyRate: null,
+      countdownMinutes: null,
+      countdownPrice: null,
+      autoCheckout: false,
+    });
+
+    const result = await service.readVoucher(user, 'VC-PKG-1');
+
+    expect(result.packageKind).toBe('none');
+    expect(result.billing).toEqual({
+      billingMode: 'timed',
+      hourlyRateFen: 6000,
+      countdownMinutes: null,
+      countdownPriceFen: null,
+      autoCheckout: false,
+    });
+  });
+
+  it('商品已转套餐且历史普通券无计费快照时标记 billingMissing 要求人工确认', async () => {
+    const { service, prisma } = buildHarness({
+      order: buildOrder({
+        packageVersionId: null,
+        packageVersion: null,
+        packageName: null,
+        spacePolicy: null,
+        billingModeSnapshot: null,
+        hourlyRateSnapshot: null,
+        countdownMinutesSnapshot: null,
+        countdownPriceSnapshot: null,
+        autoCheckoutSnapshot: null,
+      }),
+    });
+    prisma.marketingProduct.findUnique.mockResolvedValue({
+      type: 'voucher',
+      usage: 'space',
+      packageVersion: 2,
+      billingMode: 'items',
+      hourlyRate: null,
+      countdownMinutes: null,
+      countdownPrice: null,
+      autoCheckout: false,
+    });
+
+    const result = await service.readVoucher(user, 'VC-PKG-1');
+
+    expect(result.packageKind).toBe('none');
+    expect(result.billing).toBeUndefined();
+    expect(result.billingMissing).toBe(true);
   });
 
   it('普通空间券（无套餐版本）沿用原计费配置且 packageKind=none', async () => {

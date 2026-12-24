@@ -568,6 +568,71 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
     expect(clubWechatTransactionService.closeOrder).not.toHaveBeenCalled();
   });
 
+  it('预占库存时复核计费配置：商品改配后旧报价按报价变化拒绝', async () => {
+    idempotencyService.normalizeKey.mockReturnValue(null);
+    const billedPlan = {
+      ...draftPlan,
+      draft: {
+        ...draftPlan.draft,
+        context: {
+          ...draftPlan.draft.context,
+          product: {
+            ...draftPlan.draft.context.product,
+            billingMode: 'timed',
+            hourlyRate: 6000,
+            countdownMinutes: null,
+            countdownPrice: null,
+            autoCheckout: false,
+          },
+        },
+      },
+    };
+    jest.spyOn(draftService, 'prepare').mockResolvedValue(billedPlan as never);
+    const tx = {
+      clubVoucherOrder: {
+        create: jest.fn().mockResolvedValue({ id: 902 }),
+      },
+      marketingProduct: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findUnique: jest.fn().mockResolvedValue({
+          isActive: true,
+          packageVersion: 0,
+          price: 5000,
+          stock: 100,
+          billingMode: 'countdown',
+          hourlyRate: null,
+          countdownMinutes: 60,
+          countdownPrice: 5000,
+          autoCheckout: true,
+        }),
+      },
+    };
+    prisma.$transaction.mockImplementation(
+      async (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+    );
+
+    await expect(
+      service.createVoucherOrder(currentContext, dto),
+    ).rejects.toThrow('商品价格或套餐已变化');
+
+    expect(tx.marketingProduct.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        id: 21,
+        storeId: 11,
+        isActive: true,
+        price: 5000,
+        packageVersion: 0,
+        billingMode: 'timed',
+        hourlyRate: 6000,
+        countdownMinutes: null,
+        countdownPrice: null,
+        autoCheckout: false,
+        stock: { gte: 2 },
+      }),
+      data: { stock: { decrement: 2 } },
+    });
+  });
+
   it('微信预下单后库存预留失败时关闭已发起的微信预下单', async () => {
     idempotencyService.normalizeKey.mockReturnValue(null);
     jest.spyOn(draftService, 'prepare').mockResolvedValue({
@@ -882,7 +947,10 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
           unit: '瓶',
           categoryName: '啤酒',
           imageUrl: null,
+          specSignature: '',
           quantityPerPack: 20,
+          basePriceFen: 1200,
+          specExtraAmountFen: 0,
           unitPriceFen: 1200,
           unitCostFen: 600,
           serviceMinutes: null,
@@ -890,6 +958,7 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
           commissionServiceName: null,
           lineAmountFen: 24000,
           sortOrder: 0,
+          specs: [],
         },
         {
           kind: 'service' as const,
@@ -898,7 +967,10 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
           unit: '次',
           categoryName: null,
           imageUrl: null,
+          specSignature: '',
           quantityPerPack: 1,
+          basePriceFen: 6000,
+          specExtraAmountFen: 0,
           unitPriceFen: 6000,
           unitCostFen: null,
           serviceMinutes: 40,
@@ -906,6 +978,7 @@ describe('ClubVoucherOrderPaymentService 幂等', () => {
           commissionServiceName: '推拿提成',
           lineAmountFen: 6000,
           sortOrder: 1,
+          specs: [],
         },
       ],
     };

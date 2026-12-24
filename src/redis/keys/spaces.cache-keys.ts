@@ -188,3 +188,26 @@ export function buildSpaceLivePreviewCacheKey(
 export function buildSpaceLivePreviewPattern(storeId: number): string {
   return `profit:spaces:live-preview:store:${storeId}:*`;
 }
+
+/**
+ * 实时预览「上次广播快照」缓存键（分钟任务去重）。
+ *
+ * 存的是不含 asOf 的展示字段快照：分钟任务重新计算后与上次广播值相同则跳过，
+ * 避免同一金额在每个整分边界重复广播；TTL 只负责回收已结账会话的旧键。
+ */
+export function buildSpaceLivePreviewBroadcastSnapshotKey(
+  sessionId: number,
+): string {
+  return `profit:spaces:live-preview:broadcast:session:${sessionId}`;
+}
+
+/**
+ * 空间管理门店房间在线订阅态（分钟任务按需计算）。
+ *
+ * 单个 sorted set：member=`${storeId}:${socketId}`，score=过期时间戳（毫秒）。
+ * 入房时写入、断开时移除、心跳续期；读取时先按 score 清理过期成员再解析门店 ID，
+ * 全部门店主查询与读取都收敛为固定 1~2 次 Redis RTT。TTL 仅作为进程异常退出后的自愈兜底。
+ */
+export function buildSpaceStorePresenceKey(): string {
+  return 'profit:spaces:space-store-presence';
+}

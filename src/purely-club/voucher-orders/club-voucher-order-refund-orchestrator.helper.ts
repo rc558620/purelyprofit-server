@@ -11,7 +11,6 @@
 // 账目回补（积分 / 库存 / 余额 / 等级）在 club-voucher-order-refund-restore.helper.ts。
 import { BadRequestException, Logger } from '@nestjs/common';
 import type { ClubVoucherOrder } from '@prisma/client';
-import { isBalancePaymentChannel } from '../payments/club-payment-channels.constants';
 import {
   CLUB_VOUCHER_ERROR_CODE,
   clubVoucherError,
@@ -23,7 +22,9 @@ import {
 } from './club-voucher-orders.constants';
 import {
   canReleaseRefundSlotAfterChannelClosed,
+  isLocalRefundOrder,
   releaseRefundSlot,
+  resolveLocalRefundChannel,
   settleRefundTerminal,
 } from './club-voucher-order-refund-settlement.helper';
 import { assertVoucherRefundable } from './club-voucher-order-refund-eligibility.helper';
@@ -67,8 +68,8 @@ export async function runRefundSettlement(
 
   assertVoucherRefundable(order);
 
-  // 余额支付与实付 0 元订单没有远程出款，占位与终态可以合并在一个事务里，
-  // 失败即整体回滚（0 元微信订单绝不能向微信发 0 分退款请求）
+  // 余额支付、实付 0 元、测试模式手动确认支付订单没有微信侧真实交易，占位与终态
+  // 可以合成一个本地事务，失败即整体回滚（既不能向微信发 0 分退款，也不能把测试单当真实单退）
   if (isLocalRefundOrder(order)) {
     await settleLocalRefund(deps, run);
     return;
@@ -77,21 +78,7 @@ export async function runRefundSettlement(
   await startWechatRefund(deps, run);
 }
 
-/** 无外部渠道出款的退款：余额渠道或实付 0 元订单 */
-function isLocalRefundOrder(order: ClubVoucherOrder): boolean {
-  return (
-    isBalancePaymentChannel(order.paymentChannel) || order.paidAmountFen <= 0
-  );
-}
-
-/** 本地落终态渠道：余额渠道记 balance，零元微信订单保留微信支付方式口径 */
-function resolveLocalRefundChannel(
-  order: ClubVoucherOrder,
-): 'balance' | 'wechat' {
-  return isBalancePaymentChannel(order.paymentChannel) ? 'balance' : 'wechat';
-}
-
-/** 本地渠道：占位与终态合成一个事务（余额 / 零元订单） */
+/** 本地渠道：占位与终态合成一个事务（余额 / 零元 / 测试单） */
 async function settleLocalRefund(
   deps: RefundOrchestrationDeps,
   run: RefundRun,
@@ -124,7 +111,7 @@ async function resumeRefund(
     'refunding',
   );
 
-  // 余额 / 零元订单无外部出款，占位残留直接补齐终态即可；无需查微信/补发
+  // 余额 / 零元 / 测试模式订单无外部出款，占位残留直接补齐终态即可；无需查微信/补发
   const channel = resolveLocalRefundChannel(run.order);
   const localRefund = isLocalRefundOrder(run.order);
 

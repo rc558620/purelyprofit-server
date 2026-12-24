@@ -24,6 +24,7 @@ const order = {
   quantity: 1,
   paidAmountFen: 9900,
   paymentChannel: 'wechat',
+  pointsDeductFen: 0,
   pointsUsed: 0,
   customerId: 7,
   guestName: '张三',
@@ -88,12 +89,29 @@ describe('ClubVoucherOrderSettlementService 落账券码', () => {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     marketingCustomer: {
+      findFirst: jest.fn().mockResolvedValue({
+        id: order.customerId,
+        totalSpent: 0,
+        balance: 0,
+      }),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       update: jest.fn().mockResolvedValue({}),
     },
     marketingPointsRecord: { create: jest.fn() },
-    marketingConsumption: { create: jest.fn() },
-    $queryRaw: jest.fn(),
+    marketingConsumption: { create: jest.fn(), findFirst: jest.fn() },
+    marketingMemberLevelSetting: {
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
+    marketingPromotion: { findFirst: jest.fn().mockResolvedValue(null) },
+    $queryRaw: jest.fn().mockResolvedValue([
+      {
+        total_spent: 0,
+        visit_count: 0,
+        balance: 0,
+        points: 0,
+        tier: 'regular',
+      },
+    ]),
   });
 
   const realtimeService = {
@@ -312,6 +330,92 @@ describe('ClubVoucherOrderSettlementService 落账券码', () => {
       data: { points: { decrement: 100 } },
     });
     expect(tx.marketingPointsRecord.create).toHaveBeenCalled();
+  });
+
+  it('微信支付落账同样写会员消费流水与消费指标（全渠道统一口径）', async () => {
+    const tx = buildTx();
+    const prisma = {
+      clubVoucherOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+
+    await buildService(prisma).completePayment(order.id, 9900);
+
+    expect(tx.marketingConsumption.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        storeId: order.storeId,
+        customerId: order.customerId,
+        amount: 9900,
+        balancePaid: 0,
+        payType: 'wechat',
+        orderNo: order.orderNo,
+      }),
+    });
+    // applyCustomerMetrics 通过 update marketing_customers ... RETURNING 原子更新指标
+    expect(tx.$queryRaw).toHaveBeenCalled();
+  });
+
+  it('积分全抵零元支付同样记会员消费（金额含积分抵扣）且不重复扣积分', async () => {
+    const zeroPayOrder = {
+      ...order,
+      paidAmountFen: 0,
+      pointsDeductFen: 9900,
+      pointsUsed: 100,
+      pointsReservedAt: new Date('2026-11-29T00:00:00.000Z'),
+    };
+    const tx = buildTx();
+    tx.clubVoucherOrder.findUnique.mockResolvedValue(zeroPayOrder);
+    const prisma = {
+      clubVoucherOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+
+    await buildService(prisma).completePayment(zeroPayOrder.id, 0);
+
+    expect(tx.marketingConsumption.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        amount: 9900,
+        balancePaid: 0,
+        pointsDeducted: 9900,
+        actualPointsDeducted: 100,
+        payType: 'wechat',
+        orderNo: order.orderNo,
+      }),
+    });
+    expect(tx.marketingPointsRecord.create).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).toHaveBeenCalled();
+  });
+
+  it('余额支付落账：统一写消费流水 + 扣余额并同步会员指标', async () => {
+    const balanceOrder = {
+      ...order,
+      paymentChannel: 'balance',
+      paidAmountFen: 5000,
+      pointsDeductFen: 0,
+    };
+    const tx = buildTx();
+    tx.clubVoucherOrder.findUnique.mockResolvedValue(balanceOrder);
+    tx.marketingCustomer.findFirst.mockResolvedValue({
+      id: order.customerId,
+      totalSpent: 0,
+      balance: 10000,
+    });
+    const prisma = {
+      clubVoucherOrder: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn((fn: (client: unknown) => unknown) => fn(tx)),
+    };
+
+    await buildService(prisma).completePayment(balanceOrder.id, 5000);
+
+    expect(tx.marketingConsumption.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        amount: 5000,
+        balancePaid: 5000,
+        payType: 'balance',
+        orderNo: order.orderNo,
+      }),
+    });
+    expect(tx.$queryRaw).toHaveBeenCalled();
   });
 
   it('落账后先广播商家新单与 C 端状态，缓存失效失败也不影响广播', async () => {

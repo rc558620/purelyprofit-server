@@ -11,7 +11,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { ClubVoucherOrder } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { isBalancePaymentChannel } from '../payments/club-payment-channels.constants';
 import {
   ClubWechatRefundService,
   type WechatRefundResult,
@@ -25,7 +24,9 @@ import { CLUB_VOUCHER_REFUND_PROCESSING_MESSAGE } from './club-voucher-orders.co
 import {
   REFUNDABLE_STATUSES,
   canReleaseRefundSlotAfterChannelClosed,
+  isLocalRefundOrder,
   releaseRefundSlot,
+  resolveLocalRefundChannel,
   settleRefundTerminal,
 } from './club-voucher-order-refund-settlement.helper';
 import {
@@ -102,11 +103,9 @@ export class ClubVoucherRefundConvergenceService {
     const refundNo = order.refundNo;
     // 余额退款占位来自过期撤销关单事务：进程重启后必须继续落账回补余额，
     // 不能按「无外部渠道」当作历史脏数据释放（否则过期券作废且余额未退）。
-    // 实付 0 元订单同样没有微信出款，直接本地落终态回补积分/库存，避免发 0 分退款请求。
-    if (
-      isBalancePaymentChannel(order.paymentChannel) ||
-      order.paidAmountFen <= 0
-    ) {
+    // 实付 0 元订单与测试模式手动确认支付订单（dev- 交易号）在微信侧没有真实交易，
+    // 直接本地落终态回补积分/库存，避免向微信发 0 分退款或「订单不存在」卡死占位。
+    if (isLocalRefundOrder(order)) {
       return this.settleInterruptedOrder(order, refundNo);
     }
 
@@ -308,9 +307,7 @@ export class ClubVoucherRefundConvergenceService {
         orderId: order.id,
         orderNo: order.orderNo,
         paidAmountFen: order.paidAmountFen,
-        channel: isBalancePaymentChannel(order.paymentChannel)
-          ? 'balance'
-          : 'wechat',
+        channel: resolveLocalRefundChannel(order),
         refundNo,
         slotClaimed: true,
         conflict: clubVoucherError(

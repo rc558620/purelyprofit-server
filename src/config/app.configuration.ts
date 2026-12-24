@@ -38,6 +38,8 @@ export interface AppConfig {
   spaceAutoCheckoutEnabled: boolean;
   spaceAutoCheckoutIntervalMs: number;
   spaceAutoCheckoutInitialDelayMs: number;
+  spaceLivePreviewEnabled: boolean;
+  spaceLivePreviewIntervalMs: number;
   businessEventLogEnabled: boolean;
   clientErrorLogEnabled: boolean;
   clientErrorStackMaxLength: number;
@@ -190,6 +192,12 @@ export function resolveAppConfig(): AppConfig {
     spaceAutoCheckoutInitialDelayMs: parseIntValue(
       process.env.APP_SPACE_AUTO_CHECKOUT_INITIAL_DELAY_MS,
       10000,
+    ),
+    spaceLivePreviewEnabled:
+      (process.env.APP_SPACE_LIVE_PREVIEW_ENABLED ?? 'true') === 'true',
+    spaceLivePreviewIntervalMs: parseIntValue(
+      process.env.APP_SPACE_LIVE_PREVIEW_INTERVAL_MS,
+      30000,
     ),
     businessEventLogEnabled:
       (process.env.APP_BUSINESS_EVENT_LOG_ENABLED ?? 'true') === 'true',

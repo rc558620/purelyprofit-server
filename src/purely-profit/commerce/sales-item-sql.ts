@@ -8,6 +8,7 @@
 // 所有看板/统计/报表 SQL 必须复用本文件片段，避免各写一套 WHERE 导致口径漂移。
 import { Prisma } from '@prisma/client';
 import {
+  CARD_DEDUCTION_PRODUCT_NAME,
   PACKAGE_PAID_PRODUCT_NAME,
   PREPAID_DEDUCTION_PRODUCT_NAME,
   RENEW_DEDUCTION_PRODUCT_NAME,
@@ -27,7 +28,8 @@ export const SALES_ITEM_EXCLUDED_WHERE_SQL = Prisma.sql`
     '预付抵扣',
     ${RENEW_DEDUCTION_PRODUCT_NAME},
     ${SELF_ORDER_DEDUCTION_PRODUCT_NAME},
-    ${PACKAGE_PAID_PRODUCT_NAME}
+    ${PACKAGE_PAID_PRODUCT_NAME},
+    ${CARD_DEDUCTION_PRODUCT_NAME}
   )
 `;
 
