@@ -50,7 +50,7 @@ export class SalesRecordResponseDto {
   @ApiPropertyOptional({
     type: Array,
     description:
-      '实付金额的收款/退款事件明细：团购券单 = 券抵台位费 + 超时台位费 + 点单；空间套餐单 = 套餐已付（开台券）+ 现场加购/超时结账补差；其余订单 = 开台券 或 开台预付（prepaid）+ 续费（按支付方式合并）+ 结账补差 或 退款；Σ收款 − Σ退款 = payableAmount',
+      '实付金额的收款/退款事件明细：团购券单 = 券抵台位费 + 超时台位费 + 点单；空间套餐单 = 套餐已付（开台券）+ 现场加购/超时结账补差；其余订单 = 开台券 或 开台预付（prepaid）+ 续费（按支付方式合并）+ 结账补差 或 退款；Σ收款 − Σ退款 = payableAmount。method 除订单支付方式外，资产核销场景使用合成值 member_card（会员卡抵扣）/ balance（储值余额）',
   })
   paymentEvents?: Array<{
     kind:
@@ -60,6 +60,7 @@ export class SalesRecordResponseDto {
       | 'checkout_due'
       | 'checkout_refund'
       | 'voucher_table_fee';
+    /** 支付方式；资产核销合成值：member_card=会员卡抵扣 / balance=储值余额 */
     method: string;
     platform?: string;
     amount: number;

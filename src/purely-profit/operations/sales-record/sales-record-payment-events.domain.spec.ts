@@ -189,7 +189,12 @@ describe('buildSalesRecordPaymentEvents 空间套餐', () => {
     );
 
     expect(events).toEqual([
-      { kind: 'checkout_due', method: 'card', amount: 25, direction: 'in' },
+      {
+        kind: 'checkout_due',
+        method: 'member_card',
+        amount: 25,
+        direction: 'in',
+      },
       { kind: 'checkout_due', method: 'balance', amount: 10, direction: 'in' },
       { kind: 'checkout_due', method: 'cash', amount: 50, direction: 'in' },
     ]);

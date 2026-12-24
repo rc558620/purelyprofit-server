@@ -26,6 +26,12 @@ interface PackageSessionSource {
 /** 纯利宝（purelyClub）团购券平台标识：套餐券购券来源 */
 const PACKAGE_VOUCHER_PLATFORM = 'chunlibao';
 
+/**
+ * 会员卡抵扣台位费的合成支付方式。
+ * 不属于订单支付方式枚举（cash/wechat/card 等刷卡），否则销售记录会误显示为「刷卡」。
+ */
+const MEMBER_CARD_PAYMENT_METHOD = 'member_card';
+
 /** 是否为空间套餐会话（普通券/无券会话冻结字段均为空） */
 export function isPackageSessionOrder(order: PackageSessionSource): boolean {
   const session = order.spaceSession;
@@ -148,7 +154,7 @@ function appendCheckoutAssetEvents(
     const cardMoney = Money.fromDbCents(cardFen);
     events.push({
       kind: 'checkout_due',
-      method: 'card',
+      method: MEMBER_CARD_PAYMENT_METHOD,
       amount: cardMoney.toOutputYuan(),
       direction: 'in',
     });
