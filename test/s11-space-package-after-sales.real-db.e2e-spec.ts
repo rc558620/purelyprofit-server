@@ -325,14 +325,14 @@ describe('S11 空间套餐真实库验收：支付与售后（09）', () => {
     expect(verifiedAgain.verifyAt).toBe(verified.verifyAt);
     expect(events.filter((event) => event.status === 'used')).toHaveLength(1);
 
-    // C 端详情：已核销待商家开台
+    // C 端详情：已核销待商家录单
     const detailBefore = await queryService.getVoucherOrderDetail(
       ctx,
       order.orderNo,
     );
     expect(detailBefore).toMatchObject({
       status: 'used',
-      statusLabel: '已核销，待商家开台',
+      statusLabel: '已核销 · 待商家录单',
       packageKind: 'space_fixed',
       verifyAt: expect.any(String),
     });

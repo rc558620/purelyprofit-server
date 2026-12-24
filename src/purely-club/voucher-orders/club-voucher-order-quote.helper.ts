@@ -86,15 +86,22 @@ export const buildVoucherOrderQuoteVersion = ({
 /**
  * 校验前端回传的报价凭证与当前实时算价一致。
  * 缺失或不一致都按「报价已变化」拒绝，拦截预下单与订单落库。
+ *
+ * required=false 仅用于普通券（非套餐券）兼容旧版客户端：旧客户端不会回传
+ * quoteVersion，空值放行；一旦回传了非空值仍按实时算价校验一致。
  */
 export const assertVoucherOrderQuoteVersion = (
   provided: string | undefined,
   expected: string | undefined,
+  options?: { required?: boolean },
 ): void => {
   if (expected === undefined) {
     return;
   }
   const normalized = provided?.trim() ?? '';
+  if (normalized === '' && options?.required === false) {
+    return;
+  }
   if (normalized === '' || normalized !== expected) {
     throw new BadRequestException(
       clubVoucherError(

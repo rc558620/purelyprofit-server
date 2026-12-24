@@ -84,9 +84,15 @@ export class ClubVoucherOrderPaymentService {
     }
 
     const plan = await this.draftService.prepare(currentContext, dto);
-    // prepare 已校验一次；这里对真实草稿再兜底校验（未携带 quoteVersion 的旧草稿直接拒绝）
+    // prepare 已校验一次；这里对真实草稿再兜底校验（套餐券未携带 quoteVersion 的旧草稿直接拒绝）
     if (plan.draft.quoteVersion !== undefined) {
-      assertVoucherOrderQuoteVersion(dto.quoteVersion, plan.draft.quoteVersion);
+      assertVoucherOrderQuoteVersion(
+        dto.quoteVersion,
+        plan.draft.quoteVersion,
+        {
+          required: plan.draft.quoteVersionRequired !== false,
+        },
+      );
     }
 
     // 并发双击：同一幂等键只允许一笔真正落库

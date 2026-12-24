@@ -263,7 +263,7 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
     });
   });
 
-  it('顾客自核销未履约：餐饮显示「已核销，待商家录单」，空间显示「已核销，待商家开台」，已绑会话显示「已开台使用」', async () => {
+  it('顾客自核销未履约：餐饮与空间统一显示「已核销 · 待商家录单」，已绑会话显示「已开台使用」', async () => {
     const catering = buildRow(13, {
       status: 'used',
       usage: 'scan_ordering',
@@ -301,11 +301,11 @@ describe('ClubVoucherOrderQueryService · keyset 分页', () => {
 
     expect(result.items[0]).toMatchObject({
       status: 'used',
-      statusLabel: '已核销，待商家录单',
+      statusLabel: '已核销 · 待商家录单',
     });
     expect(result.items[1]).toMatchObject({
       status: 'used',
-      statusLabel: '已核销，待商家开台',
+      statusLabel: '已核销 · 待商家录单',
     });
     expect(result.items[2]).toMatchObject({
       status: 'used',

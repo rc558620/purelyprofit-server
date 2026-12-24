@@ -107,4 +107,22 @@ describe('buildVoucherOrderQuoteVersion 计费配置绑定', () => {
       );
     }
   });
+
+  it('普通券未回传报价凭证时兼容旧客户端放行；传入不一致仍拒绝', () => {
+    const current = buildVoucherOrderQuoteVersion(buildInput());
+
+    expect(() =>
+      assertVoucherOrderQuoteVersion(undefined, current, { required: false }),
+    ).not.toThrow();
+    expect(() =>
+      assertVoucherOrderQuoteVersion('', current, { required: false }),
+    ).not.toThrow();
+    expect(() =>
+      assertVoucherOrderQuoteVersion('v1:stale', current, { required: false }),
+    ).toThrow(/商品价格或套餐已变化/);
+    // 默认（套餐券）保持强制校验
+    expect(() => assertVoucherOrderQuoteVersion(undefined, current)).toThrow(
+      /商品价格或套餐已变化/,
+    );
+  });
 });

@@ -1,6 +1,7 @@
 // 团购券订单聚合服务：对外编排创建/列表/详情/核销/退款/支付确认
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { Money } from '../../shared/money.utils';
+import { assertExpandedPackageWithinManualEntryLimits } from '../../purely-profit/marketing/marketing-package.validator';
 import { ClubOrderPreviewBreakdownService } from '../orders/club-order-preview-breakdown.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
 import { ClubVoucherOrderContextService } from './club-voucher-order-context.service';
@@ -10,6 +11,11 @@ import { ClubVoucherOrderRefundService } from './club-voucher-order-refund.servi
 import { ClubVoucherOrderVerifyService } from './club-voucher-order-verify.service';
 import { ClubVoucherOrderWechatVerifyService } from './club-voucher-order-wechat-verify.service';
 import { buildVoucherOrderQuoteVersion } from './club-voucher-order-quote.helper';
+import {
+  CLUB_VOUCHER_ERROR_CODE,
+  clubVoucherError,
+} from './club-voucher-orders.errors';
+import { CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE } from './club-voucher-orders.constants';
 import type {
   ClubVoucherOrderDetailDto,
   ClubVoucherOrderListResponseDto,
@@ -43,13 +49,32 @@ export class ClubVoucherOrdersService {
     );
     const quantity = dto.quantity ?? 1;
     const personCount = dto.personCount ?? context.product.personCount ?? 1;
+    const packageSnapshot = context.product.packageSnapshot ?? null;
+    const spacePackageSnapshot = context.product.spacePackageSnapshot ?? null;
     // 空间套餐：报价前校验限购份数与当前门店可履约性（只读预检，不预占实物库存）
-    await this.contextService.assertSpacePackageOrderable(context, quantity);
+    if (spacePackageSnapshot) {
+      await this.contextService.assertSpacePackageOrderable(context, quantity);
+    } else if (packageSnapshot) {
+      // 与建单同一口径：按购买份数展开后不能超过手录单行数/单行数量上限
+      assertExpandedPackageWithinManualEntryLimits(
+        packageSnapshot.items,
+        quantity,
+      );
+    }
     const pricing = await this.contextService.resolvePricing(
       context,
       quantity,
       dto.usePoints === true,
     );
+    // 与建单同一口径：库存不足时预览也直接拒绝，避免预览通过后建单失败
+    if (context.product.stock < quantity) {
+      throw new BadRequestException(
+        clubVoucherError(
+          CLUB_VOUCHER_ERROR_CODE.RULE_STOCK_NOT_ENOUGH,
+          CLUB_VOUCHER_STOCK_NOT_ENOUGH_MESSAGE,
+        ),
+      );
+    }
     // 优惠拆解展示行：与服务商品 preview 同口径（会员售价/等级折扣划线/活动折扣/满减/小计）
     const breakdownItems = this.breakdownService.build({
       memberBaselineFen: pricing.memberAmountFen,

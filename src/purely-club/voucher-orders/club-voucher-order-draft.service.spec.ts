@@ -462,4 +462,38 @@ describe('ClubVoucherOrderDraftService 预下单收款主体', () => {
       } as unknown as CreateClubVoucherOrderDto),
     ).resolves.toBeDefined();
   });
+
+  it('普通券旧客户端未回传报价凭证时兼容放行；套餐券仍需强制回传', async () => {
+    stubDraft({
+      quoteVersion: 'v1:current',
+      quoteVersionRequired: false,
+      paymentMethod: 'balance',
+      pricing: {
+        paidAmountFen: 8800,
+      } as VoucherOrderDraftPreparation['pricing'],
+    } as Partial<VoucherOrderDraftPreparation>);
+
+    await expect(
+      service.prepare(currentContext, {
+        ...dto,
+        paymentMethod: 'balance',
+      } as unknown as CreateClubVoucherOrderDto),
+    ).resolves.toBeDefined();
+
+    stubDraft({
+      quoteVersion: 'v1:current',
+      quoteVersionRequired: true,
+      paymentMethod: 'balance',
+      pricing: {
+        paidAmountFen: 8800,
+      } as VoucherOrderDraftPreparation['pricing'],
+    } as Partial<VoucherOrderDraftPreparation>);
+
+    await expect(
+      service.prepare(currentContext, {
+        ...dto,
+        paymentMethod: 'balance',
+      } as unknown as CreateClubVoucherOrderDto),
+    ).rejects.toThrow('商品价格或套餐已变化');
+  });
 });

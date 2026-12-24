@@ -433,12 +433,14 @@ export class ClubVoucherOrderContextService {
       usePoints,
     );
     const paidAmountFen = Math.max(afterReduceTotalFen - pointsDeductFen, 0);
+    const originalAmountFen =
+      (context.product.originalPrice ?? context.product.price) * quantity;
 
     return {
-      originalAmountFen:
-        (context.product.originalPrice ?? context.product.price) * quantity,
-      discountAmountFen:
-        pricing.discountAmountFen * quantity + orderReduceFen + pointsDeductFen,
+      originalAmountFen,
+      // 统一为「原价 - 实付」完整优惠口径，与建单落库保持同一事实
+      // （会员等级折扣胜出时不再沿用活动折扣口径导致回传值与实付差额矛盾）
+      discountAmountFen: Math.max(originalAmountFen - paidAmountFen, 0),
       paidAmountFen,
       pointsDeductFen,
       pointsUsed,

@@ -63,6 +63,8 @@ export interface VoucherOrderDraftPreparation {
   pricingBasisSnapshot?: Prisma.InputJsonValue | null;
   /** 绑定套餐版本、份数、实付的报价凭证 */
   quoteVersion: string;
+  /** 是否强制要求回传报价凭证（套餐券强制；普通券兼容旧版客户端可缺省） */
+  quoteVersionRequired?: boolean;
 }
 
 /** 支付发起结果：仅微信渠道会产出 JSAPI 参数 */
@@ -103,7 +105,9 @@ export class ClubVoucherOrderDraftService {
   ): Promise<VoucherOrderDraftPlan> {
     const draft = await this.buildDraft(currentContext, dto);
     // 报价凭证校验必须在任何微信预下单 / 订单落库之前完成
-    assertVoucherOrderQuoteVersion(dto.quoteVersion, draft.quoteVersion);
+    assertVoucherOrderQuoteVersion(dto.quoteVersion, draft.quoteVersion, {
+      required: draft.quoteVersionRequired !== false,
+    });
     const { paymentParams, collectionIdentity } =
       await this.resolvePaymentIntent(currentContext, dto, draft);
     return { draft, paymentParams, collectionIdentity };
@@ -230,6 +234,8 @@ export class ClubVoucherOrderDraftService {
       personCount,
       pricing,
       quoteVersion,
+      quoteVersionRequired:
+        packageSnapshot !== null || spacePackageSnapshot !== null,
       orderNo: buildVoucherOrderNo(Date.now()),
       guestName: guestSnapshot.guestName,
       guestPhone: guestSnapshot.guestPhone,

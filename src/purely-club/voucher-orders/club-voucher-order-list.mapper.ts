@@ -55,7 +55,7 @@ export type VoucherOrderListItem = {
   /** 套餐版本 ID / 版本号（用于派生 packageKind） */
   packageVersionId?: number | null;
   packageVersion?: number | null;
-  /** 顾客端立即核销时间（判断「已核销，待商家录单/开台」展示文案） */
+  /** 顾客端立即核销时间（判断「已核销 · 待商家录单」展示文案） */
   verifyAt?: Date | null;
   /** 店员履约/开台核销时间 */
   usedAt?: Date | null;
@@ -68,8 +68,8 @@ export type VoucherOrderListItem = {
 /**
  * 展示文案：
  * - 空间券已绑定开台会话 → 「已开台使用」；
- * - 顾客自核销但尚未履约（未绑会话/扫码单）→ 餐饮显示「已核销，待商家录单」，
- *   空间显示「已核销，待商家开台」，不再显示「已使用」。
+ * - 顾客自核销但尚未履约（未绑会话/扫码单）→ 统一显示「已核销 · 待商家录单」，
+ *   不再显示「已使用」，也不再按业态区分「待商家开台」。
  */
 export const resolveClubVoucherStatusLabel = (
   order: Pick<
@@ -87,9 +87,7 @@ export const resolveClubVoucherStatusLabel = (
       return '已开台使用';
     }
     if (isUnfulfilledUserVerified(order)) {
-      return order.usage === 'scan_ordering'
-        ? '已核销，待商家录单'
-        : '已核销，待商家开台';
+      return '已核销 · 待商家录单';
     }
   }
   return STATUS_LABEL_MAP[order.status] ?? order.status;

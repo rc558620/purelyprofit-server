@@ -170,7 +170,7 @@ export class VoucherOrderListItemDto {
 
   /**
    * 餐饮券顾客已自核销、店员尚未录单（未绑定扫码点餐单）：
-   * 商家端显示「已核销，待商家录单」，并保留在待处理筛选（pending）中。
+   * 商家端显示「已核销 · 待商家录单」，并保留在待处理筛选（pending）中。
    */
   @ApiProperty({ description: '餐饮券待商家录单（已核销未履约）' })
   awaitingEntry!: boolean;
