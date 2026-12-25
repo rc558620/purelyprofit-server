@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import { buildContainsPattern } from '../../../shared/like.utils';
+import { buildInventoryProductCursorSql } from './inventory-products.cursor';
+import type { InventoryProductCursor } from './inventory-products.cursor';
 import type {
   InventoryProductListQueryInput,
   InventoryProductPageResult,
@@ -15,6 +17,8 @@ export interface InventoryProductPageParams {
   query: InventoryProductListQueryInput;
   skip: number;
   take: number;
+  /** 游标：非空时走游标路径（skip 被忽略，take 由调用方按 limit+1 传入） */
+  cursor?: InventoryProductCursor | null;
 }
 
 /**
@@ -68,43 +72,34 @@ function buildOrderByClause(
   }
 }
 
-/**
- * 库存商品分页：筛选 / 排序 / 总数 / LIMIT 全部在库内一次完成。
- *
- * 取代原先两条路径的缺陷：
- * - 普通分支 Prisma findMany 无 orderBy，且 count 与 findMany 两次扫描；
- * - 预警分支 raw SQL 无 LIMIT，全量拉回后内存 sort + slice。
- * 现在只回传当前页 + COUNT(*) OVER() 算出的总数，一次往返。
- */
-export async function queryInventoryProductPage(
-  prisma: PrismaService,
-  params: InventoryProductPageParams,
-): Promise<Required<InventoryProductPageResult>> {
-  const { storeId, query, skip, take } = params;
+/** 商品列表输出列：offset / 游标两条路径共用，避免列清单漂移 */
+const INVENTORY_PRODUCT_COLUMNS = Prisma.sql`
+  id,
+  name,
+  category,
+  code,
+  price,
+  profit,
+  cost_price AS "costPrice",
+  unit,
+  stock,
+  alert_threshold AS "alertThreshold",
+  image,
+  created_at AS "createdAt",
+  updated_at AS "updatedAt"
+`;
+
+/** 门店 + 在售 + 分类 + 关键字 + 预警级别筛选条件：列表、总数、游标路径共用同一份口径 */
+function buildInventoryProductWhereSql(
+  storeId: number,
+  query: InventoryProductListQueryInput,
+): Prisma.Sql {
   // 通配符统一走 shared/like.utils：关键词里的 % / _ / \ 必须当字面量处理
   const keywordPattern = buildContainsPattern(query.keyword?.trim());
   const category = query.category ?? null;
   const alertFilter = buildAlertFilter(query);
-  const orderByClause = buildOrderByClause(query.sortBy);
 
-  const rows = await prisma.$queryRaw<InventoryProductPageRow[]>`
-    SELECT
-      id,
-      name,
-      category,
-      code,
-      price,
-      profit,
-      cost_price AS "costPrice",
-      unit,
-      stock,
-      alert_threshold AS "alertThreshold",
-      image,
-      created_at AS "createdAt",
-      updated_at AS "updatedAt",
-      COUNT(*) OVER()::int AS "totalCount"
-    FROM products
-    WHERE store_id = ${storeId}
+  return Prisma.sql`WHERE store_id = ${storeId}
       AND deleted_at IS NULL
       AND is_active = true
       AND (${category}::text IS NULL OR category = ${category})
@@ -113,7 +108,52 @@ export async function queryInventoryProductPage(
         OR name ILIKE ${keywordPattern} ESCAPE '\\'
         OR code ILIKE ${keywordPattern} ESCAPE '\\'
       )
-      ${alertFilter}
+      ${alertFilter}`;
+}
+
+/**
+ * 库存商品分页：筛选 / 排序 / 总数 / LIMIT 全部在库内完成。
+ *
+ * offset 路径（兼容期）：单趟窗口计数 + LIMIT/OFFSET；
+ * 游标路径：游标条件必须与 ORDER BY 排序链逐级对应，不能用窗口计数
+ * （COUNT(*) OVER() 会连游标条件一起统计，total 会随翻页变小），
+ * 改为并行两趟：列表带游标条件，总数只带筛选条件。
+ */
+export async function queryInventoryProductPage(
+  prisma: PrismaService,
+  params: InventoryProductPageParams,
+): Promise<Required<InventoryProductPageResult>> {
+  const { storeId, query, skip, take, cursor } = params;
+  const whereSql = buildInventoryProductWhereSql(storeId, query);
+  const orderByClause = buildOrderByClause(query.sortBy);
+
+  if (cursor) {
+    const cursorSql = buildInventoryProductCursorSql(cursor);
+    const [items, totalRows] = await Promise.all([
+      prisma.$queryRaw<InventoryProductRecord[]>`
+        SELECT ${INVENTORY_PRODUCT_COLUMNS}
+        FROM products
+        ${whereSql}
+        ${cursorSql}
+        ${orderByClause}
+        LIMIT ${take}
+      `,
+      prisma.$queryRaw<Array<{ total: number }>>`
+        SELECT COUNT(*)::int AS "total"
+        FROM products
+        ${whereSql}
+      `,
+    ]);
+
+    return { items, total: totalRows[0]?.total ?? 0 };
+  }
+
+  const rows = await prisma.$queryRaw<InventoryProductPageRow[]>`
+    SELECT
+      ${INVENTORY_PRODUCT_COLUMNS},
+      COUNT(*) OVER()::int AS "totalCount"
+    FROM products
+    ${whereSql}
     ${orderByClause}
     LIMIT ${take} OFFSET ${skip}
   `;

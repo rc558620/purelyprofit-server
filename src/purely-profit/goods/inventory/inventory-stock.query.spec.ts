@@ -6,6 +6,7 @@ import {
   findInventoryProductsForStore,
   lockAndFindInventoryProductRow,
   querySaleAdjustmentLogs,
+  resolveMenuReservedQtyMap,
   updateInventoryProductStock,
 } from './inventory-stock.query';
 
@@ -50,6 +51,31 @@ describe('inventory-stock.query', () => {
     ).resolves.toEqual([]);
 
     expect(productFindMany).not.toHaveBeenCalled();
+  });
+
+  it('resolveMenuReservedQtyMap 只统计未软删的菜单商品预留', async () => {
+    const { transaction, menuReservedFindMany } = createTransaction();
+    menuReservedFindMany.mockResolvedValue([
+      { productId: 101, reservedQuantity: 3 },
+      { productId: 101, reservedQuantity: 2 },
+    ]);
+
+    const reserved = await resolveMenuReservedQtyMap(
+      transaction,
+      18,
+      [101, 102],
+    );
+
+    expect(reserved.get(101)).toBe(5);
+    expect(menuReservedFindMany).toHaveBeenCalledWith({
+      where: {
+        storeId: 18,
+        productId: { in: [101, 102] },
+        deletedAt: null,
+        reservedQuantity: { gt: 0 },
+      },
+      select: { productId: true, reservedQuantity: true },
+    });
   });
 
   /** 行锁与读库存合并：一次往返既加锁又拿当前库存 */

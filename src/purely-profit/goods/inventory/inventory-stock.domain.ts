@@ -38,7 +38,11 @@ export function resolveAdjustedStock(
  * 变成一个用户看不懂的 500；这里提前拦截并给出明确的 400。
  */
 function assertInventoryStockInRange(stock: number): number {
-  if (!Number.isSafeInteger(stock) || stock > INVENTORY_STOCK_LIMIT) {
+  if (!Number.isSafeInteger(stock) || stock < 0) {
+    throw new BadRequestException('库存数量不能为负数');
+  }
+
+  if (stock > INVENTORY_STOCK_LIMIT) {
     throw new BadRequestException(
       `库存数量超出允许范围（上限 ${INVENTORY_STOCK_LIMIT}）`,
     );

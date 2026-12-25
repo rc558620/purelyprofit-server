@@ -246,6 +246,9 @@ export async function resolveMenuReservedQtyMap(
     where: {
       storeId,
       productId: { in: uniqueIds },
+      // 已软删的菜单商品不再占用预留：与客存冻结聚合（deletedAt: null）口径一致，
+      // 否则商品下架后预留量会永久冻结盘点空间。
+      deletedAt: null,
       reservedQuantity: { gt: 0 },
     },
     select: { productId: true, reservedQuantity: true },

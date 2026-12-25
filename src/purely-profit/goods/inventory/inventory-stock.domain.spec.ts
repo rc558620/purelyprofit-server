@@ -180,6 +180,17 @@ describe('inventory-stock.domain', () => {
     ).toThrow(BadRequestException);
   });
 
+  /* set 模式绕过 DTO 时也不能把库存写成负数（负数会先命中冻结量校验给出误导性报错） */
+  it('resolveAdjustedStock 在 set 模式目标库存为负数时抛出异常', () => {
+    expect(() =>
+      resolveAdjustedStock({
+        currentStock: 10,
+        targetStock: -1,
+        mode: 'set',
+      }),
+    ).toThrow('库存数量不能为负数');
+  });
+
   it('buildInventoryManualAdjustmentPlan 在商品不存在时抛出异常', () => {
     const command: InventoryManualAdjustmentCommand = {
       storeId: 18,

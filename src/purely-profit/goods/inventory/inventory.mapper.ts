@@ -102,10 +102,16 @@ export function buildPaginatedInventoryProductsResponse(params: {
   total: number;
   page: number;
   pageSize: number;
+  /** 是否还有下一页：两条路径都由调用方判定后传入 */
+  hasMore: boolean;
+  /** 下一页游标：null 表示已到底 */
+  nextCursor: string | null;
 }): PaginatedInventoryProductsResponseDto {
   return {
     items: params.items.map(buildInventoryProductResponse),
     meta: buildPaginationMeta(params.total, params.page, params.pageSize),
+    hasMore: params.hasMore,
+    nextCursor: params.nextCursor,
   };
 }
 

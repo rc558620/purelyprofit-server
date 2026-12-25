@@ -3,7 +3,6 @@ import type { ServerResponse } from 'node:http';
 import { ConfigService } from '@nestjs/config';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
-import { resolvePagination } from '../../commerce/commerce.utils';
 import { PlatformMembershipAccessService } from '../../member/platform-membership/platform-membership-access.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import type {
@@ -28,10 +27,16 @@ import {
   buildPaginatedInventoryProductsResponse,
 } from './inventory.mapper';
 import { queryInventoryProductPage } from './inventory-product-page.query';
+import { queryInventoryProductsByNamePage } from './inventory-products-name-page';
 import {
   encodeInventoryAdjustmentCursor,
   resolveInventoryAdjustmentPaging,
 } from './inventory-adjustments.cursor';
+import {
+  encodeInventoryProductCursor,
+  resolveInventoryProductPaging,
+} from './inventory-products.cursor';
+import type { InventoryProductPaging } from './inventory-products.cursor';
 import {
   queryInventoryAdjustmentPage,
   queryInventoryProducts,
@@ -41,7 +46,6 @@ import {
 import type {
   InventoryAdjustmentsListQueryInput,
   InventoryProductListQueryInput,
-  InventoryProductPageResult,
   InventoryReportQueryInput,
   InventoryReportRow,
 } from './inventory.types';
@@ -84,22 +88,30 @@ export class InventoryReadService {
       'inventory:view',
       '无权查看该门店库存商品',
     );
+    // 入参校验先于取数：cursor 非法（或与 sortBy 不匹配）时直接 400，不白跑一次查询
+    const paging = resolveInventoryProductPaging(
+      query,
+      this.resolvePagingBounds(),
+    );
 
     if (storeId === null) {
       /*
-       * D3 修复：无权限时仍检查分页参数，确保返回结构的 page/pageSize 与调用方预期一致。
+       * 无权限时仍检查分页参数，确保返回结构的 page/pageSize 与调用方预期一致。
        * 不传分页参数时返回空全量结构（page=1, pageSize=0）。
+       * 先解码游标（上面已执行），非法游标同样按 400 拒绝。
        */
-      if (query.page !== undefined || query.pageSize !== undefined) {
-        const { page, take } = this.resolvePagination(
-          query.page,
-          query.pageSize,
-        );
+      if (
+        query.page !== undefined ||
+        query.pageSize !== undefined ||
+        paging.cursor !== null
+      ) {
         return buildPaginatedInventoryProductsResponse({
           items: [],
           total: 0,
-          page,
-          pageSize: take,
+          page: paging.page,
+          pageSize: paging.limit,
+          hasMore: false,
+          nextCursor: null,
         });
       }
       return buildPaginatedInventoryProductsResponse({
@@ -107,25 +119,19 @@ export class InventoryReadService {
         total: 0,
         page: 1,
         pageSize: 0,
+        hasMore: false,
+        nextCursor: null,
       });
     }
 
     /* D3 修复：不传分页参数时返回全量（保持向后兼容）。 */
     const hasPagination =
-      query.page !== undefined || query.pageSize !== undefined;
+      query.page !== undefined ||
+      query.pageSize !== undefined ||
+      paging.cursor !== null;
 
     if (hasPagination) {
-      const { page, skip, take } = this.resolvePagination(
-        query.page,
-        query.pageSize,
-      );
-      return this.listProductsByStoreId({
-        storeId,
-        query,
-        page,
-        pageSize: take,
-        skip,
-      });
+      return this.listProductsByStoreId({ storeId, query, paging });
     }
 
     return this.listAllProductsByStoreId(storeId, query);
@@ -311,45 +317,48 @@ export class InventoryReadService {
   private async listProductsByStoreId(params: {
     storeId: number;
     query: InventoryProductListQueryInput;
-    page: number;
-    pageSize: number;
-    skip: number;
+    paging: InventoryProductPaging;
   }): Promise<PaginatedInventoryProductsResponseDto> {
-    const { storeId, query, page, pageSize, skip } = params;
+    const { storeId, query, paging } = params;
+    const { page, limit, offset, cursor } = paging;
+    // 游标路径多取一行做「是否还有下一页」探测，省掉一次额外查询
+    const take = cursor ? limit + 1 : limit;
     const result =
       query.sortBy === 'name'
-        ? await this.listProductPageByName(storeId, query, skip, pageSize)
+        ? await queryInventoryProductsByNamePage(this.prisma, storeId, query, {
+            skip: offset,
+            take,
+            cursor,
+          })
         : await queryInventoryProductPage(this.prisma, {
             storeId,
             query,
-            skip,
-            take: pageSize,
+            skip: offset,
+            take,
+            cursor,
           });
 
+    /*
+     * 到底判定：游标路径看探测行（limit + 1）是否存在；offset 路径只能由 total 推导。
+     * 两条路径都产出 nextCursor，前端可逐步从 page 切到游标。
+     */
+    const hasMore = cursor
+      ? result.items.length > limit
+      : offset + result.items.length < result.total;
+    const pageItems = cursor ? result.items.slice(0, limit) : result.items;
+    const lastItem = pageItems.at(-1);
+
     return buildPaginatedInventoryProductsResponse({
-      items: result.items,
+      items: pageItems,
       total: result.total,
       page,
-      pageSize,
+      pageSize: limit,
+      hasMore,
+      nextCursor:
+        hasMore && lastItem
+          ? encodeInventoryProductCursor(lastItem, query.sortBy ?? 'alert')
+          : null,
     });
-  }
-
-  /** sortBy=name 的兼容路径：复用 domain 的中文排序口径，全量后再切片 */
-  private async listProductPageByName(
-    storeId: number,
-    query: InventoryProductListQueryInput,
-    skip: number,
-    take: number,
-  ): Promise<Required<InventoryProductPageResult>> {
-    const result = await queryInventoryProducts(this.prisma, storeId, query);
-    const sorted = sortInventoryProducts(
-      result.items.filter((product) => matchesInventoryFilters(product, query)),
-      'name',
-    );
-    return {
-      items: sorted.slice(skip, skip + take),
-      total: sorted.length,
-    };
   }
 
   /**
@@ -372,17 +381,9 @@ export class InventoryReadService {
       total: filteredAndSorted.length,
       page: 1,
       pageSize: filteredAndSorted.length,
+      hasMore: false,
+      nextCursor: null,
     });
-  }
-
-  private resolvePagination(page?: number, pageSize?: number) {
-    const bounds = this.resolvePagingBounds();
-    return resolvePagination(
-      page,
-      pageSize,
-      bounds.defaultPageSize,
-      bounds.maxPageSize,
-    );
   }
 
   private resolvePagingBounds(): {

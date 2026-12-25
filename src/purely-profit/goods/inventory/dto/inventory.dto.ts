@@ -106,6 +106,15 @@ export class ListInventoryProductsQueryDto {
   @IsInt({ message: '每页数量必须是整数' })
   @Min(1, { message: '每页数量必须大于等于 1' })
   pageSize?: number;
+
+  @ApiPropertyOptional({
+    description: '分页游标：原样回传上一页的 nextCursor，传入时优先于 page',
+    example: 'v1:eyJrZXlzIjpbImFsZXJ0IiwxLDhdLCJpZCI6NDJ9',
+  })
+  @IsOptional()
+  @IsString({ message: 'cursor 必须是字符串' })
+  @MaxLength(256, { message: 'cursor 长度不合法' })
+  cursor?: string;
 }
 
 export class InventoryProductResponseDto {
@@ -168,6 +177,16 @@ export class PaginatedInventoryProductsResponseDto {
 
   @ApiProperty({ type: PaginationMetaDto, description: '分页信息' })
   meta: PaginationMetaDto;
+
+  @ApiProperty({ description: '是否还有下一页', example: true })
+  hasMore: boolean;
+
+  @ApiProperty({
+    description: '下一页游标，null 表示已到底；原样回传即可',
+    type: String,
+    nullable: true,
+  })
+  nextCursor: string | null;
 }
 
 export class AdjustInventoryDto {
@@ -190,11 +209,10 @@ export class AdjustInventoryDto {
   })
   /*
    * 不用 @IsOptional()：它会把 null 一并跳过，导致 null 直接流进业务层。
-   * 这里只跳过「不传」，显式传 null 仍然走整数校验并被拒绝。
+   * 这里只跳过「不传」：判空必须只判断 undefined，显式传 null 才会进入
+   * @IsInt 校验并被拒绝（若把 null 也写进判断条件，null 会绕过整个校验链）。
    */
-  @ValidateIf(
-    (dto: AdjustInventoryDto) => dto.delta !== undefined && dto.delta !== null,
-  )
+  @ValidateIf((dto: AdjustInventoryDto) => dto.delta !== undefined)
   @Type(() => Number)
   @IsInt({ message: '调整数量必须是整数' })
   @Min(-INVENTORY_STOCK_LIMIT, { message: '调整数量超出允许范围' })
@@ -214,10 +232,8 @@ export class AdjustInventoryDto {
     example: 30,
     description: 'set 模式下的目标库存',
   })
-  @ValidateIf(
-    (dto: AdjustInventoryDto) =>
-      dto.targetStock !== undefined && dto.targetStock !== null,
-  )
+  /* 同 delta：只跳过 undefined，显式 null 仍需走整数与范围校验 */
+  @ValidateIf((dto: AdjustInventoryDto) => dto.targetStock !== undefined)
   @Type(() => Number)
   @IsInt({ message: '目标库存必须是整数' })
   @Min(0, { message: '目标库存不能为负数' })

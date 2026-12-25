@@ -19,20 +19,29 @@ function createPrisma(rows: unknown[] = []): {
   };
 }
 
-/** 还原 tagged template 的完整 SQL：静态模板 + 插值进去的 Prisma.Sql 片段 */
-function renderedSql(queryRaw: jest.Mock): string {
-  const [strings, ...values] = queryRaw.mock.calls[0] as [
+/** 还原 tagged template 的完整 SQL：静态模板 + 插值进去的 Prisma.Sql 片段（递归展开嵌套片段） */
+function renderSqlValue(value: unknown): string {
+  if (typeof value === 'object' && value !== null && 'sql' in value) {
+    const fragment = value as { sql: string; values?: unknown[] };
+    const parts = fragment.sql.split('?');
+    return (fragment.values ?? []).reduce<string>(
+      (text, nested, index) =>
+        text + renderSqlValue(nested) + (parts[index + 1] ?? ''),
+      parts[0] ?? '',
+    );
+  }
+  return '';
+}
+
+function renderedSql(queryRaw: jest.Mock, callIndex = 0): string {
+  const [strings, ...values] = queryRaw.mock.calls[callIndex] as [
     TemplateStringsArray,
     ...unknown[],
   ];
   return strings.reduce((text, part, index) => {
     const value = values[index];
     // 参数值（数量/关键字等）不参与 SQL 文本断言，只拼接 Prisma.Sql 片段
-    const fragment =
-      value && typeof value === 'object' && 'sql' in value
-        ? String((value as { sql: string }).sql)
-        : '';
-    return text + part + fragment;
+    return text + part + renderSqlValue(value);
   }, '');
 }
 
@@ -145,5 +154,49 @@ describe('queryInventoryProductPage', () => {
     await expect(
       queryInventoryProductPage(empty.prisma, PAGE_PARAMS),
     ).resolves.toEqual({ items: [], total: 0 });
+  });
+
+  it('游标路径改为两趟：列表带游标条件，总数只带筛选条件', async () => {
+    const queryRaw = jest
+      .fn()
+      .mockResolvedValueOnce([{ id: 3, name: '可乐' }])
+      .mockResolvedValueOnce([{ total: 9 }]);
+    const prisma = { $queryRaw: queryRaw } as unknown as PrismaService;
+
+    const result = await queryInventoryProductPage(prisma, {
+      ...PAGE_PARAMS,
+      take: 2,
+      cursor: { sortBy: 'alert', level: 1, stock: 5, id: 3 },
+    });
+
+    expect(queryRaw).toHaveBeenCalledTimes(2);
+    // 游标路径不能用窗口计数：它会连游标条件一起统计，total 会随翻页变小
+    expect(renderedSql(queryRaw, 0)).not.toContain('COUNT(*) OVER()');
+    expect(renderedSql(queryRaw, 0)).not.toContain('OFFSET');
+    expect(renderedSql(queryRaw, 0)).toContain('stock > ');
+    expect(renderedSql(queryRaw, 0)).toContain('id > ');
+    expect(renderedSql(queryRaw, 1)).toContain('COUNT(*)');
+    expect(renderedSql(queryRaw, 1)).toContain('store_id =');
+    expect(renderedSql(queryRaw, 1)).not.toContain('stock > ');
+    expect(result.total).toBe(9);
+    expect(result.items).toHaveLength(1);
+  });
+
+  it('stock_desc 游标按 stock 降序、id 升序衔接', async () => {
+    const queryRaw = jest
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ total: 0 }]);
+    const prisma = { $queryRaw: queryRaw } as unknown as PrismaService;
+
+    await queryInventoryProductPage(prisma, {
+      ...PAGE_PARAMS,
+      query: { sortBy: 'stock_desc' },
+      cursor: { sortBy: 'stock_desc', stock: 8, id: 5 },
+    });
+
+    const sql = renderedSql(queryRaw, 0);
+    expect(sql).toContain('stock < ');
+    expect(sql).toContain('id > ');
   });
 });

@@ -22,7 +22,11 @@ export function buildPaginationMeta(
     page,
     pageSize,
     total,
-    totalPages: Math.max(Math.ceil(total / pageSize), 1),
+    /*
+     * pageSize=0 是「无分页 / 全量空结果」的合法约定（如无权限返回空分页结构），
+     * 直接相除会得到 NaN，JSON 序列化后变成 null 破坏分页元信息契约。
+     */
+    totalPages: pageSize > 0 ? Math.max(Math.ceil(total / pageSize), 1) : 1,
   };
 }
 

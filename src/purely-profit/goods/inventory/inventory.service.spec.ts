@@ -268,6 +268,8 @@ describe('InventoryService', () => {
         total: 2,
         totalPages: 1,
       },
+      hasMore: false,
+      nextCursor: null,
     });
 
     /* 筛选 / 排序 / 总数 / LIMIT 一次 raw SQL 完成，无 findMany 与 count 往返 */
@@ -289,6 +291,24 @@ describe('InventoryService', () => {
         total: 0,
         totalPages: 1,
       },
+      hasMore: false,
+      nextCursor: null,
+    });
+  });
+
+  it('listProducts 无权限且未传分页时 meta.totalPages 为 1 而非 NaN', async () => {
+    commerceAccessService.resolveViewStoreId.mockResolvedValue(null);
+
+    await expect(readService.listProducts(user, {})).resolves.toEqual({
+      items: [],
+      meta: {
+        page: 1,
+        pageSize: 0,
+        total: 0,
+        totalPages: 1,
+      },
+      hasMore: false,
+      nextCursor: null,
     });
   });
 

@@ -54,9 +54,28 @@ export function matchesInventoryFilters(
   return true;
 }
 
+/**
+ * name 排序比较器：中文拼音序，id 作为末级 tie-breaker。
+ *
+ * 游标分页必须保证全序：同名商品若不按 id 排，跨页时相邻两页可能漏读或重复读。
+ * 报表轻量行没有 id，`(left.id ?? 0) - (right.id ?? 0)` 恒为 0，排序保持稳定。
+ */
+export const compareInventoryProductName = (
+  left: { id?: number; name: string },
+  right: { id?: number; name: string },
+): number => {
+  const nameDiff = left.name.localeCompare(right.name, 'zh-CN');
+  return nameDiff !== 0 ? nameDiff : (left.id ?? 0) - (right.id ?? 0);
+};
+
 /** 排序只用到 name / stock / alertThreshold，泛型收窄后轻量行也能复用 */
 export function sortInventoryProducts<
-  T extends Pick<InventoryProductRecord, 'name' | 'stock' | 'alertThreshold'>,
+  T extends Pick<
+    InventoryProductRecord,
+    'name' | 'stock' | 'alertThreshold'
+  > & {
+    id?: number;
+  },
 >(
   products: T[],
   sortBy: InventoryProductListQueryInput['sortBy'] = 'alert',
@@ -70,7 +89,7 @@ export function sortInventoryProducts<
       case 'stock_desc':
         return right.stock - left.stock;
       case 'name':
-        return left.name.localeCompare(right.name, 'zh-CN');
+        return compareInventoryProductName(left, right);
       case 'alert':
       default: {
         const levelDiff =
