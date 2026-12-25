@@ -22,6 +22,7 @@ export const CATEGORY_SELECT = {
 
 export const CATEGORY_ID_SELECT = {
   id: true,
+  name: true,
 } satisfies Prisma.ProductCategorySelect;
 
 /**

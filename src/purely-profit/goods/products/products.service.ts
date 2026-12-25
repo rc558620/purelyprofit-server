@@ -199,13 +199,13 @@ export class ProductsService {
         });
         const created = await createProductRecord(
           tx,
-          buildCreateProductData(
-            dto,
+          buildCreateProductData(dto, {
             storeId,
-            category?.id ?? null,
+            categoryId: category?.id ?? null,
+            categoryName: category?.name ?? categoryName,
             code,
-            profitMoney,
-          ),
+            profit: profitMoney,
+          }),
         );
         const changed =
           dto.specGroups !== undefined
@@ -262,7 +262,11 @@ export class ProductsService {
       resolveUpdatedProductProfit(product, dto);
 
     validateProductMoney(nextPrice, nextCostPrice);
-    validateDerivedProfit(nextProfit);
+    // 仅本次确实改了售价/成本价时校验利润：存量异常数据（成本≥售价）改名/上下架不应被连带拦截
+    const moneyChanged = dto.price !== undefined || dto.costPrice !== undefined;
+    if (moneyChanged) {
+      validateDerivedProfit(nextProfit);
+    }
 
     const nextCode = dto.code?.trim();
     const nextCategory = dto.category?.trim();
@@ -279,79 +283,87 @@ export class ProductsService {
     // DTO 传了 code 字段时，nextCode 有值则写入（含与当前值相同时，用于清理尾部空格等脏数据）
     const resolvedCode = nextCode || undefined;
 
-    // 同步商品信息变更到关联的扫码菜单商品
-    const menuCategory = nextCategory
-      ? await this.scanOrderingSyncService.resolveCategory(
-          product.storeId,
-          nextCategory,
-        )
-      : null;
-    const menuUpdates = {
-      ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
-      ...(menuCategory ? { categoryId: menuCategory.id } : {}),
-      ...(dto.price !== undefined
-        ? { basePrice: Money.fromInputYuan(dto.price).toDbCents() }
-        : {}),
-      ...(dto.image !== undefined
-        ? { imageUrl: toNullableMediaText(dto.image) ?? null }
-        : {}),
-    };
-
     // 商品标量、规格、扫码菜单同事务：任一写失败整体回滚，
     // 不再出现「商品已改价、顾客侧仍是旧价」或「规格写失败但商品已落库」。
-    const { updated, specificationsChanged } = await this.prisma.$transaction(
-      async (tx) => {
-        let resolvedCategoryUpdate:
-          | { category: string; categoryId: number }
-          | undefined;
-        if (nextCategory) {
-          await acquireGoodsCatalogWriteLock(tx, product.storeId);
-          const categoryRecord = await ensureProductCategory(tx, {
-            storeId: product.storeId,
-            categoryName: nextCategory,
-            beforeCreate: () =>
-              this.platformMembershipAccessService.ensureCategoryQuotaAvailable(
+    const { updated, specificationsChanged, menuChanged } =
+      await this.prisma.$transaction(
+        async (tx) => {
+          let resolvedCategoryUpdate:
+            | { category: string; categoryId: number }
+            | undefined;
+          if (nextCategory) {
+            await acquireGoodsCatalogWriteLock(tx, product.storeId);
+            const categoryRecord = await ensureProductCategory(tx, {
+              storeId: product.storeId,
+              categoryName: nextCategory,
+              beforeCreate: () =>
+                this.platformMembershipAccessService.ensureCategoryQuotaAvailable(
+                  product.storeId,
+                  tx,
+                ),
+            });
+            // 确保 category 与 categoryId 同步：仅当 ensureProductCategory 返回有效分类时才写入；
+            // category 采用库内标准名称（复用时大小写以已有分类为准），保证列表精确筛选口径一致
+            resolvedCategoryUpdate = categoryRecord
+              ? { category: categoryRecord.name, categoryId: categoryRecord.id }
+              : undefined;
+          }
+          const record = await updateProductRecord(
+            tx,
+            product.id,
+            buildUpdateProductData(
+              dto,
+              resolvedCode,
+              resolvedCategoryUpdate,
+              nextProfit,
+            ),
+          );
+          const changed =
+            dto.specGroups !== undefined
+              ? await this.scanOrderingSyncService.syncSpecifications(
+                  product.storeId,
+                  product.id,
+                  dto.specGroups,
+                  tx,
+                )
+              : false;
+          // 菜单分类解析与商品更新同事务：事务回滚不会留下孤儿菜单分类
+          const menuCategoryName =
+            resolvedCategoryUpdate?.category ?? nextCategory;
+          const menuCategory = menuCategoryName
+            ? await this.scanOrderingSyncService.resolveCategory(
                 product.storeId,
-                tx,
-              ),
-          });
-          // 确保 category 与 categoryId 同步：仅当 ensureProductCategory 返回有效分类时才写入
-          resolvedCategoryUpdate = categoryRecord
-            ? { category: nextCategory, categoryId: categoryRecord.id }
-            : undefined;
-        }
-        const record = await updateProductRecord(
-          tx,
-          product.id,
-          buildUpdateProductData(
-            dto,
-            resolvedCode,
-            resolvedCategoryUpdate,
-            nextProfit,
-          ),
-        );
-        const changed =
-          dto.specGroups !== undefined
-            ? await this.scanOrderingSyncService.syncSpecifications(
-                product.storeId,
-                product.id,
-                dto.specGroups,
+                menuCategoryName,
                 tx,
               )
-            : false;
-        await this.scanOrderingSyncService.syncProduct(
-          product.storeId,
-          product.id,
-          menuUpdates,
-          tx,
-        );
-        return { updated: record, specificationsChanged: changed };
-      },
-      { timeout: PRODUCT_WRITE_TRANSACTION_TIMEOUT_MS },
-    );
+            : null;
+          const menuUpdates = {
+            ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+            ...(menuCategory ? { categoryId: menuCategory.id } : {}),
+            ...(dto.price !== undefined
+              ? { basePrice: Money.fromInputYuan(dto.price).toDbCents() }
+              : {}),
+            ...(dto.image !== undefined
+              ? { imageUrl: toNullableMediaText(dto.image) ?? null }
+              : {}),
+          };
+          await this.scanOrderingSyncService.syncProduct(
+            product.storeId,
+            product.id,
+            menuUpdates,
+            tx,
+          );
+          return {
+            updated: record,
+            specificationsChanged: changed,
+            menuChanged: Object.keys(menuUpdates).length > 0,
+          };
+        },
+        { timeout: PRODUCT_WRITE_TRANSACTION_TIMEOUT_MS },
+      );
 
     // 缓存失效只能在事务提交后做：事务内清缓存会在回滚后留下空窗期
-    if (specificationsChanged || Object.keys(menuUpdates).length > 0) {
+    if (specificationsChanged || menuChanged) {
       await this.scanOrderingSyncService.invalidateCache(product.storeId);
     }
 
@@ -388,14 +400,26 @@ export class ProductsService {
       '无权删除该门店商品',
     );
 
-    await this.scanOrderingSyncService.assertProductCanBeRemoved(
-      product.storeId,
-      product.id,
+    // 引用保护、商品软删、菜单关联清理同事务：任一步失败整体回滚，不留下半删状态
+    await this.prisma.$transaction(
+      async (tx) => {
+        await this.scanOrderingSyncService.assertProductCanBeRemoved(
+          product.storeId,
+          product.id,
+          tx,
+        );
+        await deleteProductRecord(tx, product.id);
+        await this.scanOrderingSyncService.cleanup(
+          product.storeId,
+          product.id,
+          tx,
+        );
+      },
+      { timeout: PRODUCT_WRITE_TRANSACTION_TIMEOUT_MS },
     );
-    await deleteProductRecord(this.prisma, product.id);
 
-    // 商品删除时清理扫码菜单关联
-    await this.scanOrderingSyncService.cleanup(product.storeId, product.id);
+    // 缓存失效只能在事务提交后做，避免回滚后留下缓存空窗
+    await this.scanOrderingSyncService.invalidateCache(product.storeId);
   }
 
   /**

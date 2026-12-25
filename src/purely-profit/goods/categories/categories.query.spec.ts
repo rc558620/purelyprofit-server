@@ -149,7 +149,7 @@ describe('categories.query', () => {
 
   it('findCategoryDuplicateByName 会使用 insensitive 匹配并支持排除自身', async () => {
     const { prisma, productCategoryFindFirst } = createPrismaMock();
-    productCategoryFindFirst.mockResolvedValue({ id: 99 });
+    productCategoryFindFirst.mockResolvedValue({ id: 99, name: '饮品' });
 
     await expect(
       findCategoryDuplicateByName(prisma as never, {
@@ -157,7 +157,7 @@ describe('categories.query', () => {
         name: '饮品',
         excludeId: 11,
       }),
-    ).resolves.toEqual({ id: 99 });
+    ).resolves.toEqual({ id: 99, name: '饮品' });
 
     expect(productCategoryFindFirst).toHaveBeenCalledWith({
       where: {

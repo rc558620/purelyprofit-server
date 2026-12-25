@@ -21,7 +21,6 @@ describe('products.query', () => {
   function createPrismaMock() {
     const productFindMany = jest.fn();
     const productCount = jest.fn();
-    const productFindUnique = jest.fn();
     const productFindFirst = jest.fn();
     const productCreate = jest.fn();
     const productUpdate = jest.fn();
@@ -34,7 +33,6 @@ describe('products.query', () => {
         product: {
           findMany: productFindMany,
           count: productCount,
-          findUnique: productFindUnique,
           findFirst: productFindFirst,
           create: productCreate,
           update: productUpdate,
@@ -47,7 +45,6 @@ describe('products.query', () => {
       },
       productFindMany,
       productCount,
-      productFindUnique,
       productFindFirst,
       productCreate,
       productUpdate,
@@ -167,9 +164,9 @@ describe('products.query', () => {
     });
   });
 
-  it('findProductById 和 findProductStore 会按统一字段查询', async () => {
-    const { prisma, productFindUnique } = createPrismaMock();
-    productFindUnique
+  it('findProductById 和 findProductStore 会按统一字段查询并过滤软删除', async () => {
+    const { prisma, productFindFirst } = createPrismaMock();
+    productFindFirst
       .mockResolvedValueOnce(createProductRecordFixture())
       .mockResolvedValueOnce({ id: 11, storeId: 18 });
 
@@ -181,12 +178,12 @@ describe('products.query', () => {
       storeId: 18,
     });
 
-    expect(productFindUnique).toHaveBeenNthCalledWith(1, {
-      where: { id: 11 },
+    expect(productFindFirst).toHaveBeenNthCalledWith(1, {
+      where: { id: 11, deletedAt: null },
       select: productSelect,
     });
-    expect(productFindUnique).toHaveBeenNthCalledWith(2, {
-      where: { id: 11 },
+    expect(productFindFirst).toHaveBeenNthCalledWith(2, {
+      where: { id: 11, deletedAt: null },
       select: {
         id: true,
         storeId: true,
@@ -194,17 +191,17 @@ describe('products.query', () => {
     });
   });
 
-  it('findProductScalarById 只取标量字段，不带三层规格关系', async () => {
-    const { prisma, productFindUnique } = createPrismaMock();
+  it('findProductScalarById 只取标量字段，不带三层规格关系并过滤软删除', async () => {
+    const { prisma, productFindFirst } = createPrismaMock();
     const row = createProductRecordFixture();
-    productFindUnique.mockResolvedValue(row);
+    productFindFirst.mockResolvedValue(row);
 
     await expect(findProductScalarById(prisma as never, 11)).resolves.toEqual(
       row,
     );
 
-    expect(productFindUnique).toHaveBeenCalledWith({
-      where: { id: 11 },
+    expect(productFindFirst).toHaveBeenCalledWith({
+      where: { id: 11, deletedAt: null },
       select: productScalarSelect,
     });
     expect(Object.keys(productScalarSelect).sort()).toEqual(
@@ -228,17 +225,18 @@ describe('products.query', () => {
       productCategoryCreate,
       productFindFirst,
     } = createPrismaMock();
-    productCategoryFindFirst.mockResolvedValue({ id: 7 });
-    productCategoryCreate.mockResolvedValue({ id: 8 });
+    productCategoryFindFirst.mockResolvedValue({ id: 7, name: '饮品' });
+    productCategoryCreate.mockResolvedValue({ id: 8, name: '小食' });
     productFindFirst.mockResolvedValue({ id: 99 });
 
     await expect(
       findProductCategoryByName(prisma as never, 18, '饮品'),
-    ).resolves.toEqual({ id: 7 });
+    ).resolves.toEqual({ id: 7, name: '饮品' });
     await expect(
       createProductCategory(prisma as never, 18, '小食'),
     ).resolves.toEqual({
       id: 8,
+      name: '小食',
     });
     await expect(
       findProductCodeConflict(prisma as never, {
@@ -256,6 +254,7 @@ describe('products.query', () => {
       },
       select: {
         id: true,
+        name: true,
       },
     });
     expect(productCategoryCreate).toHaveBeenCalledWith({
@@ -265,6 +264,7 @@ describe('products.query', () => {
       },
       select: {
         id: true,
+        name: true,
       },
     });
     expect(productFindFirst).toHaveBeenCalledWith({

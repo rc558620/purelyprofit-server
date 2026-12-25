@@ -264,7 +264,7 @@ describe('ProductsService', () => {
       undefined,
     );
     mockedEnsureProductCategory.mockResolvedValue(
-      categoryId === null ? null : { id: categoryId },
+      categoryId === null ? null : { id: categoryId, name: '饮品' },
     );
     mockedResolveProductCode.mockResolvedValue(resolvedCode);
     mockedCreateProductRecord.mockResolvedValue(created);
@@ -321,7 +321,7 @@ describe('ProductsService', () => {
     mockedFindProductScalarById.mockResolvedValue(current);
     mockedEnsureUniqueProductCode.mockResolvedValue(undefined);
     mockedEnsureProductCategory.mockResolvedValue(
-      categoryId === null ? null : { id: categoryId },
+      categoryId === null ? null : { id: categoryId, name: '汽水' },
     );
     mockedUpdateProductRecord.mockResolvedValue(updated);
     mockedBuildProductResponse.mockReturnValue(response);
@@ -570,6 +570,25 @@ describe('ProductsService', () => {
     expect(mockedBuildProductResponse).toHaveBeenCalledWith(created);
   });
 
+  it('create 复用已有分类时回写库内标准分类名，避免大小写错位', async () => {
+    setupCreateMocks();
+    mockedEnsureProductCategory.mockResolvedValue({ id: 7, name: 'cola' });
+
+    await service.create(user, {
+      storeId: 18,
+      category: 'Cola',
+      name: '可乐',
+      price: 5,
+      costPrice: 3,
+      unit: '瓶',
+    });
+
+    expect(mockedCreateProductRecord).toHaveBeenCalledWith(
+      prismaService,
+      expect.objectContaining({ category: 'cola', categoryId: 7 }),
+    );
+  });
+
   it('create 时服务端按 price 与 costPrice 重算 profit，不受前端影响', async () => {
     const created = createProductRecordFixture();
     const response = createProductResponseFixture({ record: created });
@@ -683,7 +702,7 @@ describe('ProductsService', () => {
     );
     mockedEnsureProductCategory.mockImplementation(async (_prisma, params) => {
       await params.beforeCreate?.();
-      return { id: 7 };
+      return { id: 7, name: '新分类' };
     });
 
     await expect(
@@ -769,7 +788,7 @@ describe('ProductsService', () => {
     );
     mockedEnsureProductCategory.mockImplementation(async (_prisma, params) => {
       await params.beforeCreate?.();
-      return { id: 9 };
+      return { id: 9, name: '新分类' };
     });
 
     await expect(
@@ -815,6 +834,36 @@ describe('ProductsService', () => {
       prismaService,
       11,
       expect.objectContaining({ costPrice: 200, profit: 300 }),
+    );
+  });
+
+  it('update 将 costPrice 显式置空时清空成本价并把 profit 重算为售价', async () => {
+    const current = createProductRecordFixture({
+      price: 500,
+      costPrice: 300,
+      profit: 200,
+    });
+    setupUpdateMocks({ current });
+
+    await service.update(user, 11, { costPrice: null });
+
+    expect(mockedUpdateProductRecord).toHaveBeenCalledWith(
+      prismaService,
+      11,
+      expect.objectContaining({ costPrice: null, profit: 500 }),
+    );
+  });
+
+  it('update 复用已有分类时回写库内标准分类名', async () => {
+    setupUpdateMocks();
+    mockedEnsureProductCategory.mockResolvedValue({ id: 9, name: 'soda' });
+
+    await service.update(user, 11, { category: 'Soda' });
+
+    expect(mockedUpdateProductRecord).toHaveBeenCalledWith(
+      prismaService,
+      11,
+      expect.objectContaining({ category: 'soda', categoryId: 9 }),
     );
   });
 
@@ -870,6 +919,24 @@ describe('ProductsService', () => {
     expect(mockedUpdateProductRecord).not.toHaveBeenCalled();
   });
 
+  it('存量商品成本价不小于售价时，仅改名不会被利润校验阻断', async () => {
+    const current = createProductRecordFixture({
+      price: 500,
+      costPrice: 600,
+      profit: -100,
+    });
+    setupUpdateMocks({ current });
+
+    await expect(
+      service.update(user, 11, { name: '仅改名' }),
+    ).resolves.toBeDefined();
+    expect(mockedUpdateProductRecord).toHaveBeenCalledWith(
+      prismaService,
+      11,
+      expect.objectContaining({ name: '仅改名' }),
+    );
+  });
+
   it('remove 会只编排访问校验和删除动作', async () => {
     const { product } = setupRemoveMocks();
 
@@ -886,6 +953,14 @@ describe('ProductsService', () => {
       prismaService,
       product.id,
     );
+  });
+
+  it('删除时菜单清理失败会整体失败且不误清缓存', async () => {
+    setupRemoveMocks();
+    syncServiceMock.cleanup.mockRejectedValueOnce(new Error('cleanup failed'));
+
+    await expect(service.remove(user, 11)).rejects.toThrow('cleanup failed');
+    expect(syncServiceMock.invalidateCache).not.toHaveBeenCalled();
   });
 
   it('商品不存在或金额非法时会在 service 层直接失败', async () => {

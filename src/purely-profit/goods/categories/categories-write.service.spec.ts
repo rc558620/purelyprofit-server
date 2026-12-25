@@ -225,7 +225,10 @@ describe('CategoriesWriteService', () => {
 
   it('create 在分类重名时抛出 ConflictException', async () => {
     commerceAccessService.resolveSingleStoreId.mockResolvedValue(18);
-    mockedFindCategoryDuplicateByName.mockResolvedValue({ id: 99 });
+    mockedFindCategoryDuplicateByName.mockResolvedValue({
+      id: 99,
+      name: '饮品',
+    });
 
     await expect(
       service.create(user, { storeId: 18, name: '饮品' }),

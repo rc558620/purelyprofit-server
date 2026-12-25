@@ -8,6 +8,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   Min,
   MinLength,
@@ -31,12 +32,14 @@ export class CreateProductDto {
   @ApiProperty({ example: '可口可乐 330ml', description: '商品名称' })
   @IsString({ message: '商品名称必须是字符串' })
   @MinLength(1, { message: '商品名称不能为空' })
+  @Matches(/\S/, { message: '商品名称不能为空白字符' })
   @MaxLength(100, { message: '商品名称最长 100 个字符' })
   name: string;
 
   @ApiProperty({ example: '饮品', description: '分类名称' })
   @IsString({ message: '商品分类必须是字符串' })
   @MinLength(1, { message: '商品分类不能为空' })
+  @Matches(/\S/, { message: '商品分类不能为空白字符' })
   @MaxLength(30, { message: '商品分类最长 30 个字符' })
   category: string;
 
@@ -65,6 +68,7 @@ export class CreateProductDto {
   @ApiProperty({ example: '瓶', description: '单位' })
   @IsString({ message: '商品单位必须是字符串' })
   @MinLength(1, { message: '商品单位不能为空' })
+  @Matches(/\S/, { message: '商品单位不能为空白字符' })
   @MaxLength(20, { message: '商品单位最长 20 个字符' })
   unit: string;
 
@@ -113,6 +117,7 @@ export class UpdateProductDto {
   @IsOptional()
   @IsString({ message: '商品名称必须是字符串' })
   @MinLength(1, { message: '商品名称不能为空' })
+  @Matches(/\S/, { message: '商品名称不能为空白字符' })
   @MaxLength(100, { message: '商品名称最长 100 个字符' })
   name?: string;
 
@@ -120,6 +125,7 @@ export class UpdateProductDto {
   @IsOptional()
   @IsString({ message: '商品分类必须是字符串' })
   @MinLength(1, { message: '商品分类不能为空' })
+  @Matches(/\S/, { message: '商品分类不能为空白字符' })
   @MaxLength(30, { message: '商品分类最长 30 个字符' })
   category?: string;
 
@@ -138,17 +144,21 @@ export class UpdateProductDto {
   @Min(0.01, { message: '售价必须大于 0' })
   price?: number;
 
-  @ApiPropertyOptional({ example: 4, description: '成本价（元）' })
+  @ApiPropertyOptional({
+    example: 4,
+    description: '成本价（元）；传 null 表示清空成本价',
+  })
   @IsOptional()
   @Type(() => Number)
   @IsNumber({}, { message: '成本价必须是数字' })
   @Min(0, { message: '成本价不能为负数' })
-  costPrice?: number;
+  costPrice?: number | null;
 
   @ApiPropertyOptional({ example: '瓶', description: '单位' })
   @IsOptional()
   @IsString({ message: '商品单位必须是字符串' })
   @MinLength(1, { message: '商品单位不能为空' })
+  @Matches(/\S/, { message: '商品单位不能为空白字符' })
   @MaxLength(20, { message: '商品单位最长 20 个字符' })
   unit?: string;
 

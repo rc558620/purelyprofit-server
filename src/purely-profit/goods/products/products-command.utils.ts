@@ -30,18 +30,22 @@ export const toProductListQueryInput = (
 
 export const buildCreateProductData = (
   dto: CreateProductDto,
-  storeId: number,
-  categoryId: number | null,
-  code: string,
-  profit: Money,
+  params: {
+    storeId: number;
+    categoryId: number | null;
+    /** 库内标准分类名称（复用时对齐已有分类大小写，避免商品冗余字段与分类表错位） */
+    categoryName: string;
+    code: string;
+    profit: Money;
+  },
 ): ProductCreateInput => ({
-  storeId,
-  categoryId,
-  category: dto.category.trim(),
-  code,
+  storeId: params.storeId,
+  categoryId: params.categoryId,
+  category: params.categoryName,
+  code: params.code,
   name: dto.name.trim(),
   price: Money.fromInputYuan(dto.price).toDbCents(),
-  profit: profit.toDbCents(),
+  profit: params.profit.toDbCents(),
   costPrice:
     dto.costPrice !== undefined && dto.costPrice !== null
       ? Money.fromInputYuan(dto.costPrice).toDbCents()

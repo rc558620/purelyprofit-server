@@ -166,7 +166,7 @@ describe('ProductsService - 扫码点餐状态', () => {
   describe('toggleScanOrderingStatus - 上架成功', () => {
     it('餐饮门店 + goods:update 权限上架成功，创建扫码菜单商品并失效缓存', async () => {
       const product = buildProduct();
-      prismaService.product.findUnique.mockResolvedValue(product);
+      prismaService.product.findFirst.mockResolvedValue(product);
       commerceAccessService.ensureCanAccessStore.mockResolvedValue(undefined);
       prismaService.scanOrderingMenuProduct.findFirst.mockResolvedValue(null);
       prismaService.scanOrderingMenuCategory.findFirst.mockResolvedValue({
@@ -199,7 +199,7 @@ describe('ProductsService - 扫码点餐状态', () => {
 
     it('上架时未传 categoryId 创建并使用商品同名菜单分类', async () => {
       const product = buildProduct();
-      prismaService.product.findUnique.mockResolvedValue(product);
+      prismaService.product.findFirst.mockResolvedValue(product);
       commerceAccessService.ensureCanAccessStore.mockResolvedValue(undefined);
       prismaService.scanOrderingMenuProduct.findFirst.mockResolvedValue(null);
       prismaService.scanOrderingMenuCategory.findFirst
@@ -228,7 +228,7 @@ describe('ProductsService - 扫码点餐状态', () => {
 
     it('分类不属于当前门店时拒绝', async () => {
       const product = buildProduct();
-      prismaService.product.findUnique.mockResolvedValue(product);
+      prismaService.product.findFirst.mockResolvedValue(product);
       commerceAccessService.ensureCanAccessStore.mockResolvedValue(undefined);
       prismaService.scanOrderingMenuProduct.findFirst.mockResolvedValue(null);
       // categoryId 传入但查不到对应门店分类
@@ -241,12 +241,64 @@ describe('ProductsService - 扫码点餐状态', () => {
         }),
       ).rejects.toThrow(BadRequestException);
     });
+    it('重新上架已有宿主时同样校验分类归属，跨门店分类拒绝', async () => {
+      const product = buildProduct();
+      prismaService.product.findFirst.mockResolvedValue(product);
+      commerceAccessService.ensureCanAccessStore.mockResolvedValue(undefined);
+      prismaService.scanOrderingMenuProduct.findFirst.mockResolvedValueOnce({
+        id: 9,
+      });
+      // categoryId 属于其他门店 / 不存在 → 按当前门店查不到
+      prismaService.scanOrderingMenuCategory.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.toggleScanOrderingStatus(buildUser(), 1, {
+          enabled: true,
+          categoryId: 999,
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(
+        prismaService.scanOrderingMenuProduct.update,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('重新上架已有宿主时恢复启用并写入校验后的分类', async () => {
+      const product = buildProduct();
+      prismaService.product.findFirst.mockResolvedValue(product);
+      commerceAccessService.ensureCanAccessStore.mockResolvedValue(undefined);
+      prismaService.scanOrderingMenuProduct.findFirst
+        .mockResolvedValueOnce({ id: 9 })
+        .mockResolvedValueOnce(null);
+      prismaService.scanOrderingMenuCategory.findFirst.mockResolvedValue({
+        id: 5,
+        storeId: 100,
+      });
+      prismaService.scanOrderingMenuProduct.update.mockResolvedValue({});
+
+      const result = await service.toggleScanOrderingStatus(buildUser(), 1, {
+        enabled: true,
+        categoryId: 5,
+      });
+
+      expect(result).toEqual({ id: '1', scanOrderingEnabled: true });
+      expect(prismaService.scanOrderingMenuProduct.update).toHaveBeenCalledWith(
+        {
+          where: { id: 9 },
+          data: expect.objectContaining({
+            isActive: true,
+            categoryId: 5,
+            deletedAt: null,
+          }),
+        },
+      );
+    });
   });
 
   describe('toggleScanOrderingStatus - 下架成功', () => {
     it('下架时仅设置 isActive=false，不删除普通商品', async () => {
       const product = buildProduct();
-      prismaService.product.findUnique.mockResolvedValue(product);
+      prismaService.product.findFirst.mockResolvedValue(product);
       commerceAccessService.ensureCanAccessStore.mockResolvedValue(undefined);
       prismaService.scanOrderingMenuProduct.updateMany.mockResolvedValue({
         count: 1,
@@ -276,7 +328,7 @@ describe('ProductsService - 扫码点餐状态', () => {
 
   describe('toggleScanOrderingStatus - 权限与跨门店校验', () => {
     it('商品不存在时抛 NotFoundException', async () => {
-      prismaService.product.findUnique.mockResolvedValue(null);
+      prismaService.product.findFirst.mockResolvedValue(null);
 
       await expect(
         service.toggleScanOrderingStatus(buildUser(), 999, {
@@ -287,7 +339,7 @@ describe('ProductsService - 扫码点餐状态', () => {
 
     it('无 goods:update 权限时抛 ForbiddenException', async () => {
       const product = buildProduct();
-      prismaService.product.findUnique.mockResolvedValue(product);
+      prismaService.product.findFirst.mockResolvedValue(product);
       commerceAccessService.ensureCanAccessStore.mockRejectedValue(
         new Error('无权操作该门店商品'),
       );

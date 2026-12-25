@@ -9,6 +9,8 @@ export interface CategoryRecord {
 
 export interface CategoryIdRecord {
   id: number;
+  /** 分类库内标准名称：隐式复用时以该名称回写商品冗余分类字段，避免大小写错位 */
+  name: string;
 }
 
 export interface CategoryListQueryInput {

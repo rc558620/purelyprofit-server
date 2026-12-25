@@ -13,6 +13,7 @@ export interface ProductListQueryInput {
 
 export interface ProductCategoryRecord {
   id: number;
+  name: string;
 }
 
 export interface ProductStoreRecord {

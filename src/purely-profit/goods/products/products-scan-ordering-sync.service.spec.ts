@@ -85,6 +85,7 @@ describe('ProductsScanOrderingSyncService.syncSpecifications', () => {
     scanOrderingMenuProduct: {
       findFirst: jest.fn(),
       findMany: jest.fn(),
+      updateMany: jest.fn(),
     },
     marketingProductPackageItem: { count: jest.fn() },
     clubVoucherOrderPackageItem: { count: jest.fn() },
@@ -370,5 +371,46 @@ describe('ProductsScanOrderingSyncService.syncSpecifications', () => {
         },
       });
     });
+  });
+});
+
+describe('ProductsScanOrderingSyncService.syncProduct', () => {
+  it('菜单商品重名触发 P2002 时翻译为中文业务冲突', async () => {
+    const prisma = {
+      scanOrderingMenuProduct: {
+        updateMany: jest
+          .fn()
+          .mockRejectedValue(
+            Object.assign(new Error('Unique constraint'), { code: 'P2002' }),
+          ),
+      },
+    };
+    const redis = { del: jest.fn(), delByPattern: jest.fn() };
+    const service = new ProductsScanOrderingSyncService(
+      prisma as unknown as PrismaService,
+      redis as unknown as RedisService,
+    );
+
+    await expect(
+      service.syncProduct(18, 297, { name: '重名商品' }),
+    ).rejects.toThrow('同一门店的扫码菜单商品名称不能重复');
+    expect(redis.del).not.toHaveBeenCalled();
+  });
+
+  it('菜单商品写入失败不再静默吞掉，会向上冒泡', async () => {
+    const prisma = {
+      scanOrderingMenuProduct: {
+        updateMany: jest.fn().mockRejectedValue(new Error('db down')),
+      },
+    };
+    const redis = { del: jest.fn(), delByPattern: jest.fn() };
+    const service = new ProductsScanOrderingSyncService(
+      prisma as unknown as PrismaService,
+      redis as unknown as RedisService,
+    );
+
+    await expect(
+      service.syncProduct(18, 297, { name: '新名称' }),
+    ).rejects.toThrow('db down');
   });
 });

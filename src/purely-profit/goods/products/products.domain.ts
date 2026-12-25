@@ -139,7 +139,7 @@ export async function ensureProductCategory(
       name,
       icon: null,
     });
-    return { id: created.id };
+    return { id: created.id, name: created.name };
   } catch (error: unknown) {
     if (
       error instanceof Error &&

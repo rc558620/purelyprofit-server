@@ -169,22 +169,23 @@ export async function findProductById(
   prisma: PrismaService,
   productId: number,
 ): Promise<ProductRecord | null> {
-  return prisma.product.findUnique({
-    where: { id: productId },
+  // 软删除商品对所有读路径不可见：详情 / 更新 / 扫码上架都必须命中未删除行
+  return prisma.product.findFirst({
+    where: { id: productId, deletedAt: null },
     select: productSelect,
   });
 }
 
 /**
  * 写路径前置校验：只取标量快照，跳过规格组与选项三层关系取数。
- * 查询条件与 findProductById 完全一致（按主键、不做软删除过滤）。
+ * 与 findProductById 口径一致：按主键查询且过滤已软删除商品。
  */
 export async function findProductScalarById(
   prisma: PrismaService,
   productId: number,
 ): Promise<ProductScalarRecord | null> {
-  return prisma.product.findUnique({
-    where: { id: productId },
+  return prisma.product.findFirst({
+    where: { id: productId, deletedAt: null },
     select: productScalarSelect,
   });
 }
@@ -193,8 +194,8 @@ export async function findProductStore(
   prisma: PrismaService,
   productId: number,
 ): Promise<ProductStoreRecord | null> {
-  return prisma.product.findUnique({
-    where: { id: productId },
+  return prisma.product.findFirst({
+    where: { id: productId, deletedAt: null },
     select: {
       id: true,
       storeId: true,
@@ -215,6 +216,7 @@ export async function findProductCategoryByName(
     },
     select: {
       id: true,
+      name: true,
     },
   });
 }
@@ -231,6 +233,7 @@ export async function createProductCategory(
     },
     select: {
       id: true,
+      name: true,
     },
   });
 }
@@ -307,7 +310,7 @@ export async function updateProductRecord(
 }
 
 export async function deleteProductRecord(
-  prisma: PrismaService,
+  prisma: PrismaService | Prisma.TransactionClient,
   productId: number,
 ): Promise<void> {
   try {

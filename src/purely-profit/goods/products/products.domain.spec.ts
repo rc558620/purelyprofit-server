@@ -37,14 +37,17 @@ describe('products.domain', () => {
     const mockedFindCategoryDuplicateByName = jest.mocked(
       findCategoryDuplicateByName,
     );
-    mockedFindCategoryDuplicateByName.mockResolvedValue({ id: 7 });
+    mockedFindCategoryDuplicateByName.mockResolvedValue({
+      id: 7,
+      name: '饮品',
+    });
 
     await expect(
       ensureProductCategory(prisma as never, {
         storeId: 18,
         categoryName: ' 饮品 ',
       }),
-    ).resolves.toEqual({ id: 7 });
+    ).resolves.toEqual({ id: 7, name: '饮品' });
     await expect(
       ensureProductCategory(prisma as never, {
         storeId: 18,
@@ -79,7 +82,7 @@ describe('products.domain', () => {
         storeId: 18,
         categoryName: '小食',
       }),
-    ).resolves.toEqual({ id: 8 });
+    ).resolves.toEqual({ id: 8, name: '小食' });
 
     expect(mockedCreateCategoryRecord).toHaveBeenCalledWith(prisma, {
       storeId: 18,
@@ -95,7 +98,10 @@ describe('products.domain', () => {
     );
     const mockedCreateCategoryRecord = jest.mocked(createCategoryRecord);
     const beforeCreate = jest.fn().mockResolvedValue(undefined);
-    mockedFindCategoryDuplicateByName.mockResolvedValueOnce({ id: 7 });
+    mockedFindCategoryDuplicateByName.mockResolvedValueOnce({
+      id: 7,
+      name: '饮品',
+    });
 
     await ensureProductCategory(prisma as never, {
       storeId: 18,

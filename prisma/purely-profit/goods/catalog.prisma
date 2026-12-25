@@ -10,7 +10,7 @@ model ProductCategory {
   store     Store     @relation(fields: [storeId], references: [id])
   products  Product[]
 
-  @@index([storeId, name], where: raw("(deleted_at IS NULL)"))
+  @@unique([storeId, name], map: "uq_product_categories_store_name_active", where: raw("(deleted_at IS NULL)"))
   @@index([storeId, updatedAt], where: raw("(deleted_at IS NULL)"))
   @@map("product_categories")
 }

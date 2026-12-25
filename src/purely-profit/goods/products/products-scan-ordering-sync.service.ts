@@ -24,6 +24,18 @@ import { isMenuProductReferenced } from '../../marketing/marketing-package-refer
 /** 规格增量同步事务上限：一次编辑最多 5 组 × 20 选项，逐条写需要留足余量 */
 const SPEC_SYNC_TRANSACTION_TIMEOUT_MS = 15_000;
 
+/** 菜单商品写冲突（同门店未删除名称唯一）统一转成中文业务冲突 */
+const rethrowMenuProductWriteError = (error: unknown): never => {
+  if (
+    error instanceof Error &&
+    'code' in error &&
+    (error as { code: string }).code === 'P2002'
+  ) {
+    throw new ConflictException('同一门店的扫码菜单商品名称不能重复');
+  }
+  throw error;
+};
+
 /**
  * 商品 ↔ 扫码菜单商品的同步编排层。
  *
@@ -92,27 +104,68 @@ export class ProductsScanOrderingSyncService {
     ]);
 
     if (existing) {
-      await this.prisma.scanOrderingMenuProduct.update({
-        where: { id: existing.id },
-        data: {
-          isActive: true,
-          deletedAt: null,
-          categoryId: resolvedCategoryId,
-          name: product.name,
-          basePrice: product.price,
-        },
-      });
+      await this.reactivateMenuProduct(
+        existing.id,
+        product,
+        resolvedCategoryId,
+      );
       return;
     }
 
     await this.createEnabledMenuProduct(product, resolvedCategoryId);
   }
 
+  private async reactivateMenuProduct(
+    menuProductId: number,
+    product: ProductScalarRecord,
+    categoryId: number,
+  ): Promise<void> {
+    // 与新建分支同口径：同门店未删除的菜单商品名称唯一，先查重给出可读业务冲突
+    const conflict = await this.prisma.scanOrderingMenuProduct.findFirst({
+      where: {
+        storeId: product.storeId,
+        name: product.name,
+        deletedAt: null,
+        id: { not: menuProductId },
+      },
+      select: { id: true },
+    });
+    if (conflict) {
+      throw new ConflictException('同一门店的扫码菜单商品名称不能重复');
+    }
+
+    try {
+      await this.prisma.scanOrderingMenuProduct.update({
+        where: { id: menuProductId },
+        data: {
+          isActive: true,
+          deletedAt: null,
+          categoryId,
+          name: product.name,
+          basePrice: product.price,
+        },
+      });
+    } catch (error: unknown) {
+      rethrowMenuProductWriteError(error);
+    }
+  }
+
   private async resolveMenuCategoryId(
     product: ProductScalarRecord,
     categoryId?: number,
   ): Promise<number> {
-    if (categoryId !== undefined) return categoryId;
+    if (categoryId !== undefined) {
+      const category = await this.prisma.scanOrderingMenuCategory.findFirst({
+        where: {
+          id: categoryId,
+          storeId: product.storeId,
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (!category) throw new BadRequestException('扫码菜单分类不存在');
+      return category.id;
+    }
     const resolved = await this.resolveCategory(
       product.storeId,
       product.category,
@@ -124,26 +177,16 @@ export class ProductsScanOrderingSyncService {
     product: ProductScalarRecord,
     categoryId: number,
   ): Promise<void> {
-    // 分类存在性校验与同名冲突查询互不依赖，并行后少一次串行往返
-    const [category, conflict] = await Promise.all([
-      this.prisma.scanOrderingMenuCategory.findFirst({
-        where: {
-          id: categoryId,
-          storeId: product.storeId,
-          deletedAt: null,
-        },
-      }),
-      this.prisma.scanOrderingMenuProduct.findFirst({
-        where: {
-          storeId: product.storeId,
-          name: product.name,
-          deletedAt: null,
-        },
-        select: { id: true, productId: true },
-      }),
-    ]);
+    // 分类归属已在 resolveMenuCategoryId 校验，这里只做同门店菜单商品名称冲突查询
+    const conflict = await this.prisma.scanOrderingMenuProduct.findFirst({
+      where: {
+        storeId: product.storeId,
+        name: product.name,
+        deletedAt: null,
+      },
+      select: { id: true, productId: true },
+    });
 
-    if (!category) throw new BadRequestException('扫码菜单分类不存在');
     if (conflict && conflict.productId !== product.id)
       throw new ConflictException('同一门店的扫码菜单商品名称不能重复');
 
@@ -185,13 +228,14 @@ export class ProductsScanOrderingSyncService {
   async assertProductCanBeRemoved(
     storeId: number,
     productId: number,
+    client: ScanOrderingDbClient = this.prisma,
   ): Promise<void> {
-    const hosts = await this.prisma.scanOrderingMenuProduct.findMany({
+    const hosts = await client.scanOrderingMenuProduct.findMany({
       where: { storeId, productId, deletedAt: null },
       select: { id: true },
     });
     for (const host of hosts) {
-      if (await isMenuProductReferenced(this.prisma, host.id)) {
+      if (await isMenuProductReferenced(client, host.id)) {
         throw new ConflictException(
           '该商品已被团购套餐或未履约团购券引用，无法删除',
         );
@@ -199,16 +243,28 @@ export class ProductsScanOrderingSyncService {
     }
   }
 
-  async cleanup(storeId: number, productId: number): Promise<void> {
-    try {
-      await this.prisma.scanOrderingMenuProduct.updateMany({
+  /**
+   * 清理商品关联的扫码菜单商品。
+   * 传入事务 client 时只执行写操作，缓存失效由调用方在提交后统一处理；
+   * 写失败必须向上抛出，不能静默吞掉造成「商品已删、菜单仍在售」。
+   */
+  async cleanup(
+    storeId: number,
+    productId: number,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
+    if (tx) {
+      await tx.scanOrderingMenuProduct.updateMany({
         where: { storeId, productId, deletedAt: null },
         data: { isActive: false, deletedAt: new Date() },
       });
-      await this.invalidateCache(storeId);
-    } catch {
       return;
     }
+    await this.prisma.scanOrderingMenuProduct.updateMany({
+      where: { storeId, productId, deletedAt: null },
+      data: { isActive: false, deletedAt: new Date() },
+    });
+    await this.invalidateCache(storeId);
   }
 
   async syncProduct(
@@ -223,24 +279,26 @@ export class ProductsScanOrderingSyncService {
     tx?: Prisma.TransactionClient,
   ): Promise<void> {
     if (Object.keys(updates).length === 0) return;
-    // 事务内同步：写失败必须冒泡让整个事务回滚，不能像独立调用那样吞掉，
-    // 否则「商品已改、菜单仍旧」的半成功会以成功响应返回给商家。
+    // 菜单商品名称冲突转成可读业务异常；写失败必须冒泡，不能吞掉造成「商品已改、菜单仍旧」
+    const applyUpdates = async (
+      client: PrismaService | Prisma.TransactionClient,
+    ): Promise<void> => {
+      try {
+        await client.scanOrderingMenuProduct.updateMany({
+          where: { storeId, productId, deletedAt: null },
+          data: updates,
+        });
+      } catch (error: unknown) {
+        rethrowMenuProductWriteError(error);
+      }
+    };
+
     if (tx) {
-      await tx.scanOrderingMenuProduct.updateMany({
-        where: { storeId, productId, deletedAt: null },
-        data: updates,
-      });
+      await applyUpdates(tx);
       return;
     }
-    try {
-      await this.prisma.scanOrderingMenuProduct.updateMany({
-        where: { storeId, productId, deletedAt: null },
-        data: updates,
-      });
-      await this.invalidateCache(storeId);
-    } catch {
-      return;
-    }
+    await applyUpdates(this.prisma);
+    await this.invalidateCache(storeId);
   }
 
   /** 解析（必要时创建）扫码菜单分类，事务内外共用 */
