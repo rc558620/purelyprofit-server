@@ -365,6 +365,49 @@ describe('SalesRecordReportService', () => {
     expect(row[1]).toBe('A01 台位费（固定）×1；绿茶×2');
   });
 
+  it('CSV 支付方式列按实际收款来源用「、」拼接（套餐已付 + 现场尾款）', () => {
+    const order = {
+      id: 51,
+      orderNo: '#20260514-051',
+      paymentMethod: 'wechat',
+      customerPaymentMethod: 'wechat',
+      grouponPlatform: null,
+      voucherPlatform: null,
+      voucherCode: null,
+      voucherFaceAmount: null,
+      cardDeductAmount: 0,
+      balancePaidAmount: 0,
+      operatorNameSnapshot: '老板',
+      note: null,
+      date: new Date('2026-05-14T10:00:00.000Z'),
+      refund: null,
+      spaceSession: {
+        voucherOrderId: 501,
+        packageSpacePolicy: 'separately_timed',
+        packagePaidAmountFen: 6240,
+        space: { name: 'A02' },
+        prepaidAmount: null,
+        prepaidPaymentMethod: null,
+        prepaidCustomerPaymentMethod: null,
+        sessionRenewRecords: [],
+      },
+      items: [
+        {
+          id: 510,
+          productId: null,
+          productName: '空间费用 2小时16分钟',
+          categoryName: '空间费用',
+          salePrice: new Prisma.Decimal('13720'),
+          profit: new Prisma.Decimal('13720'),
+          quantity: 1,
+        },
+      ],
+    } as unknown as SaleOrderWithItems;
+
+    const row = buildCsvRowFromOrder(order);
+    expect(row[5]).toBe('纯利宝团购、微信');
+  });
+
   it('getReport 会为台位费和预付款补充空间名称并按空间拆分聚合', async () => {
     commerceAccessService.resolveViewStoreId.mockResolvedValue(18);
     prismaService.saleOrder.findMany.mockResolvedValue([
@@ -888,14 +931,17 @@ describe('SalesRecordReportService', () => {
     expect(output).toContain('#20260514-0012');
     expect(end).toHaveBeenCalledTimes(1);
 
-    // CSV 行不读操作员角色与续费记录：少两层关联，大导出时省下可观成本
+    // CSV 行不读操作员角色（省一层关联）；收款构成字段（预付/续费/卡余额）
+    // 用于支付方式列按实际来源拼接多标签
     const [[csvArgs]] = prismaService.saleOrder.findMany.mock.calls as Array<
       [{ select: { spaceSession: { select: Record<string, unknown> } } }]
     >;
     expect(csvArgs.select).not.toHaveProperty('operatorStaff');
-    expect(csvArgs.select.spaceSession.select).not.toHaveProperty(
+    expect(csvArgs.select.spaceSession.select).toHaveProperty(
       'sessionRenewRecords',
     );
+    expect(csvArgs.select).toHaveProperty('cardDeductAmount');
+    expect(csvArgs.select).toHaveProperty('balancePaidAmount');
   });
 
   it('streamReportCsv 取满一批时会按游标续查，不漏单也不重复', async () => {

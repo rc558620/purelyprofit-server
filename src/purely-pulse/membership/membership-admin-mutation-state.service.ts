@@ -45,6 +45,12 @@ export class PulseMembershipAdminMutationStateService {
       this.cacheInvalidatorService.invalidatePulseSessionNotification(memberId),
       this.cacheInvalidatorService.invalidatePulseSessionBootstrap(memberId),
       this.cacheInvalidatorService.invalidatePulseOnboardingStatus(memberId),
+      // 商家端会员中心 / 档案读缓存与降级态缓存必须一并失效，
+      // 否则管理员改档后最多 120s 仍展示旧档位、降级限制仍按旧状态生效
+      this.cacheInvalidatorService.invalidatePlatformMembershipDerived(
+        memberId,
+      ),
+      this.cacheInvalidatorService.invalidateMembershipDerived(memberId),
       this.accessService.kickAllStoreUsers(memberId),
     ]);
   }

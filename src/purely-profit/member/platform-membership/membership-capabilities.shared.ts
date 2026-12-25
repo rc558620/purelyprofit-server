@@ -4,6 +4,7 @@ export type MembershipRuntimeLevel = 'free' | PlatformMembershipPlanId;
 
 export type MembershipRuleConfig = {
   productLimit: number | null;
+  categoryLimit: number | null;
   employeeLimit: number | null;
   spaceLimit: number | null;
   historyDays: number | null;
@@ -83,7 +84,7 @@ export const MEMBERSHIP_CAPABILITIES: Record<
   monthly: {
     level: 'monthly',
     productLimit: 30,
-    categoryLimit: null,
+    categoryLimit: 20,
     employeeLimit: 5,
     historyLimitDays: null,
     canExportReport: true,
@@ -96,13 +97,13 @@ export const MEMBERSHIP_CAPABILITIES: Record<
     canAccessEmployeeManagement: true,
     canAccessReportCenter: true,
     canAccessHandover: true,
-    spaceLimit: 10,
+    spaceLimit: 20,
     canUseSubAccount: false,
   },
   quarterly: {
     level: 'quarterly',
     productLimit: 100,
-    categoryLimit: null,
+    categoryLimit: 50,
     employeeLimit: 10,
     historyLimitDays: null,
     canExportReport: true,
@@ -120,9 +121,9 @@ export const MEMBERSHIP_CAPABILITIES: Record<
   },
   yearly: {
     level: 'yearly',
-    productLimit: null,
-    categoryLimit: null,
-    employeeLimit: null,
+    productLimit: 300,
+    categoryLimit: 100,
+    employeeLimit: 100,
     historyLimitDays: null,
     canExportReport: true,
     bonusPoints: 1500,
@@ -134,14 +135,14 @@ export const MEMBERSHIP_CAPABILITIES: Record<
     canAccessEmployeeManagement: true,
     canAccessReportCenter: true,
     canAccessHandover: true,
-    spaceLimit: null,
+    spaceLimit: 100,
     canUseSubAccount: true,
   },
   lifetime: {
     level: 'lifetime',
-    productLimit: null,
-    categoryLimit: null,
-    employeeLimit: null,
+    productLimit: 300,
+    categoryLimit: 100,
+    employeeLimit: 100,
     historyLimitDays: null,
     canExportReport: true,
     bonusPoints: 1500,
@@ -153,7 +154,7 @@ export const MEMBERSHIP_CAPABILITIES: Record<
     canAccessEmployeeManagement: true,
     canAccessReportCenter: true,
     canAccessHandover: true,
-    spaceLimit: null,
+    spaceLimit: 100,
     canUseSubAccount: true,
   },
 };
@@ -163,6 +164,7 @@ export const buildMembershipRuleConfig = (
   capabilities: MembershipCapabilities,
 ): MembershipRuleConfig => ({
   productLimit: capabilities.productLimit,
+  categoryLimit: capabilities.categoryLimit,
   employeeLimit: capabilities.employeeLimit,
   spaceLimit: capabilities.spaceLimit,
   historyDays: capabilities.historyLimitDays,

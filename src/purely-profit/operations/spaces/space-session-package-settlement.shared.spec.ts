@@ -4,6 +4,8 @@ import { buildSettlementSessionItemRows } from './space-session-settlement-order
 import {
   assertSpacePackageCheckoutPayload,
   calcSpacePackageFeeFen,
+  hasPackagePaidGrouponMarker,
+  isPackagePaidOnlyCheckout,
   isSpacePackageSession,
   resolveSpacePackageSettlement,
 } from './space-session-package-settlement.shared';
@@ -81,6 +83,54 @@ describe('空间套餐结账校验', () => {
         },
       }),
     ).not.toThrow();
+  });
+
+  it('套餐零应收允许团购已付标记，但仍禁止券面字段与会员卡叠加', () => {
+    expect(() =>
+      assertSpacePackageCheckoutPayload({
+        session: PACKAGE_SESSION,
+        payload: { paymentMethod: 'groupon_voucher' },
+        allowPackagePaidGroupon: true,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertSpacePackageCheckoutPayload({
+        session: PACKAGE_SESSION,
+        payload: {
+          paymentMethod: 'groupon_voucher',
+          grouponCode: 'MT001',
+          grouponPlatform: 'meituan',
+        },
+        allowPackagePaidGroupon: true,
+      }),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      assertSpacePackageCheckoutPayload({
+        session: PACKAGE_SESSION,
+        payload: {
+          paymentMethod: 'groupon_voucher',
+          settlements: [{ kind: 'member_card' }],
+        },
+        allowPackagePaidGroupon: true,
+      }),
+    ).toThrow(BadRequestException);
+  });
+
+  it('套餐零应收判定与团购已付标记识别', () => {
+    expect(isPackagePaidOnlyCheckout(PACKAGE_SESSION, 0)).toBe(true);
+    expect(isPackagePaidOnlyCheckout(PACKAGE_SESSION, 74.8)).toBe(false);
+    expect(
+      isPackagePaidOnlyCheckout(
+        { voucherOrderId: null, packageSpacePolicy: null },
+        0,
+      ),
+    ).toBe(false);
+    expect(
+      hasPackagePaidGrouponMarker({ paymentMethod: 'groupon_voucher' }),
+    ).toBe(true);
+    expect(hasPackagePaidGrouponMarker({ paymentMethod: 'wechat' })).toBe(
+      false,
+    );
   });
 
   it('非套餐会话不触发套餐互斥校验', () => {

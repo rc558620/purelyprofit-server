@@ -82,6 +82,7 @@ describe('ProductsService', () => {
     // 事务桩：把回调直接放在同一个 prisma 桩上执行，
     // 这样「商品 + 规格 + 菜单同事务」的断言仍能命中 prismaService。
     $transaction: jest.fn(),
+    $executeRaw: jest.fn(),
   };
 
   const configService = {
@@ -96,6 +97,7 @@ describe('ProductsService', () => {
 
   const platformMembershipAccessService = {
     ensureProductQuotaAvailable: jest.fn(),
+    ensureCategoryQuotaAvailable: jest.fn(),
   };
 
   const mockedEnsureProductCategory = jest.mocked(ensureProductCategory);
@@ -256,6 +258,9 @@ describe('ProductsService', () => {
     }
 
     platformMembershipAccessService.ensureProductQuotaAvailable.mockResolvedValue(
+      undefined,
+    );
+    platformMembershipAccessService.ensureCategoryQuotaAvailable.mockResolvedValue(
       undefined,
     );
     mockedEnsureProductCategory.mockResolvedValue(
@@ -536,10 +541,11 @@ describe('ProductsService', () => {
 
     expect(
       platformMembershipAccessService.ensureProductQuotaAvailable,
-    ).toHaveBeenCalledWith(storeId);
+    ).toHaveBeenCalledWith(storeId, prismaService);
     expect(mockedEnsureProductCategory).toHaveBeenCalledWith(prismaService, {
       storeId,
       categoryName: '饮品',
+      beforeCreate: expect.any(Function),
     });
     expect(mockedResolveProductCode).toHaveBeenCalledWith(prismaService, {
       storeId,
@@ -668,6 +674,35 @@ describe('ProductsService', () => {
     expect(mockedCreateProductRecord).not.toHaveBeenCalled();
   });
 
+  it('create 隐式新建分类超出分类额度时阻断并回滚', async () => {
+    setupCreateMocks();
+    platformMembershipAccessService.ensureCategoryQuotaAvailable.mockRejectedValue(
+      new ForbiddenException(
+        '当前会员套餐最多可创建 20 个商品分类，请升级会员后继续添加',
+      ),
+    );
+    mockedEnsureProductCategory.mockImplementation(async (_prisma, params) => {
+      await params.beforeCreate?.();
+      return { id: 7 };
+    });
+
+    await expect(
+      service.create(user, {
+        storeId: 18,
+        category: '新分类',
+        name: '可乐',
+        price: 5,
+        costPrice: 3,
+        unit: '瓶',
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(
+      platformMembershipAccessService.ensureCategoryQuotaAvailable,
+    ).toHaveBeenCalledWith(18, prismaService);
+    expect(mockedCreateProductRecord).not.toHaveBeenCalled();
+  });
+
   it('update 会只编排查找、权限、domain、query 和 mapper', async () => {
     const updated = createProductRecordFixture({
       code: 'SKU-002',
@@ -710,6 +745,7 @@ describe('ProductsService', () => {
     expect(mockedEnsureProductCategory).toHaveBeenCalledWith(prismaService, {
       storeId: 18,
       categoryName: '汽水',
+      beforeCreate: expect.any(Function),
     });
     expect(mockedUpdateProductRecord).toHaveBeenCalledWith(prismaService, 11, {
       name: '雪碧',
@@ -722,6 +758,28 @@ describe('ProductsService', () => {
       profit: 200,
     });
     expect(mockedBuildProductResponse).toHaveBeenCalledWith(updated);
+  });
+
+  it('update 隐式新建分类超出分类额度时阻断更新', async () => {
+    setupUpdateMocks({ categoryId: 9 });
+    platformMembershipAccessService.ensureCategoryQuotaAvailable.mockRejectedValue(
+      new ForbiddenException(
+        '当前会员套餐最多可创建 20 个商品分类，请升级会员后继续添加',
+      ),
+    );
+    mockedEnsureProductCategory.mockImplementation(async (_prisma, params) => {
+      await params.beforeCreate?.();
+      return { id: 9 };
+    });
+
+    await expect(
+      service.update(user, 11, { category: '新分类' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(
+      platformMembershipAccessService.ensureCategoryQuotaAvailable,
+    ).toHaveBeenCalledWith(18, prismaService);
+    expect(mockedUpdateProductRecord).not.toHaveBeenCalled();
   });
 
   it('update 只改 price 时 profit 联动重算', async () => {

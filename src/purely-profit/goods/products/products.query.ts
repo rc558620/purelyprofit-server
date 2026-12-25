@@ -203,7 +203,7 @@ export async function findProductStore(
 }
 
 export async function findProductCategoryByName(
-  prisma: PrismaService,
+  prisma: PrismaService | Prisma.TransactionClient,
   storeId: number,
   name: string,
 ): Promise<ProductCategoryRecord | null> {
@@ -236,7 +236,7 @@ export async function createProductCategory(
 }
 
 export async function findProductCodeConflict(
-  prisma: PrismaService,
+  prisma: PrismaService | Prisma.TransactionClient,
   params: {
     storeId: number;
     code: string;

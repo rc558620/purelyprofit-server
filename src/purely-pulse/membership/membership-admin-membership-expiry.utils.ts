@@ -29,6 +29,12 @@ export async function resolveAdminMembershipExpiry(
   nextLevel: PulseAdminMemberLevel,
   getPlanConfig: PlanConfigResolver,
 ): Promise<Date | null> {
+  // 免费会员永远没有到期时间：忽略调用方误传的 expiry，
+  // 否则会写出 currentPlanId=null + expiresAt 未来的脏档案
+  if (nextLevel === 'free') {
+    return null;
+  }
+
   const rawExpiry = dto.membershipExpiry ?? dto.expireAt ?? dto.expiryAt;
   if (rawExpiry !== null && rawExpiry !== undefined) {
     const explicitExpiry = new Date(rawExpiry);
@@ -36,10 +42,6 @@ export async function resolveAdminMembershipExpiry(
       throw new BadRequestException('会员到期时间不合法');
     }
     return explicitExpiry;
-  }
-
-  if (nextLevel === 'free') {
-    return null;
   }
 
   if (nextLevel === 'lifetime') {

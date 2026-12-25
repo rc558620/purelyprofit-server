@@ -126,6 +126,12 @@ export class ClubScanOrderingCartService {
   ): Promise<ClubCartPayload> {
     // 购物车行 + 会话归属一次取回并校验，后续步骤不再重查会话
     const item = await this.cartQuery.requireCartItemEditor(user, itemId);
+    // 与加购同一道到期门禁：到期前已开始的会话允许继续改量，到期后新会话不可写
+    await this.downgradeService.assertStoreCanOrder(
+      item.session.storeId,
+      SCAN_ORDER_BLOCKED_MESSAGE,
+      item.session.createdAt,
+    );
     // 改量同样要校验库存：否则用户把步进器点到大数量也能成功，直到提交订单才被
     // 库存预留打回。口径＝本行新数量 + 该商品其它规格行已占数量。
     // 商品快照与其它购物车行数量互不依赖，并行发起省一次数据库往返。

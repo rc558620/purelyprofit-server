@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service';
+import { ensureMembershipPlanDurationsFresh } from '../../purely-profit/member/platform-membership/membership-expiry.utils';
 import {
   MEMBER_COUNT_LATERAL,
   MEMBER_PAGE_FROM,
@@ -66,6 +67,9 @@ export async function loadAdminMemberPage(
   if (filters.storeIds !== null && filters.storeIds.length === 0) {
     return { rows: [], total: 0 };
   }
+
+  // SQL 到期推导使用 DB 套餐配置，执行前确保内存镜像已同步
+  await ensureMembershipPlanDurationsFresh(prisma);
 
   const memberCountJoin =
     filters.sortBy === 'memberCount' ? MEMBER_COUNT_LATERAL : Prisma.empty;
@@ -252,6 +256,8 @@ export async function loadAdminMemberListStats(
       partnerCount: 0,
     };
   }
+
+  await ensureMembershipPlanDurationsFresh(prisma);
 
   const statusExpression = buildStatusExpression(now);
   const where = buildWhere(filters, now);

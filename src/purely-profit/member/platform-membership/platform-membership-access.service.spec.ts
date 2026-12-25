@@ -14,6 +14,9 @@ describe('PlatformMembershipAccessService', () => {
     product: {
       count: jest.fn(),
     },
+    productCategory: {
+      count: jest.fn(),
+    },
     employee: {
       count: jest.fn(),
     },
@@ -51,6 +54,89 @@ describe('PlatformMembershipAccessService', () => {
         '当前会员套餐最多可录入 3 个商品，请升级会员后继续添加',
       ),
     );
+  });
+
+  it('免费版商品分类达到上限时阻止继续新增', async () => {
+    prismaService.storeMembershipProfile.findUnique.mockResolvedValue(null);
+    prismaService.productCategory.count.mockResolvedValue(1);
+
+    await expect(service.ensureCategoryQuotaAvailable(18)).rejects.toEqual(
+      new ForbiddenException(
+        '当前会员套餐最多可创建 1 个商品分类，请升级会员后继续添加',
+      ),
+    );
+    expect(prismaService.productCategory.count).toHaveBeenCalledWith({
+      where: { storeId: 18, deletedAt: null },
+    });
+  });
+
+  it('月度会员商品分类未达到 20 个上限时允许新增', async () => {
+    prismaService.storeMembershipProfile.findUnique.mockResolvedValue({
+      currentPlanId: 'monthly',
+      startsAt: new Date('2026-05-01T00:00:00.000Z'),
+      expiresAt: new Date('2026-06-01T00:00:00.000Z'),
+    });
+    prismaService.productCategory.count.mockResolvedValue(19);
+
+    await expect(
+      service.ensureCategoryQuotaAvailable(18),
+    ).resolves.toBeUndefined();
+  });
+
+  it('年度会员商品分类达到 100 个上限时阻止继续新增', async () => {
+    prismaService.storeMembershipProfile.findUnique.mockResolvedValue({
+      currentPlanId: 'yearly',
+      startsAt: new Date('2026-01-01T00:00:00.000Z'),
+      expiresAt: new Date('2027-01-01T00:00:00.000Z'),
+    });
+    prismaService.productCategory.count.mockResolvedValue(100);
+
+    await expect(service.ensureCategoryQuotaAvailable(18)).rejects.toEqual(
+      new ForbiddenException(
+        '当前会员套餐最多可创建 100 个商品分类，请升级会员后继续添加',
+      ),
+    );
+  });
+
+  it('会员降级后存量商品分类超额时提示已有数量与上限', async () => {
+    prismaService.storeMembershipProfile.findUnique.mockResolvedValue({
+      currentPlanId: 'monthly',
+      startsAt: new Date('2026-04-01T00:00:00.000Z'),
+      expiresAt: new Date('2026-05-01T00:00:00.000Z'),
+    });
+    prismaService.productCategory.count.mockResolvedValue(5);
+
+    await expect(service.ensureCategoryQuotaAvailable(18)).rejects.toEqual(
+      new ForbiddenException(
+        '当前已有 5 个商品分类，已超出当前会员套餐 1 个的上限；已录入的商品分类可正常使用，续费或升级会员后可继续新增',
+      ),
+    );
+  });
+
+  it('ensureProductQuotaAvailable / ensureSpaceQuotaAvailable 支持传入事务执行器', async () => {
+    const transaction = {
+      storeMembershipProfile: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
+      product: { count: jest.fn().mockResolvedValue(3) },
+      space: { count: jest.fn().mockResolvedValue(1) },
+    };
+
+    await expect(
+      service.ensureProductQuotaAvailable(18, transaction as never),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(transaction.product.count).toHaveBeenCalledWith({
+      where: { storeId: 18, deletedAt: null },
+    });
+
+    await expect(
+      service.ensureSpaceQuotaAvailable(18, transaction as never),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(transaction.space.count).toHaveBeenCalledWith({
+      where: { storeId: 18, deletedAt: null },
+    });
+    expect(prismaService.product.count).not.toHaveBeenCalled();
+    expect(prismaService.space.count).not.toHaveBeenCalled();
   });
 
   it('月度会员在职员工未达到上限时允许新增', async () => {

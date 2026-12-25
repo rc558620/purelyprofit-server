@@ -9,6 +9,7 @@ import { CacheInvalidatorService } from '../../../redis/invalidator';
 import { PlatformPaymentOrderService } from '../../payments/platform-payment-order.service';
 import { StoreMembershipLockedPriceService } from './store-membership-locked-price.service';
 import { PlatformMembershipActivationService } from './platform-membership-activation.service';
+import { ensureMembershipPlanDurationsFresh } from './membership-expiry.utils';
 import { PlatformMembershipPromoService } from './platform-membership-promo.service';
 import {
   ensureMembershipProfile,
@@ -146,6 +147,17 @@ export class PlatformMembershipPaymentActivationService {
       where: { orderNo: params.paymentOrderNo },
       select: { operatorUserId: true },
     });
+
+    // 先锁档案行再读取：并发生效的两笔订单（重复回调 / 补偿并行）若各自读到
+    // 同一份 expiresAt 快照，后写会覆盖前写导致其中一期的时长凭空丢失
+    await tx.$queryRaw`
+      SELECT id FROM store_membership_profiles
+      WHERE store_id = ${order.storeId}
+      FOR UPDATE
+    `;
+
+    // 生效前刷新套餐时长镜像：续期起算依赖 DB 套餐配置而非代码默认值
+    await ensureMembershipPlanDurationsFresh(tx);
 
     // 生效时才读一次档案与合伙人：与扣减在同一事务内，
     // 避免「算价时的快照」与「生效时的实际值」不一致

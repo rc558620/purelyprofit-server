@@ -98,6 +98,8 @@ export const buildSettlementSaleOrderParams = (
 ): Omit<CreateSessionSaleOrderParams, 'transaction'> => ({
   storeId: params.session.storeId,
   checkoutAt: params.checkoutAt,
+  // 套餐零应收场景下 paymentMethod=groupon_voucher 表示「团购套餐已付」的资金来源，
+  // 不产生现场现金流水；任何按支付渠道统计的口径都必须走 paymentEvents / 现金流，不能直接按本字段归账。
   paymentMethod: params.paymentMethod,
   note: params.note,
   items: settlement.orderItems,

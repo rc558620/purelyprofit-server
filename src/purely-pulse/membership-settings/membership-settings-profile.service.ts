@@ -10,6 +10,11 @@ import {
   MEMBERSHIP_SETTING_PLAN_ORDER,
 } from './membership-settings.constants';
 import {
+  applyMembershipPlanDurations,
+  ensureMembershipPlanDurationsFresh,
+} from '../../purely-profit/member/platform-membership/membership-expiry.utils';
+import { invalidatePlanCatalogCache } from '../../purely-profit/member/platform-membership/platform-membership.query';
+import {
   listMembershipPlanSettingRecords,
   upsertMembershipPlanSettingRecord,
 } from './membership-settings.query';
@@ -39,11 +44,13 @@ export class PulseMembershipSettingsProfileService {
     );
 
     if (missingPlanIds.length === 0) {
-      // 按 MEMBERSHIP_SETTING_PLAN_ORDER 定义的顺序排列返回，
-      // 不依赖 DB 查询结果的插入序
-      return MEMBERSHIP_SETTING_PLAN_ORDER.map(
+      const orderedSettings = MEMBERSHIP_SETTING_PLAN_ORDER.map(
         (planId) => existingByPlanId.get(planId)!,
       );
+      applyMembershipPlanDurations(orderedSettings);
+      // 按 MEMBERSHIP_SETTING_PLAN_ORDER 定义的顺序排列返回，
+      // 不依赖 DB 查询结果的插入序
+      return orderedSettings;
     }
 
     // 仅对缺失的 planId 执行 upsert 补齐，不覆盖已有记录的用户修改值
@@ -71,9 +78,11 @@ export class PulseMembershipSettingsProfileService {
       MembershipPlanSettingRecord
     >(allSettings.map((setting) => [setting.planId, setting]));
 
-    return MEMBERSHIP_SETTING_PLAN_ORDER.map(
+    const orderedSettings = MEMBERSHIP_SETTING_PLAN_ORDER.map(
       (planId) => allByPlanId.get(planId)!,
     );
+    applyMembershipPlanDurations(orderedSettings);
+    return orderedSettings;
   }
 
   async updatePlanSetting(
@@ -88,6 +97,11 @@ export class PulseMembershipSettingsProfileService {
         patch,
       },
     );
+
+    // 套餐时长/价格变更后：强制刷新内存时长镜像 + 清空套餐目录进程内缓存，
+    // 让到期推导与续费价格立即读到新配置
+    await ensureMembershipPlanDurationsFresh(this.prisma, { force: true });
+    invalidatePlanCatalogCache();
 
     return this.toSettingDto(updatedSetting);
   }

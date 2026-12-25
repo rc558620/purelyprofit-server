@@ -24,11 +24,11 @@ import {
 } from './space-sessions.mapper';
 import {
   buildSpaceSessionSettlement,
-  buildSettlementPrepaidMetadata,
   resolveCheckoutPreviewFeeMode,
   resolveRenewRecordsGrouponFallback,
 } from './space-session-settlement.shared';
 import {
+  buildCheckoutSettlementMetadataParams,
   normalizeCheckoutPayload,
   normalizeCheckoutPreviewPayload,
 } from './space-session-checkout-payload.shared';
@@ -40,7 +40,16 @@ import {
   type SpacePrintSettings,
 } from './space-print-settings.service';
 import { resolveGrouponVoucherFacts } from './space-care-record-snapshot.shared';
-import { assertSpacePackageCheckoutPayload } from './space-session-package-settlement.shared';
+import {
+  assertSpacePackageCheckoutPayload,
+  hasPackagePaidGrouponMarker,
+  isPackagePaidOnlyCheckout,
+  isSpacePackageSession,
+} from './space-session-package-settlement.shared';
+import {
+  SPACE_SESSION_PACKAGE_ERROR_CODE,
+  spaceSessionPackageBadRequest,
+} from './space-session-package.errors';
 import type { SpaceSessionRecord } from './space-sessions.types';
 import type { SpaceStatusValue } from './spaces.constants';
 
@@ -156,8 +165,15 @@ export class SpaceSessionCheckoutService {
       throw new ConflictException('当前会话已结账，无法重复操作');
     }
 
-    const payload = normalizeCheckoutPayload(dto);
-    assertSpacePackageCheckoutPayload({ session, payload });
+    const isPackageSession = isSpacePackageSession(session);
+    const payload = normalizeCheckoutPayload(dto, {
+      allowPackagePaidGroupon: isPackageSession,
+    });
+    assertSpacePackageCheckoutPayload({
+      session,
+      payload,
+      allowPackagePaidGroupon: isPackageSession,
+    });
     const lockPayload = await this.resolveCheckoutLockPayload(session, payload);
     // 设计意图：结账计费时间使用锁单时刻（lockedAt）而非真实结账时刻，
     // 这是为了避免用户预览结账后因操作耗时（最长锁 TTL=5min）
@@ -194,11 +210,35 @@ export class SpaceSessionCheckoutService {
       voucherProductName,
       voucherCost: voucherFacts ?? undefined,
     });
+    // 套餐零应收：现场无需收款，统一归一为团购套餐已付（旧端传 wechat/cash 也兜底纠正）
+    const isPackagePaidOnly = isPackagePaidOnlyCheckout(
+      session,
+      settlement.totalAmount,
+    );
+    if (
+      isPackageSession &&
+      !isPackagePaidOnly &&
+      hasPackagePaidGrouponMarker(payload)
+    ) {
+      throw spaceSessionPackageBadRequest(
+        SPACE_SESSION_PACKAGE_ERROR_CODE.RULE_CONFLICT_PAYMENT,
+        '结账金额已变化，请重新预览后再结账',
+      );
+    }
+    // 零应收套餐不能把客户端选的现场渠道/第二张券字段带入落库
+    const settleVoucherMetadata = buildCheckoutSettlementMetadataParams({
+      session,
+      checkoutPayload: payload,
+      renewGrouponFallback,
+      isPackagePaidOnly,
+    });
 
     const updated = await this.settlementService.settleSession(user, {
       session,
       checkoutAt,
-      paymentMethod: payload.paymentMethod,
+      paymentMethod: isPackagePaidOnly
+        ? 'groupon_voucher'
+        : payload.paymentMethod,
       note: payload.note,
       settlement,
       renewRecords,
@@ -209,40 +249,7 @@ export class SpaceSessionCheckoutService {
       ...(payload.expectedPayable !== undefined
         ? { expectedPayable: payload.expectedPayable }
         : {}),
-      // BUG-4 fix: 团购元数据回退链 = checkout payload → session.prepaid*（开台预付）→ 续费记录。
-      // 三选一规则已收敛到 buildSettlementPrepaidMetadata（内含 voucherFaceAmount 的
-      // skipPrepaidVoucherPersistence 不变量），与自动结账共用同一实现。
-      ...buildSettlementPrepaidMetadata({
-        checkoutPayload: {
-          grouponCode: payload.grouponCode,
-          grouponPlatform: payload.grouponPlatform,
-          voucherCode: payload.voucherCode,
-          voucherPlatform: payload.voucherPlatform,
-          voucherFaceAmount: payload.voucherFaceAmount,
-        },
-        session,
-        renewGrouponFallback,
-      }),
-      // B4 fix: customerPaymentMethod 仅来自 checkout payload，
-      // 不再从续费记录回退，避免混合支付场景下篡改真实尾款支付方式
-      ...(payload.customerPaymentMethod
-        ? { customerPaymentMethod: payload.customerPaymentMethod }
-        : {}),
-      ...(payload.settlementChannel
-        ? { settlementChannel: payload.settlementChannel }
-        : {}),
-      ...(payload.settlementStatus !== undefined
-        ? { settlementStatus: payload.settlementStatus }
-        : {}),
-      ...(payload.platformReceivable !== undefined
-        ? { platformReceivable: payload.platformReceivable }
-        : {}),
-      ...(payload.platformSettledAmount !== undefined
-        ? { platformSettledAmount: payload.platformSettledAmount }
-        : {}),
-      ...(payload.platformFee !== undefined
-        ? { platformFee: payload.platformFee }
-        : {}),
+      ...settleVoucherMetadata,
       // ⑤ 修复：台位费口径审计字段
       ...(payload.timeFeeMode !== undefined
         ? { timeFeeMode: payload.timeFeeMode }

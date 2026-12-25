@@ -22,6 +22,7 @@ import {
   resolveReportProductName,
 } from './sales-record-display-name.utils';
 import { resolveSalesRecordAmountsFromOrder } from './sales-record.domain';
+import { buildSalesRecordPaymentLabels } from './sales-record-payment-labels.shared';
 import type { SalesCsvOrder } from './sales-record-export.query';
 import type { SalesReportOrder } from './sales-record-report.query';
 
@@ -49,6 +50,8 @@ const PAYMENT_METHOD_LABELS: Record<string, string> = {
   alipay: '支付宝',
   card: '刷卡',
   groupon_voucher: '团购券',
+  balance: '余额',
+  platform: '平台结算',
   other: '其他',
 };
 
@@ -102,15 +105,23 @@ export function buildCsvRowFromOrder(
 
   const note = toOptionalText(order.note) ?? '-';
 
-  // 顾客使用团购券时，支付方式显示「XX团购」（平台名 + 团购），而非门店结算方式
+  // 支付方式列与销售记录卡片头同口径：按实际收款来源拼接（多来源用「、」分隔），
+  // 避免团购套餐 + 现场尾款订单只显示单个结账渠道（如「微信」）
+  const eventLabels = buildSalesRecordPaymentLabels({
+    order,
+    payableAmount: amounts.payableAmount,
+    grouponVoucherBreakdown: amounts.grouponVoucherBreakdown,
+  });
   const effectivePaymentMethod =
     order.customerPaymentMethod === 'groupon_voucher'
       ? 'groupon_voucher'
       : order.paymentMethod;
-  const paymentLabel =
+  const fallbackPaymentLabel =
     effectivePaymentMethod === 'groupon_voucher'
       ? buildGrouponLabel(order.grouponPlatform ?? order.voucherPlatform)
       : resolvePaymentLabel(effectivePaymentMethod);
+  const paymentLabel =
+    eventLabels.length > 0 ? eventLabels.join('、') : fallbackPaymentLabel;
   // 团购平台列：拼音/英文标识映射为中文平台名（如 chunlibao → 纯利宝）
   const grouponPlatform = toOptionalText(order.grouponPlatform)
     ? resolveGrouponPlatformZh(order.grouponPlatform)

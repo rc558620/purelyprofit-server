@@ -584,12 +584,20 @@ describe('PlatformMembershipService', () => {
     expect(service.listPlanRules()).toEqual({
       rows: [
         {
+          key: 'category_limit',
+          name: '商品分类',
+          free: '最多 1 个',
+          monthly: '最多 20 个',
+          quarterly: '最多 50 个',
+          yearly: '最多 100 个',
+        },
+        {
           key: 'product_limit',
           name: '商品录入',
           free: '最多 3 个',
           monthly: '最多 30 个',
           quarterly: '最多 100 个',
-          yearly: '无上限',
+          yearly: '最多 300 个',
         },
         {
           key: 'staff_limit',
@@ -597,7 +605,7 @@ describe('PlatformMembershipService', () => {
           free: '0 人',
           monthly: '最多 5 人',
           quarterly: '最多 10 人',
-          yearly: '无上限',
+          yearly: '最多 100 人',
         },
         {
           key: 'history_range',
@@ -608,8 +616,8 @@ describe('PlatformMembershipService', () => {
           yearly: '不限时段',
         },
         {
-          key: 'report_export',
-          name: '报表导出',
+          key: 'report_center',
+          name: '报表中心',
           free: '不可用',
           monthly: '可用',
           quarterly: '可用',
@@ -643,11 +651,35 @@ describe('PlatformMembershipService', () => {
           key: 'space_limit',
           name: '空间管理',
           free: '最多 1 个',
-          monthly: '最多 10 个',
+          monthly: '最多 20 个',
           quarterly: '最多 30 个',
-          yearly: '无上限',
+          yearly: '最多 100 个',
+        },
+        {
+          key: 'handover',
+          name: '员工交班',
+          free: '不可用',
+          monthly: '可用',
+          quarterly: '可用',
+          yearly: '可用',
         },
       ],
+    });
+  });
+
+  it('新客额度功能开启时 listPlanRules 追加用户额度行', () => {
+    configService.get.mockImplementation((key: string) =>
+      key === 'newCustomerQuota.enabled' ? true : undefined,
+    );
+
+    const rules = service.listPlanRules();
+    expect(rules.rows).toContainEqual({
+      key: 'new_customer_quota',
+      name: '用户额度',
+      free: '0 位',
+      monthly: '50 位新客',
+      quarterly: '100 位新客',
+      yearly: '300 位新客',
     });
   });
 

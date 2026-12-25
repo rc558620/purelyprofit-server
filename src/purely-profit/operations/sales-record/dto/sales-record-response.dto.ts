@@ -70,7 +70,8 @@ export class SalesRecordResponseDto {
   @ApiProperty({
     example: 'cash',
     enum: SALES_RECORD_PAYMENT_METHOD_VALUES,
-    description: '支付方式；balance 为扫码点餐余额支付',
+    description:
+      '支付方式；balance 为扫码点餐余额支付；空间套餐零应收结账时为 groupon_voucher（表示团购套餐已付资金来源，非现场收款渠道，多渠道统计请使用 paymentEvents）',
   })
   paymentMethod: SalesRecordPaymentMethodValue;
 

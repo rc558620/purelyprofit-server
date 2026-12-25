@@ -1,18 +1,25 @@
 import { DAY_MS } from './platform-membership.constants';
 import {
+  applyMembershipPlanDurations,
   calcRemainingDays,
   isMembershipDowngraded,
   isMembershipProfileActive,
+  resetMembershipPlanDurationsForTest,
   resolveMembershipExpiry,
   resolveMembershipLevel,
+  resolvePlanValidDays,
 } from './membership-expiry.utils';
 
 // AGES（lifetime）档位按 730 天有效期售卖，名称虽叫「永久」，但仍会真实到期。
 // 首页续费横幅/弹窗只认 isActive + remainingDays，两处口径破一即静默，
-// 所以这里把「有效期内 / 临期 / 已过期 / 真永久（expiresAt 为空）」四态钉死。
+// 所以这里把「有效期内 / 临期 / 已过期 / expiresAt 缺失按 startsAt 推导」四态钉死。
 describe('membership-expiry.utils', () => {
   const NOW = new Date('2026-05-23T12:00:00.000Z').getTime();
   const daysFromNow = (days: number): Date => new Date(NOW + days * DAY_MS);
+
+  afterEach(() => {
+    resetMembershipPlanDurationsForTest();
+  });
 
   describe('isMembershipProfileActive', () => {
     it('AGES(lifetime) 在有效期内视为会员', () => {
@@ -54,12 +61,56 @@ describe('membership-expiry.utils', () => {
       ).toBe(true);
     });
 
-    it('expiresAt 为空的 lifetime 属于历史真永久会员，不参与到期判定', () => {
+    it('expiresAt 为空的 lifetime 按 730 天推导到期，不再永不过期', () => {
       expect(
         isMembershipProfileActive(
           {
             currentPlanId: 'lifetime',
-            startsAt: daysFromNow(-900),
+            startsAt: daysFromNow(-700),
+            expiresAt: null,
+          },
+          NOW,
+        ),
+      ).toBe(true);
+      expect(
+        isMembershipProfileActive(
+          {
+            currentPlanId: 'lifetime',
+            startsAt: daysFromNow(-731),
+            expiresAt: null,
+          },
+          NOW,
+        ),
+      ).toBe(false);
+    });
+
+    it('历史 AGES（yearly + 无 expiresAt）按 730 天推导，临期与到期与其他档位一致', () => {
+      expect(
+        resolveMembershipLevel(
+          {
+            currentPlanId: 'yearly',
+            startsAt: daysFromNow(-722),
+            expiresAt: null,
+          },
+          NOW,
+        ),
+      ).toBe('lifetime');
+      expect(
+        resolveMembershipLevel(
+          {
+            currentPlanId: 'yearly',
+            startsAt: daysFromNow(-731),
+            expiresAt: null,
+          },
+          NOW,
+        ),
+      ).toBe('free');
+      expect(
+        isMembershipDowngraded(
+          {
+            currentPlanId: 'yearly',
+            previousPlanId: null,
+            startsAt: daysFromNow(-731),
             expiresAt: null,
           },
           NOW,
@@ -111,7 +162,14 @@ describe('membership-expiry.utils', () => {
       ).toBe(0);
     });
 
-    it('expiresAt 为空的 lifetime 不产生剩余天数，不打扰商家', () => {
+    it('expiresAt 为空的 lifetime 在 730 天窗口内返回真实剩余天数，过期归零', () => {
+      expect(
+        calcRemainingDays({
+          currentPlanId: 'lifetime',
+          startsAt: daysFromNow(-700),
+          expiresAt: null,
+        }),
+      ).toBe(30);
       expect(
         calcRemainingDays({
           currentPlanId: 'lifetime',
@@ -119,6 +177,35 @@ describe('membership-expiry.utils', () => {
           expiresAt: null,
         }),
       ).toBe(0);
+    });
+  });
+
+  describe('套餐时长读取 DB 套餐配置（内存镜像）', () => {
+    it('未同步时回落代码默认值，同步后以 DB 配置为准', () => {
+      expect(resolvePlanValidDays('lifetime')).toBe(730);
+
+      applyMembershipPlanDurations([
+        {
+          planId: 'lifetime',
+          validDays: 365,
+          durationMonths: null,
+        },
+        {
+          planId: 'monthly',
+          validDays: null,
+          durationMonths: 2,
+        },
+      ]);
+
+      expect(resolvePlanValidDays('lifetime')).toBe(365);
+      expect(resolvePlanValidDays('monthly')).toBe(60);
+      expect(
+        resolveMembershipExpiry({
+          currentPlanId: 'lifetime',
+          startsAt: daysFromNow(-100),
+          expiresAt: null,
+        }).expiresAt?.getTime(),
+      ).toBe(NOW - 100 * DAY_MS + 365 * DAY_MS);
     });
   });
 

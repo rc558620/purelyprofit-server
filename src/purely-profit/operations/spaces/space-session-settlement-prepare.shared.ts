@@ -11,10 +11,13 @@ import {
 import { assertAutoCheckoutDue } from './space-session-auto-checkout.shared';
 import {
   SPACE_SESSION_PACKAGE_ERROR_CODE,
+  spaceSessionPackageBadRequest,
   spaceSessionPackageConflict,
 } from './space-session-package.errors';
 import {
   assertSpacePackageCheckoutPayload,
+  hasPackagePaidGrouponMarker,
+  isPackagePaidOnlyCheckout,
   isSpacePackageSession,
 } from './space-session-package-settlement.shared';
 import type { PackageCommissionItemSource } from './space-session-settlement-commission.shared';
@@ -183,6 +186,7 @@ const assertPackageCheckoutAllowed = (
   }
   assertSpacePackageCheckoutPayload({
     session,
+    allowPackagePaidGroupon: true,
     payload: {
       paymentMethod: params.paymentMethod,
       customerPaymentMethod: params.customerPaymentMethod,
@@ -264,6 +268,20 @@ export const prepareSettlementInTransaction = async (
     latestSession,
     sourceRows,
   });
+  // 套餐零应收结账允许团购已付标记；现场仍有应收时禁止再叠加团购券
+  if (
+    isPackageSession &&
+    hasPackagePaidGrouponMarker(params) &&
+    !isPackagePaidOnlyCheckout(
+      sessionForSettlement,
+      freshSettlement.totalAmount,
+    )
+  ) {
+    throw spaceSessionPackageBadRequest(
+      SPACE_SESSION_PACKAGE_ERROR_CODE.RULE_CONFLICT_PAYMENT,
+      '结账金额已变化，请重新预览后再结账',
+    );
+  }
   return {
     latestSession,
     latestSpace,

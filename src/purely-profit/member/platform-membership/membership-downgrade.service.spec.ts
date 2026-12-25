@@ -147,7 +147,7 @@ describe('MembershipDowngradeService', () => {
       expect(state.remainingDays).toBe(200);
     });
 
-    it('历史永久会员（yearly + 无到期时间）不算降级，不受到期限制', async () => {
+    it('历史 AGES（yearly + 无到期时间）在 730 天内仍有效，不算降级', async () => {
       mockProfile({
         currentPlanId: 'yearly',
         startsAt: daysFromNow(-500),
@@ -158,6 +158,33 @@ describe('MembershipDowngradeService', () => {
 
       expect(state.isExpired).toBe(false);
       expect(state.level).toBe('lifetime');
+    });
+
+    it('历史 AGES 超过 730 天后按到期降级，与其他档位一致', async () => {
+      mockProfile({
+        currentPlanId: 'yearly',
+        startsAt: daysFromNow(-731),
+        expiresAt: null,
+      });
+
+      const state = await service.getDowngradeState(18);
+
+      expect(state.isExpired).toBe(true);
+      expect(state.level).toBe('free');
+      expect(state.remainingDays).toBe(0);
+    });
+
+    it('expiresAt 缺失的 lifetime 超过 730 天后同样降级', async () => {
+      mockProfile({
+        currentPlanId: 'lifetime',
+        startsAt: daysFromNow(-731),
+        expiresAt: null,
+      });
+
+      const state = await service.getDowngradeState(18);
+
+      expect(state.isExpired).toBe(true);
+      expect(state.level).toBe('free');
     });
 
     it('门店 id 非法时按未开通处理，不抛异常', async () => {

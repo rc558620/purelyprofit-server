@@ -13,6 +13,7 @@ export interface MembershipPlanSettingRecord {
   planId: MembershipSettingPlanId;
   planName: string;
   price: number;
+  durationMonths: number | null;
   validDays: number | null;
   updatedAt: Date;
 }

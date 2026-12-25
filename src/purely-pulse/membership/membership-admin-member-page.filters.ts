@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { resolvePlanValidDays } from '../../purely-profit/member/platform-membership/membership-expiry.utils';
+import { resolveDerivedPlanValidDays } from '../../purely-profit/member/platform-membership/membership-expiry.utils';
 import { buildContainsPattern } from '../../shared/like.utils';
 import type {
   PulseMemberFilterLevelValue,
@@ -13,7 +13,8 @@ import type { PulseAdminMemberPageFilters } from './membership-admin-member-page
  * ⚠️ 状态与等级表达式必须与 TS 侧同口径，改动任一侧都要同步：
  * - 状态：`resolveAdminMemberStatus` + `isPulseMemberActive` → `resolveMembershipLevel`；
  * - 等级：`toPulseMemberLevel`；
- * - 到期推导的套餐天数直接取 `resolvePlanValidDays`，不在 SQL 里硬编码。
+ * - 到期推导的套餐天数直接取 `resolveDerivedPlanValidDays`（读取 DB 套餐配置的内存镜像），
+ *   不在 SQL 里硬编码；历史 AGES（yearly + 无 expiresAt）按 730 天推导。
  */
 
 const DAY_MS = 86_400_000;
@@ -22,28 +23,25 @@ const DAY_MS = 86_400_000;
  * 「当前会员是否生效」的条件（等价 `resolveMembershipLevel(...) !== 'free'`）。
  *
  * 逐条对应 `resolveMembershipLevel`：
- * 1. `lifetime` 且无 `expiresAt` → 真永久会员；
- * 2. 历史 AGES（`yearly` + 无 `expiresAt` + 有 `startsAt`）→ 档位恒 lifetime；
- * 3. 有 `expiresAt` 且未过期；
- * 4. 无 `expiresAt` 但有 `startsAt`：按套餐 `validDays` 推导到期时间后仍未过期。
- *    其余情况（无 plan / 无 expiresAt 且无 startsAt）一律 free —— 算不出有效期
- *    就不下发付费档位，这是 TS 侧刻意的口径，这里必须一致。
+ * 1. 有 `expiresAt` 且未过期（任何档位都按实列到期，含 AGES / lifetime）；
+ * 2. 无 `expiresAt` 但有 `startsAt`：按套餐有效天数推导到期时间后仍未过期
+ *    （历史 AGES 按 730 天推导）。
+ * 其余情况（无 plan / 无 expiresAt 且无 startsAt / 推导已过期）一律 free ——
+ * 不再存在「永不过期」分支，AGES 只是名称为永久，实际与其他档位同样到期。
  */
 function buildActiveProfileCondition(now: Date): Prisma.Sql {
-  const derivedByPlan: Prisma.Sql[] = (['monthly', 'quarterly'] as const).map(
-    (planId) => {
-      const days = resolvePlanValidDays(planId) ?? 0;
-      return Prisma.sql`(p.current_plan_id = ${planId}
+  const derivedByPlan: Prisma.Sql[] = (
+    ['monthly', 'quarterly', 'yearly', 'lifetime'] as const
+  ).map((planId) => {
+    const days = resolveDerivedPlanValidDays(planId) ?? 0;
+    return Prisma.sql`(p.current_plan_id = ${planId}
       AND p.expires_at IS NULL
       AND p.starts_at IS NOT NULL
       AND p.starts_at + (${days} * interval '1 day') > ${now})`;
-    },
-  );
+  });
 
   return Prisma.sql`(
-    (p.current_plan_id = 'lifetime' AND p.expires_at IS NULL)
-    OR (p.current_plan_id = 'yearly' AND p.expires_at IS NULL AND p.starts_at IS NOT NULL)
-    OR (p.expires_at IS NOT NULL AND p.expires_at > ${now})
+    (p.current_plan_id IS NOT NULL AND p.expires_at IS NOT NULL AND p.expires_at > ${now})
     OR ${Prisma.join(derivedByPlan, ' OR ')}
   )`;
 }
@@ -173,7 +171,7 @@ export function buildWhereLegacy(
     ${buildPartnerCondition(filters.partner)}`;
 }
 
-/** 到期筛选：仅「将要到期的付费会员」，排除免费与永久（与既有口径一致）。 */
+/** 到期筛选：所有「将要到期的付费会员」（含 AGES 的 lifetime），排除免费与未开通。 */
 function buildExpiryCondition(
   expiry: string | undefined,
   now: Date,
@@ -195,11 +193,26 @@ function buildExpiryCondition(
   }
 
   const threshold = new Date(now.getTime() + days * DAY_MS);
-  return Prisma.sql`AND p.expires_at IS NOT NULL
-    AND p.expires_at > ${now}
-    AND p.expires_at <= ${threshold}
-    AND p.current_plan_id IS NOT NULL
-    AND p.current_plan_id <> 'lifetime'`;
+  // 与 buildActiveProfileCondition 同口径：覆盖实列 expiresAt（含 AGES 的 lifetime）
+  // 以及 expiresAt 缺失时按 startsAt + 套餐天数推导出的到期时间
+  const derived: Prisma.Sql[] = (
+    ['monthly', 'quarterly', 'yearly', 'lifetime'] as const
+  ).map((planId) => {
+    const validDays = resolveDerivedPlanValidDays(planId) ?? 0;
+    return Prisma.sql`(p.current_plan_id = ${planId}
+        AND p.expires_at IS NULL
+        AND p.starts_at IS NOT NULL
+        AND p.starts_at + (${validDays} * interval '1 day') > ${now}
+        AND p.starts_at + (${validDays} * interval '1 day') <= ${threshold})`;
+  });
+
+  return Prisma.sql`AND p.current_plan_id IS NOT NULL
+    AND (
+      (p.expires_at IS NOT NULL
+        AND p.expires_at > ${now}
+        AND p.expires_at <= ${threshold})
+      OR ${Prisma.join(derived, ' OR ')}
+    )`;
 }
 
 /** 合伙人筛选（已通过审核即算合伙人，与列表徽章同口径）。 */

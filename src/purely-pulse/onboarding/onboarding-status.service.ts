@@ -14,6 +14,7 @@ import type {
   MerchantVerificationRow,
 } from './onboarding.utils';
 import { isActiveMembership } from './onboarding.utils';
+import { ensureMembershipPlanDurationsFresh } from '../../purely-profit/member/platform-membership/membership-expiry.utils';
 
 const PULSE_ONBOARDING_STATUS_CACHE_TTL_SECONDS = 20;
 const PULSE_ONBOARDING_STATUS_REFRESH_AFTER_MS = 8_000;
@@ -103,6 +104,7 @@ export class OnboardingStatusService {
   private async findMembershipProfile(
     storeId: number,
   ): Promise<MembershipProfileRow | null> {
+    await ensureMembershipPlanDurationsFresh(this.prisma);
     const profile = await this.prisma.storeMembershipProfile.findUnique({
       where: { storeId },
       select: { currentPlanId: true, startsAt: true, expiresAt: true },

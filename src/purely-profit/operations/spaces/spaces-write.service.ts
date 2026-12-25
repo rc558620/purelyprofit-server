@@ -41,6 +41,14 @@ import {
   readSpaceQrTokenKeyConfig,
 } from './spaces.shared';
 
+/**
+ * 空间创建的 advisory lock 命名空间。
+ *
+ * 与库内其它 advisory lock 通过第一个 int4 key 隔离，第二个 key 用 storeId，
+ * 保证「同门店空间新增串行、跨门店并行」，避免并发请求同时通过空间额度校验。
+ */
+const SPACE_WRITE_LOCK_NAMESPACE = 1023;
+
 @Injectable()
 export class SpacesWriteService {
   constructor(
@@ -69,9 +77,6 @@ export class SpacesWriteService {
     );
     const name = dto.name.trim();
 
-    await this.platformMembershipAccessService.ensureSpaceQuotaAvailable(
-      storeId,
-    );
     await ensureSpaceNameUnique(this.prisma, { storeId, name });
 
     const refs = await this.spacesRefResolverService.resolveCreateSpaceRefs(
@@ -83,6 +88,13 @@ export class SpacesWriteService {
     try {
       created = await this.prisma.$transaction(
         async (transaction) => {
+          // 同门店空间新增串行：额度校验与插入在同一事务与 advisory lock 内，
+          // 避免并发请求同时通过额度检查后突破上限
+          await transaction.$executeRaw`SELECT pg_advisory_xact_lock(${SPACE_WRITE_LOCK_NAMESPACE}, ${storeId})`;
+          await this.platformMembershipAccessService.ensureSpaceQuotaAvailable(
+            storeId,
+            transaction,
+          );
           // SPACE-MGMT-003 fix: FOR UPDATE 锁定同门店空间行，防止并发创建产生重复 sortOrder
           await transaction.$queryRaw`
             SELECT id

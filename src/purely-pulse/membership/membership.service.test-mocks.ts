@@ -150,6 +150,8 @@ export interface PulseMembershipCacheInvalidatorServiceMock {
   invalidatePulseSessionNotification: jest.Mock;
   invalidatePulseSessionBootstrap: jest.Mock;
   invalidatePulseOnboardingStatus: jest.Mock;
+  invalidatePlatformMembershipDerived: jest.Mock;
+  invalidateMembershipDerived: jest.Mock;
 }
 
 export function createPlatformMembershipServiceMock(): PulseMembershipPlatformMembershipServiceMock {
@@ -376,6 +378,8 @@ export function createCacheInvalidatorServiceMock(): PulseMembershipCacheInvalid
     invalidatePulseSessionNotification: jest.fn(),
     invalidatePulseSessionBootstrap: jest.fn(),
     invalidatePulseOnboardingStatus: jest.fn(),
+    invalidatePlatformMembershipDerived: jest.fn(),
+    invalidateMembershipDerived: jest.fn(),
   };
 }
 

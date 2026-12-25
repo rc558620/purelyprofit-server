@@ -10,6 +10,7 @@ import {
 import { PlatformMembershipAccessService } from '../../member/platform-membership/platform-membership-access.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { Money } from '../../../shared/money.utils';
+import { acquireGoodsCatalogWriteLock } from '../goods-write-locks.shared';
 import type {
   CreateProductDto,
   ListProductOptionsQueryDto,
@@ -161,10 +162,6 @@ export class ProductsService {
       this.scanOrderingSyncService.validateSpecificationGroups(dto.specGroups);
     }
 
-    await this.platformMembershipAccessService.ensureProductQuotaAvailable(
-      storeId,
-    );
-
     // 服务端重算利润：不再信任 dto.profit，由 price 与 costPrice 推导
     const priceMoney = Money.fromInputYuan(dto.price);
     const costPriceMoney =
@@ -177,21 +174,29 @@ export class ProductsService {
     validateDerivedProfit(profitMoney);
 
     const categoryName = dto.category.trim();
-    // 分类补全与编号冲突校验查的是两张表，互不依赖，并行后少一次串行往返
-    const [category, code] = await Promise.all([
-      ensureProductCategory(this.prisma, {
-        storeId,
-        categoryName,
-      }),
-      resolveProductCode(this.prisma, {
-        storeId,
-        code: dto.code,
-      }),
-    ]);
 
-    // 商品与规格同事务：规格写失败时不能留下「商品已建、规格缺失」的半成品
+    // 商品、隐式新建分类、编号校验与规格同事务：任一写失败整体回滚，
+    // 且在同门店商品目录 advisory lock 内校验商品/分类额度，避免并发突破上限
     const { product, specificationsChanged } = await this.prisma.$transaction(
       async (tx) => {
+        await acquireGoodsCatalogWriteLock(tx, storeId);
+        await this.platformMembershipAccessService.ensureProductQuotaAvailable(
+          storeId,
+          tx,
+        );
+        const category = await ensureProductCategory(tx, {
+          storeId,
+          categoryName,
+          beforeCreate: () =>
+            this.platformMembershipAccessService.ensureCategoryQuotaAvailable(
+              storeId,
+              tx,
+            ),
+        });
+        const code = await resolveProductCode(tx, {
+          storeId,
+          code: dto.code,
+        });
         const created = await createProductRecord(
           tx,
           buildCreateProductData(
@@ -262,32 +267,17 @@ export class ProductsService {
     const nextCode = dto.code?.trim();
     const nextCategory = dto.category?.trim();
 
-    // 编号冲突校验与分类补全查的是两张表，互不依赖，并行后少一次串行往返
-    const [categoryRecord] = await Promise.all([
-      nextCategory
-        ? ensureProductCategory(this.prisma, {
-            storeId: product.storeId,
-            categoryName: nextCategory,
-          })
-        : Promise.resolve(undefined),
-      nextCode && nextCode !== product.code
-        ? ensureUniqueProductCode(this.prisma, {
-            storeId: product.storeId,
-            code: nextCode,
-            excludeId: product.id,
-          })
-        : Promise.resolve(undefined),
-    ]);
+    // 编号冲突校验走独立只读查询；分类补全与额度校验下移到写事务内（需持锁）
+    if (nextCode && nextCode !== product.code) {
+      await ensureUniqueProductCode(this.prisma, {
+        storeId: product.storeId,
+        code: nextCode,
+        excludeId: product.id,
+      });
+    }
 
     // DTO 传了 code 字段时，nextCode 有值则写入（含与当前值相同时，用于清理尾部空格等脏数据）
     const resolvedCode = nextCode || undefined;
-
-    // 确保 category 与 categoryId 同步：仅当 ensureProductCategory 返回有效分类时才写入
-    // 如果 ensureProductCategory 返回 null（理论上对非空字符串不会发生），则跳过分类更新
-    const resolvedCategoryUpdate =
-      nextCategory && categoryRecord
-        ? { category: nextCategory, categoryId: categoryRecord.id }
-        : undefined;
 
     // 同步商品信息变更到关联的扫码菜单商品
     const menuCategory = nextCategory
@@ -311,6 +301,25 @@ export class ProductsService {
     // 不再出现「商品已改价、顾客侧仍是旧价」或「规格写失败但商品已落库」。
     const { updated, specificationsChanged } = await this.prisma.$transaction(
       async (tx) => {
+        let resolvedCategoryUpdate:
+          | { category: string; categoryId: number }
+          | undefined;
+        if (nextCategory) {
+          await acquireGoodsCatalogWriteLock(tx, product.storeId);
+          const categoryRecord = await ensureProductCategory(tx, {
+            storeId: product.storeId,
+            categoryName: nextCategory,
+            beforeCreate: () =>
+              this.platformMembershipAccessService.ensureCategoryQuotaAvailable(
+                product.storeId,
+                tx,
+              ),
+          });
+          // 确保 category 与 categoryId 同步：仅当 ensureProductCategory 返回有效分类时才写入
+          resolvedCategoryUpdate = categoryRecord
+            ? { category: nextCategory, categoryId: categoryRecord.id }
+            : undefined;
+        }
         const record = await updateProductRecord(
           tx,
           product.id,

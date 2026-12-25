@@ -92,6 +92,7 @@ describe('推广补偿 · 归属与时序一致性', () => {
     prisma.storeMembershipPromoRecord.updateMany.mockResolvedValue({
       count: 1,
     });
+    prisma.storePartner.findFirst.mockResolvedValue({ id: 1 });
     prisma.storePartner.update.mockResolvedValue({ id: 1 });
     prisma.storePartnerBeanLog.findFirst.mockResolvedValue(null);
     prisma.storePartnerBeanLog.create.mockResolvedValue({ id: 1 });

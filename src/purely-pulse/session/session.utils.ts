@@ -18,9 +18,6 @@ import type { MembershipProfileRow, UserProfileRow } from './session.types';
 
 const DAY_MS = 86_400_000;
 
-/** 永不过期档位的剩余天数展示约定（-1 = 不限天数） */
-const PERPETUAL_REMAINING_DAYS = -1;
-
 export function buildUserDto(
   user: UserProfileRow,
   phone: string,
@@ -79,14 +76,11 @@ export function buildMembershipDto(
 
   return {
     isActive,
-    planId: profile.currentPlanId,
-    planName: profile.planName,
-    // 永不过期的档位沿用 -1 表示「不限天数」的既有展示约定
-    remainingDays:
-      resolved.source === 'perpetual'
-        ? PERPETUAL_REMAINING_DAYS
-        : calcRemainingDays(resolved.expiresAt?.getTime() ?? 0),
-    expiresAt: toIsoStringOrNull(profile.expiresAt),
+    // 已到期时不再下发档位，避免前端把过期会员当作仍有效的付费档展示
+    planId: isActive ? profile.currentPlanId : null,
+    planName: isActive ? profile.planName : null,
+    remainingDays: calcRemainingDays(resolved.expiresAt?.getTime() ?? 0),
+    expiresAt: toIsoStringOrNull(resolved.expiresAt),
   };
 }
 

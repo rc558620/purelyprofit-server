@@ -6,7 +6,9 @@ import {
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { toNullableText } from '../../commerce/commerce.utils';
+import { PlatformMembershipAccessService } from '../../member/platform-membership/platform-membership-access.service';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { acquireGoodsCatalogWriteLock } from '../goods-write-locks.shared';
 import { buildCategoryResponse } from './categories.mapper';
 import {
   clearCategoryProducts,
@@ -32,11 +34,15 @@ import type {
   UpdateCategoryDto,
 } from './dto/category.dto';
 
+/**
+ * 商品分类创建的 advisory lock 命名空间（与商品写路径共用，见 goods-write-locks.shared）。
+ */
 @Injectable()
 export class CategoriesWriteService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly commerceAccessService: CommerceAccessService,
+    private readonly platformMembershipAccessService: PlatformMembershipAccessService,
   ) {}
 
   async create(
@@ -54,6 +60,11 @@ export class CategoriesWriteService {
 
     try {
       const category = await this.prisma.$transaction(async (tx) => {
+        await acquireGoodsCatalogWriteLock(tx, storeId);
+        await this.platformMembershipAccessService.ensureCategoryQuotaAvailable(
+          storeId,
+          tx,
+        );
         const created = await createCategoryRecord(
           tx,
           this.toCreateInput(storeId, dto),

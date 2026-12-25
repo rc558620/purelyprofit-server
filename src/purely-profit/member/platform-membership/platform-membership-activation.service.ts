@@ -11,6 +11,7 @@ import { DAY_MS, PURCHASE_BONUS_POINTS } from './platform-membership.constants';
 import { resolveEffectivePlanId } from './membership-plan-resolver';
 import {
   buildPlanExpiryAt,
+  ensureMembershipPlanDurationsFresh,
   resolveMembershipExpiry,
 } from './membership-expiry.utils';
 import { requirePlan } from './platform-membership.query';
@@ -108,6 +109,7 @@ export class PlatformMembershipActivationService {
     tx: PrismaExecutor,
     params: ActivateMembershipPurchaseParams,
   ): Promise<ActivateMembershipPurchaseResult> {
+    await ensureMembershipPlanDurationsFresh(tx);
     const plan = await requirePlan(tx, params.planId);
     const now = new Date();
 

@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { isMembershipProfileActive } from '../../purely-profit/member/platform-membership/membership-expiry.utils';
 import { resolveStoredMembershipLevel } from '../../purely-profit/member/platform-membership/platform-membership-access.shared';
 import { resolveEffectivePlanId } from '../../purely-profit/member/platform-membership/membership-plan-resolver';
 import { MAX_MEMBERSHIP_PERIOD_COUNT } from './membership.constants';
@@ -45,10 +46,12 @@ export function assertFreeDowngradeConfirmed(
     return;
   }
 
-  const isCurrentlyActive =
-    profile.currentPlanId !== null &&
-    profile.expiresAt !== null &&
-    profile.expiresAt.getTime() > Date.now();
+  // 统一委托 resolveMembershipLevel，覆盖永久会员 / 历史 AGES / 按 startsAt 推导到期
+  const isCurrentlyActive = isMembershipProfileActive({
+    currentPlanId: profile.currentPlanId,
+    startsAt: profile.startsAt ?? null,
+    expiresAt: profile.expiresAt,
+  });
 
   if (!isCurrentlyActive) {
     return;
@@ -100,10 +103,12 @@ export function resolveWritablePlanId(params: {
     return null;
   }
 
-  const isCurrentlyActive =
-    profile.currentPlanId !== null &&
-    profile.expiresAt !== null &&
-    profile.expiresAt.getTime() > Date.now();
+  // 统一委托 resolveMembershipLevel，避免永久会员 / 历史 AGES / 推导到期被当成已过期
+  const isCurrentlyActive = isMembershipProfileActive({
+    currentPlanId: profile.currentPlanId,
+    startsAt: profile.startsAt ?? null,
+    expiresAt: profile.expiresAt,
+  });
 
   if (!isCurrentlyActive) {
     return targetPlanId;

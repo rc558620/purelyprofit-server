@@ -9,9 +9,12 @@ import type {
   PlatformMembershipProfileResponseDto,
   PlatformMembershipPromoCenterResponseDto,
 } from './dto/platform-membership-response.dto';
-import { PLAN_RULES } from './platform-membership.constants';
+import { buildPlanRules } from './platform-membership.constants';
 import { normalizeMembershipProfileFromPaidOrders } from './membership-plan-resolver';
-import { calcRemainingDays } from './membership-expiry.utils';
+import {
+  calcRemainingDays,
+  ensureMembershipPlanDurationsFresh,
+} from './membership-expiry.utils';
 import { buildProfileResponse } from './membership-profile.mapper';
 import { mapOrder } from './platform-membership-ledger.domain';
 import { buildCurrentPartnerApplication } from './platform-membership-partner.domain';
@@ -63,14 +66,17 @@ export class PlatformMembershipReadService {
   }
 
   listPlanRules(): PlatformMembershipPlanRulesResponseDto {
+    const includeNewCustomerQuota =
+      this.configService.get<boolean>('newCustomerQuota.enabled') === true;
     return {
-      rows: PLAN_RULES.map((row) => ({ ...row })),
+      rows: buildPlanRules(includeNewCustomerQuota).map((row) => ({ ...row })),
     };
   }
 
   async getCenterByStoreId(
     storeId: number,
   ): Promise<PlatformMembershipCenterResponseDto> {
+    await ensureMembershipPlanDurationsFresh(this.prisma);
     const [
       profile,
       partner,
@@ -126,6 +132,7 @@ export class PlatformMembershipReadService {
   async getProfileByStoreId(
     storeId: number,
   ): Promise<PlatformMembershipProfileResponseDto> {
+    await ensureMembershipPlanDurationsFresh(this.prisma);
     const [profile, partner, paidOrders, plans, inviteCodeRecord, dbNowMs] =
       await Promise.all([
         ensureMembershipProfile(this.prisma, storeId),
@@ -224,6 +231,7 @@ export class PlatformMembershipReadService {
   async getPromoCenterByStoreId(
     storeId: number,
   ): Promise<PlatformMembershipPromoCenterResponseDto> {
+    await ensureMembershipPlanDurationsFresh(this.prisma);
     const [
       profile,
       partner,
@@ -279,6 +287,7 @@ export class PlatformMembershipReadService {
     storeId: number,
     rawQuery: Record<string, unknown>,
   ): Promise<PromotionDetailCompatResponse> {
+    await ensureMembershipPlanDurationsFresh(this.prisma);
     const [
       profile,
       partner,

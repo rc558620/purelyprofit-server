@@ -7,6 +7,7 @@ import {
 } from './platform-membership.constants';
 import type {
   MembershipPlanConfig,
+  PrismaExecutor,
   StoreMembershipProfileRecord,
 } from './platform-membership.types';
 
@@ -33,13 +34,11 @@ export type MembershipExpirySource =
   | 'explicit'
   /** `expiresAt` 缺失，按 `startsAt + 套餐时长` 推导 */
   | 'derived'
-  /** 永不过期：真永久会员，或历史兼容的 yearly 永久会员 */
-  | 'perpetual'
   /** 算不出到期时间（`expiresAt` 与 `startsAt` 都没有）——脏数据 */
   | 'none';
 
 export interface ResolvedMembershipExpiry {
-  /** 到期时间；`null` 表示不存在到期时间（永不过期或算不出） */
+  /** 到期时间；`null` 表示算不出到期时间 */
   expiresAt: Date | null;
   source: MembershipExpirySource;
 }
@@ -61,10 +60,114 @@ const EMPTY_PROFILE: MembershipExpiryProfile = {
 const LEGACY_AGES_VALID_DAYS = 730;
 
 /**
+ * 套餐配置在内存中的时长镜像（来自 `membership_plan_settings`）。
+ *
+ * 到期判定有大量同步调用点（配额快照、列表装配、降级门禁），不可能全部改成
+ * 异步读库；因此在进程内保留一份由 DB 同步/定时刷新的时长注册表，
+ * 异步入口先调用 {@link ensureMembershipPlanDurationsFresh} 刷新，同步函数再读它。
+ */
+interface MembershipPlanDurationConfig {
+  validDays: number | null;
+  durationMonths: number | null;
+}
+
+type MembershipPlanDurationMap = Partial<
+  Record<PlatformMembershipPlanId, MembershipPlanDurationConfig>
+>;
+
+/** 时长注册表刷新间隔：与套餐目录进程内缓存保持同一量级 */
+const PLAN_DURATION_CACHE_TTL_MS = 30_000;
+
+let planDurationRegistry: MembershipPlanDurationMap | null = null;
+let planDurationCheckedAtMs = 0;
+let planDurationLoadPromise: Promise<void> | null = null;
+
+/** 把 DB 套餐配置写入内存时长镜像（同步函数据此推导到期时间） */
+export function applyMembershipPlanDurations(
+  settings: Iterable<{
+    planId: string;
+    validDays: number | null;
+    durationMonths?: number | null;
+  }>,
+): void {
+  const next: MembershipPlanDurationMap = {};
+
+  for (const setting of settings) {
+    const planId = setting.planId as PlatformMembershipPlanId;
+    const fallback = DEFAULT_MEMBERSHIP_PLAN_SETTINGS[planId];
+    if (!fallback) {
+      continue;
+    }
+
+    next[planId] = {
+      validDays: setting.validDays,
+      durationMonths:
+        setting.durationMonths === undefined
+          ? fallback.durationMonths
+          : setting.durationMonths,
+    };
+  }
+
+  if (Object.keys(next).length > 0) {
+    planDurationRegistry = next;
+  }
+  planDurationCheckedAtMs = Date.now();
+}
+
+/** 测试 / 重载用：清空内存时长镜像，回到代码默认配置 */
+export function resetMembershipPlanDurationsForTest(): void {
+  planDurationRegistry = null;
+  planDurationCheckedAtMs = 0;
+  planDurationLoadPromise = null;
+}
+
+/**
+ * 确保内存时长镜像与 DB `membership_plan_settings` 同步（默认 30s TTL）。
+ *
+ * 读取失败时保留既有镜像（首次则回落代码默认值），不阻断业务请求。
+ */
+export async function ensureMembershipPlanDurationsFresh(
+  executor: PrismaExecutor,
+  options: { force?: boolean } = {},
+): Promise<void> {
+  // 以「上次尝试时间」判定新鲜度：表为空/读取失败时同样避免每个请求重复查库
+  const isFresh =
+    planDurationCheckedAtMs > 0 &&
+    Date.now() - planDurationCheckedAtMs < PLAN_DURATION_CACHE_TTL_MS;
+  if (!options.force && isFresh) {
+    return;
+  }
+  if (planDurationLoadPromise) {
+    return planDurationLoadPromise;
+  }
+
+  planDurationLoadPromise = (async () => {
+    try {
+      const rows = await executor.membershipPlanSetting.findMany({
+        select: { planId: true, validDays: true, durationMonths: true },
+      });
+      if (Array.isArray(rows) && rows.length > 0) {
+        applyMembershipPlanDurations(rows);
+      } else {
+        planDurationCheckedAtMs = Date.now();
+      }
+    } catch {
+      // 读取失败保留既有镜像 / 代码默认值，下一次 TTL 后再试
+      planDurationCheckedAtMs = Date.now();
+    } finally {
+      planDurationLoadPromise = null;
+    }
+  })();
+
+  return planDurationLoadPromise;
+}
+
+/**
  * 套餐的时长天数。
  *
- * 与 `buildPlanExpiryAt` 同一口径：优先 `validDays`（自然年 365），
- * 未配置时退回 `durationMonths × 30`。
+ * 优先读内存时长镜像（由 DB `membership_plan_settings` 同步而来），
+ * 尚未同步或缺少该档位时回落代码默认配置。
+ * 与 `buildPlanExpiryAt` 同一口径：优先 `validDays`，未配置时退回 `durationMonths × 30`。
  */
 export function resolvePlanValidDays(
   planId: PlatformMembershipPlanId | null,
@@ -73,7 +176,8 @@ export function resolvePlanValidDays(
     return null;
   }
 
-  const setting = DEFAULT_MEMBERSHIP_PLAN_SETTINGS[planId];
+  const setting =
+    planDurationRegistry?.[planId] ?? DEFAULT_MEMBERSHIP_PLAN_SETTINGS[planId];
   if (!setting) {
     return null;
   }
@@ -90,29 +194,30 @@ export function resolvePlanValidDays(
 }
 
 /**
- * 是否为「永不过期」档案。
+ * 到期推导使用的天数：历史 AGES 固定 730 天，其余按套餐配置。
  *
- * 仅 `lifetime` 且未写入 `expiresAt` 一种：这是早年卖出的真永久会员，
- * 名称即语义，不存在到期一说。
- *
- * ⚠️ 历史 AGES（`yearly + expiresAt=null`）**不在此列**：它只是「不设到期
- * 时间」，对外仍要展示 730 天的有效期窗口（见 `LEGACY_AGES_VALID_DAYS`）。
+ * 历史 AGES 落库为 `yearly + expiresAt=null`，不能套用 `yearly` 的 365 天。
  */
-export function isPerpetualMembershipProfile(
-  profile: MembershipExpiryProfile | null,
-): boolean {
-  return profile?.currentPlanId === 'lifetime' && !profile?.expiresAt;
+export function resolveDerivedPlanValidDays(
+  planId: PlatformMembershipPlanId | null,
+): number | null {
+  if (planId === 'yearly') {
+    return LEGACY_AGES_VALID_DAYS;
+  }
+  return resolvePlanValidDays(planId);
 }
 
 /**
  * 历史 AGES：早年 `lifetime` 枚举还没加时用 `yearly + null expiresAt` 表示 AGES 会员。
  *
- * 需同时满足 `startsAt` 存在才认定，防止残缺数据被当成永久会员。
+ * 需同时满足 `startsAt` 存在才认定，防止残缺数据被误识别。
  *
- * 它有两处用途，必须保持一致：
- * 1. 档位识别——档案上不设到期时间，档位恒为 lifetime，不会真正到期；
- * 2. 到期时间推导——对外展示的有效期窗口按 AGES 的 730 天口径，
- *    而不是 `yearly` 自己的 `validDays=365`。
+ * 它只决定两件事：
+ * 1. 档位识别——有效期内按 lifetime 档下发能力，到期后同样回落 free；
+ * 2. 到期推导——按 AGES 的 730 天窗口计算，而不是 `yearly` 自己的 365 天。
+ *
+ * ⚠️ 名称里的「永久」只是产品名：AGES 实际只有 730 天，到期后与其它档位一样
+ * 失去会员权益并进入降级态，不存在永不过期的会员。
  */
 export function isLegacyLifetimeProfile(
   profile: MembershipExpiryProfile | null,
@@ -146,10 +251,6 @@ export function resolveMembershipExpiry(
     return { expiresAt: null, source: 'none' };
   }
 
-  if (isPerpetualMembershipProfile(source)) {
-    return { expiresAt: null, source: 'perpetual' };
-  }
-
   // ⚠️ 推导必须有 `startsAt` 这一事实锚点。用 `Date.now()` 当基准会让算出的
   // 到期时间恒在未来，等价于「永不过期」，且每次调用结果都不同（不可缓存、
   // 不可复现）——曾因此让 `yearly + 无 startsAt + 无 expiresAt` 的残缺档案
@@ -158,9 +259,7 @@ export function resolveMembershipExpiry(
     return { expiresAt: null, source: 'none' };
   }
 
-  const validDays = isLegacyLifetimeProfile(source)
-    ? LEGACY_AGES_VALID_DAYS
-    : resolvePlanValidDays(source.currentPlanId);
+  const validDays = resolveDerivedPlanValidDays(source.currentPlanId);
 
   if (validDays === null) {
     return { expiresAt: null, source: 'none' };
@@ -192,17 +291,7 @@ export function resolveMembershipLevel(
     return 'free';
   }
 
-  // 历史 AGES：档案上不设到期时间，档位恒为 lifetime，不会真正到期。
-  // 它对外仍展示 730 天有效期窗口，但那个窗口只用于展示，不参与降级判定。
-  if (isLegacyLifetimeProfile(profile)) {
-    return 'lifetime';
-  }
-
   const resolved = resolveMembershipExpiry(profile);
-
-  if (resolved.source === 'perpetual') {
-    return 'lifetime';
-  }
 
   if (resolved.expiresAt === null) {
     return 'free';
@@ -210,6 +299,11 @@ export function resolveMembershipLevel(
 
   if (resolved.expiresAt.getTime() <= nowMs) {
     return 'free';
+  }
+
+  // 历史 AGES 有效期内按 lifetime 档下发能力；到期后与其他档位一样回落 free
+  if (isLegacyLifetimeProfile(profile)) {
+    return 'lifetime';
   }
 
   return profile.currentPlanId;
@@ -252,8 +346,12 @@ export function isMembershipDowngraded(
   // 就断言「已到期」，会让一次 `expiresAt` 写入失败直接掐断门店营业
   // （C 端停新单、B 端禁追加点单、手动录单限额）。这类脏数据由调用方
   // 按 `source === 'none'` 告警并修数据，而不是靠停营业来暴露。
+  //
+  // 例外：运营「设为免费」会清空 `currentPlanId`、只留 `previousPlanId`，
+  // 此时到期时间同样算不出来，但它不是脏数据而是明确的降级结果，
+  // 必须继续算作降级态，否则「设为免费」会变成解除全部到期限制的绕过路径。
   if (resolveMembershipExpiry(profile).source === 'none') {
-    return false;
+    return !profile?.currentPlanId && Boolean(profile?.previousPlanId);
   }
 
   return resolveMembershipLevel(profile, nowMs) === 'free';

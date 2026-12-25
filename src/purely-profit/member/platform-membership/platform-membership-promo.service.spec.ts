@@ -101,6 +101,7 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
     prisma.storeMembershipPromoRecord.updateMany.mockResolvedValue({
       count: 1,
     });
+    prisma.storePartner.findFirst.mockResolvedValue({ id: 1 });
     prisma.storePartner.update.mockResolvedValue({ id: 1 });
     prisma.storePartnerBeanLog.create.mockResolvedValue({ id: 1 });
   });
@@ -276,6 +277,58 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
 
     expect(prisma.storeMembershipPromoRecord.findMany).not.toHaveBeenCalled();
     expect(prisma.storePartner.update).not.toHaveBeenCalled();
+  });
+
+  it('推广记录绑定的合伙人已失效时，改绑当前生效合伙人并写回记录', async () => {
+    mockOneUnchargedPromo();
+    // 第一次校验已绑定合伙人（#1）查不到（已软删/取消通过），回落当前生效合伙人（#2）
+    prisma.storePartner.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 2 });
+
+    await service.tryAwardPromoReward({
+      userId: 7,
+      storeId: 20,
+      planId: 'monthly',
+      amount: 6800,
+    });
+
+    expect(prisma.storeMembershipPromoRecord.updateMany).toHaveBeenCalledWith({
+      where: { id: 100, hasCharged: false },
+      data: expect.objectContaining({ partnerId: 2 }),
+    });
+    expect(prisma.storePartner.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 2 } }),
+    );
+  });
+
+  it('抢锁失败后延迟重试，拿到锁即完成发豆', async () => {
+    jest.useFakeTimers();
+    try {
+      mockOneUnchargedPromo();
+      redisLock.acquireLock.mockResolvedValueOnce(null).mockResolvedValueOnce({
+        resource: 'promo:award:1',
+        token: 'token-retry',
+        key: 'distributed-lock:promo:award:1',
+      });
+
+      await service.tryAwardPromoReward({
+        userId: 7,
+        storeId: 20,
+        planId: 'monthly',
+        amount: 6800,
+      });
+      // 首次未拿到锁：尚未发豆
+      expect(prisma.storePartner.update).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(1000);
+
+      expect(redisLock.acquireLock).toHaveBeenCalledTimes(2);
+      expect(prisma.storePartner.update).toHaveBeenCalledTimes(1);
+      expect(prisma.storePartnerBeanLog.create).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('启动补偿：backfill 走带锁的对账入口', async () => {

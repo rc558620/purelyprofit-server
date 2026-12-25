@@ -47,6 +47,27 @@ describe('handover-space-session-items', () => {
       expect(items[0]!.grouponCode).toBeNull();
     });
 
+    it('空间套餐零应收结账：客人应付 ¥0.00 展示纯利宝团购', () => {
+      const session = buildSession({
+        timeCost: 0,
+        itemsCost: 0,
+        prepaidAmount: null,
+        voucherOrderId: 501,
+        saleOrder: {
+          paymentMethod: SalesPaymentMethod.groupon_voucher,
+          date: new Date('2026-10-17T12:00:00+08:00'),
+          operatorNameSnapshot: '张三',
+          operatorStaff: null,
+        },
+      });
+
+      const items = buildGuestPayableItems([session]);
+
+      expect(items).toHaveLength(1);
+      expect(items[0]!.totalRevenue).toBe(0);
+      expect(items[0]!.paymentLabel).toBe('纯利宝团购');
+    });
+
     it('结账使用团购券时展示团购标签与券码', () => {
       const session = buildSession({
         saleOrder: {

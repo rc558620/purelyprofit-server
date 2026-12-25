@@ -7,6 +7,7 @@ import {
   PLATFORM_MEMBERSHIP_PLAN_ORDER,
 } from './platform-membership.constants';
 import { toPlanConfig } from './membership-plan-resolver';
+import { applyMembershipPlanDurations } from './membership-expiry.utils';
 import type {
   MembershipPlanConfig,
   MembershipPlanSettingIdValue,
@@ -224,6 +225,11 @@ export async function getScopedStorePartnerApplicationOrThrow(
   return application;
 }
 
+/** 清空套餐目录进程内缓存（管理端改配置后调用，避免 30s 内读到旧时长/旧价） */
+export function invalidatePlanCatalogCache(): void {
+  planCatalogCache = null;
+}
+
 export async function loadPlanCatalog(
   prismaExecutor: PrismaExecutor,
 ): Promise<MembershipPlanConfig[]> {
@@ -283,6 +289,8 @@ export async function loadMembershipPlanSettings(
   ).filter((planId) => byPlanId[planId] === undefined);
 
   if (missingPlanIds.length === 0) {
+    // 同步到期推导使用的内存时长镜像，避免同步函数继续使用代码默认天数
+    applyMembershipPlanDurations(Object.values(byPlanId));
     return byPlanId;
   }
 
@@ -328,6 +336,7 @@ export async function loadMembershipPlanSettings(
     };
   }
 
+  applyMembershipPlanDurations(Object.values(byPlanId));
   return byPlanId;
 }
 

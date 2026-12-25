@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../redis/redis.service';
 import { loadPlanCatalog } from '../../purely-profit/member/platform-membership/platform-membership.query';
+import { ensureMembershipPlanDurationsFresh } from '../../purely-profit/member/platform-membership/membership-expiry.utils';
 import { StoreMembershipLockedPriceService } from '../../purely-profit/member/platform-membership/store-membership-locked-price.service';
 import type { StoreMembershipProfileSnapshot } from '../../purely-profit/member/platform-membership/platform-membership-access.shared';
 import type { PulseMemberDetailDto } from './dto/pulse-membership-admin-member-detail.response.dto';
@@ -165,6 +166,7 @@ export class PulseMembershipAdminMemberReadService {
   private async loadAdminMemberDetailSnapshot(
     storeId: number,
   ): Promise<PulseAdminMemberDetailSnapshot> {
+    await ensureMembershipPlanDurationsFresh(this.prisma);
     // 一次 LATERAL JOIN 拿回 store + owner + profile + banReason + metrics + partner，
     // 原先需要 5 个独立查询（2 次在第一阶段 + 3 次在第二阶段），现在合并为 1 次。
     const snapshotRow = await fetchAdminMemberSnapshot(this.prisma, storeId);

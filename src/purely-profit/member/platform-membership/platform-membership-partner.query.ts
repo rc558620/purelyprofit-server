@@ -46,6 +46,22 @@ export async function findCurrentStorePartner(
   });
 }
 
+/**
+ * 获取当前生效合伙人 ID（与 findCurrentStorePartner 同一过滤与排序口径）。
+ * 推广记录归属、发豆与推广中心展示必须共用此口径，避免「豆发给 A、页面看 B」。
+ */
+export async function findCurrentStorePartnerId(
+  prismaExecutor: PrismaExecutor,
+  storeId: number,
+): Promise<number | null> {
+  const partner = await prismaExecutor.storePartner.findFirst({
+    where: { storeId, deletedAt: null, status: 'approved' },
+    select: { id: true },
+    orderBy: [{ reviewedAt: 'desc' }, { joinedAt: 'desc' }, { id: 'desc' }],
+  });
+  return partner?.id ?? null;
+}
+
 export async function findStorePartnerByApplicant(
   prismaExecutor: PrismaExecutor,
   storeId: number,

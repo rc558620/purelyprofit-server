@@ -91,7 +91,7 @@ export async function findCategoryById(
 }
 
 export async function findCategoryDuplicateByName(
-  prisma: PrismaService,
+  prisma: PrismaService | Prisma.TransactionClient,
   params: CategoryDuplicateQueryInput,
 ): Promise<CategoryIdRecord | null> {
   return prisma.productCategory.findFirst({

@@ -37,6 +37,7 @@ import {
 } from './sales-record.domain';
 import {
   buildSalesRecordPaymentEvents,
+  isPackageSessionOrder,
   isVoucherPrepaidOrder,
   type SalesRecordPaymentEvent,
 } from './sales-record-payment-events.domain';
@@ -141,8 +142,14 @@ function resolvePaymentDisplay(order: SaleOrderWithItems): {
   const isScanOrderingBalance =
     order.scanOrderId !== null && order.paymentMethod === 'other';
   const paymentMethod = isScanOrderingBalance ? 'balance' : order.paymentMethod;
+  // 空间套餐已付来源固定为纯利宝（purelyClub）团购；零应收结账不写 grouponPlatform，
+  // 这里按套餐会话兜底平台名，避免展示成笼统「团购」
+  const grouponPlatform =
+    order.grouponPlatform ??
+    order.voucherPlatform ??
+    (isPackageSessionOrder(order) ? 'chunlibao' : undefined);
   const paymentLabel = isGrouponPayment
-    ? buildGrouponLabel(order.grouponPlatform ?? order.voucherPlatform)
+    ? buildGrouponLabel(grouponPlatform)
     : isScanOrderingBalance
       ? '余额'
       : ((PAYMENT_METHOD_CONFIG as Record<string, { label: string }>)[

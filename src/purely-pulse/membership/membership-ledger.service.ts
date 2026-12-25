@@ -11,6 +11,11 @@ import type {
 } from '../../purely-profit/member/platform-membership/dto/platform-membership-response.dto';
 import { PlatformMembershipService } from '../../purely-profit/member/platform-membership/platform-membership.service';
 import { buildMembershipCapabilities } from '../../purely-profit/member/platform-membership/platform-membership-access.shared';
+import {
+  ensureMembershipPlanDurationsFresh,
+  resolveMembershipLevel,
+} from '../../purely-profit/member/platform-membership/membership-expiry.utils';
+import type { PlatformMembershipPlanId } from '../../purely-profit/member/platform-membership/dto/platform-membership-query.dto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PulseStoreContextService } from '../pulse-store-context.service';
 import { PulseMembershipAccessService } from './membership-access.service';
@@ -76,6 +81,7 @@ export class PulseMembershipLedgerService {
   private async listDeveloperPointsLogs(
     pagination: LedgerPagination,
   ): Promise<PlatformMembershipPointsLogsResponseDto> {
+    await ensureMembershipPlanDurationsFresh(this.prisma);
     const adminWhere = this.accessService.buildAdminStoreExclusionWhere();
     const now = Date.now();
 
@@ -85,9 +91,16 @@ export class PulseMembershipLedgerService {
           where: { store: adminWhere },
           _sum: { totalPoints: true, availablePoints: true },
         }),
-        this.prisma.storeMembershipProfile.findFirst({
-          where: { store: adminWhere, expiresAt: { gt: new Date(now) } },
-          select: { id: true },
+        // 与 resolveMembershipLevel 同口径：覆盖永久会员 / 历史 AGES / 推导到期，
+        // 不能只按 expiresAt 实列判断，否则真永久会员会被误报为「无活跃会员」
+        this.prisma.storeMembershipProfile.findMany({
+          where: { store: adminWhere },
+          select: {
+            id: true,
+            currentPlanId: true,
+            startsAt: true,
+            expiresAt: true,
+          },
         }),
         // 累计获得 / 消耗按 changeType 一次分组求和，替代两条全历史 aggregate
         this.prisma.storeMembershipPointsLog.groupBy({
@@ -117,10 +130,22 @@ export class PulseMembershipLedgerService {
     const page = sliceLedgerRows(logRows, pagination.limit);
     const availablePoints = profileTotals._sum.availablePoints ?? 0;
     const { earnedPoints, spentPoints } = sumPointsChanges(changeTotals);
+    const hasActiveMembership = activeProfile.some(
+      (profile) =>
+        resolveMembershipLevel(
+          {
+            currentPlanId:
+              profile.currentPlanId as PlatformMembershipPlanId | null,
+            startsAt: profile.startsAt,
+            expiresAt: profile.expiresAt,
+          },
+          now,
+        ) !== 'free',
+    );
 
     return {
       memberInfo: {
-        isActive: activeProfile !== null,
+        isActive: hasActiveMembership,
         // 开发者聚合视图不是真实门店档案，谈不上「曾开通后到期」
         isExpired: false,
         planId: null,

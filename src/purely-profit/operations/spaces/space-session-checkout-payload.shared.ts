@@ -7,9 +7,15 @@ import type {
 import type {
   CheckoutPreviewFeeMode,
   NormalizedCheckoutPayload,
+  SpaceSessionSettlementRecord,
 } from './space-sessions.types';
+import type { SettleSpaceSessionParams } from './space-session-settlement.types';
 import type { SpaceSettlementChannelValue } from './dto/space-session.constants';
 import { normalizeCheckoutSettlements } from './space-session-checkout-settlement.shared';
+import {
+  buildSettlementPrepaidMetadata,
+  resolveRenewRecordsGrouponFallback,
+} from './space-session-settlement.shared';
 
 export const MONEY_PRECISION_PATTERN = /^\d+(\.\d{1,2})?$/;
 /** 可正可负的金额精度：负数表示应退（如开台已付 > 本次消费时的合计） */
@@ -69,8 +75,58 @@ export const normalizeCheckoutPreviewPayload = (
   };
 };
 
+/**
+ * 结账团购/券/平台元数据入参（套餐零应收时全部清空，避免旧端选中的现场渠道或
+ * 第二张券字段进入落库）。
+ */
+export const buildCheckoutSettlementMetadataParams = (params: {
+  session: SpaceSessionSettlementRecord;
+  checkoutPayload: NormalizedCheckoutPayload;
+  renewGrouponFallback: ReturnType<typeof resolveRenewRecordsGrouponFallback>;
+  isPackagePaidOnly: boolean;
+}): Partial<SettleSpaceSessionParams> => {
+  const { checkoutPayload: payload, isPackagePaidOnly } = params;
+  if (isPackagePaidOnly) {
+    return {};
+  }
+  return {
+    ...buildSettlementPrepaidMetadata({
+      checkoutPayload: {
+        grouponCode: payload.grouponCode,
+        grouponPlatform: payload.grouponPlatform,
+        voucherCode: payload.voucherCode,
+        voucherPlatform: payload.voucherPlatform,
+        voucherFaceAmount: payload.voucherFaceAmount,
+      },
+      session: params.session,
+      renewGrouponFallback: params.renewGrouponFallback,
+    }),
+    // B4 fix: customerPaymentMethod 仅来自 checkout payload，
+    // 不再从续费记录回退，避免混合支付场景下篡改真实尾款支付方式
+    ...(payload.customerPaymentMethod
+      ? { customerPaymentMethod: payload.customerPaymentMethod }
+      : {}),
+    ...(payload.settlementChannel
+      ? { settlementChannel: payload.settlementChannel }
+      : {}),
+    ...(payload.settlementStatus !== undefined
+      ? { settlementStatus: payload.settlementStatus }
+      : {}),
+    ...(payload.platformReceivable !== undefined
+      ? { platformReceivable: payload.platformReceivable }
+      : {}),
+    ...(payload.platformSettledAmount !== undefined
+      ? { platformSettledAmount: payload.platformSettledAmount }
+      : {}),
+    ...(payload.platformFee !== undefined
+      ? { platformFee: payload.platformFee }
+      : {}),
+  };
+};
+
 export const normalizeCheckoutPayload = (
   dto: CheckoutSpaceSessionDto,
+  options?: { allowPackagePaidGroupon?: boolean },
 ): NormalizedCheckoutPayload => {
   const note = dto.note?.trim();
   const grouponCode = dto.grouponCode?.trim();
@@ -109,14 +165,22 @@ export const normalizeCheckoutPayload = (
   const isGrouponPayment =
     dto.paymentMethod === 'groupon_voucher' ||
     dto.customerPaymentMethod === 'groupon_voucher';
+  // 套餐零应收结账：仅以 groupon_voucher 作为「团购套餐已付」标记，
+  // 不带券码/平台/券面等第二张券元数据，不触发券面必填校验与结算渠道推导。
+  const isPackagePaidGrouponMarker =
+    options?.allowPackagePaidGroupon === true &&
+    isGrouponPayment &&
+    !effectiveVoucherCode &&
+    !effectiveVoucherPlatform &&
+    dto.voucherFaceAmount === undefined;
 
   // 结算渠道：优先用显式传入的值，否则从团购平台名称自动推导
   const resolvedSettlementChannel = (dto.settlementChannel?.trim() ||
-    (isGrouponPayment
+    (isGrouponPayment && !isPackagePaidGrouponMarker
       ? resolveSettlementChannelFromPlatform(effectiveVoucherPlatform)
       : undefined)) as SpaceSettlementChannelValue | undefined;
 
-  if (isGrouponPayment) {
+  if (isGrouponPayment && !isPackagePaidGrouponMarker) {
     assertRequiredNonEmpty(effectiveVoucherCode, '券码');
     assertRequiredNonEmpty(effectiveVoucherPlatform, '券所属平台');
     if (dto.voucherFaceAmount === undefined || dto.voucherFaceAmount <= 0) {
@@ -155,7 +219,7 @@ export const normalizeCheckoutPayload = (
     ...(note ? { note } : {}),
     ...(grouponCode ? { grouponCode } : {}),
     ...(grouponPlatform ? { grouponPlatform } : {}),
-    ...(dto.customerPaymentMethod !== undefined
+    ...(dto.customerPaymentMethod !== undefined && !isPackagePaidGrouponMarker
       ? { customerPaymentMethod: dto.customerPaymentMethod }
       : {}),
     ...(resolvedSettlementChannel !== undefined

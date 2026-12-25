@@ -12,12 +12,16 @@ import { maskPhone } from '../../auth/auth.utils';
 import type { PlatformMembershipPlanId } from './dto/platform-membership-query.dto';
 import { resolvePartnerLevel } from './platform-membership-promo-stats.domain';
 import { PlatformMembershipPromoBackfillService } from './platform-membership-promo-backfill.service';
+import { findCurrentStorePartnerId } from './platform-membership-partner.query';
 
 /** 等级判定与发豆互斥锁的 TTL（秒）：只覆盖一次短事务，过期自动释放防死锁 */
 const AWARD_LOCK_TTL_SECONDS = 10;
-/** 拿锁失败时的重试次数与间隔 */
-const AWARD_LOCK_RETRY_TIMES = 2;
-const AWARD_LOCK_RETRY_DELAY_MS = 30;
+/** 拿锁失败时的重试次数与间隔（覆盖并发充值下的短事务竞争） */
+const AWARD_LOCK_RETRY_TIMES = 5;
+const AWARD_LOCK_RETRY_DELAY_MS = 100;
+/** 拿锁仍失败时的延迟重试次数与间隔（不依赖下次启动补偿） */
+const AWARD_LOCK_DEFER_RETRY_TIMES = 3;
+const AWARD_LOCK_DEFER_RETRY_DELAY_MS = 1000;
 
 interface UnchargedPromo {
   id: number;
@@ -54,6 +58,13 @@ export class PlatformMembershipPromoService {
    * 幂等保护：hasCharged 置位后不会再被查出，避免重复发放。
    */
   async tryAwardPromoReward(input: PromoRewardInput): Promise<void> {
+    await this.tryAwardPromoRewardWithDefer(input, 0);
+  }
+
+  private async tryAwardPromoRewardWithDefer(
+    input: PromoRewardInput,
+    deferredAttempt: number,
+  ): Promise<void> {
     const inviteePhone = await this.resolveInviteePhone(input.userId);
     if (!inviteePhone) return;
 
@@ -79,9 +90,7 @@ export class PlatformMembershipPromoService {
       },
     );
     if (!lock) {
-      this.logger.warn(
-        `推广奖励发放未拿到合伙人锁，等待启动补偿: promoId=${promo.id}`,
-      );
+      this.scheduleDeferredAwardRetry(input, promo.id, deferredAttempt);
       return;
     }
 
@@ -89,6 +98,47 @@ export class PlatformMembershipPromoService {
       await this.awardWithLevelLock(input, promo, partnerId, inviteePhone);
     } finally {
       await this.redisLockService.releaseLock(lock);
+    }
+  }
+
+  /**
+   * 抢锁失败后的进程内延迟重试：并发锁竞争通常毫秒级释放，
+   * 有限次延迟重试即可完成发豆，不必等到下次服务启动补偿。
+   */
+  private scheduleDeferredAwardRetry(
+    input: PromoRewardInput,
+    promoId: number,
+    deferredAttempt: number,
+  ): void {
+    const nextAttempt = deferredAttempt + 1;
+    if (nextAttempt > AWARD_LOCK_DEFER_RETRY_TIMES) {
+      this.logger.error(
+        `推广奖励发放重试 ${AWARD_LOCK_DEFER_RETRY_TIMES} 次仍未拿到合伙人锁，等待启动补偿: promoId=${promoId}`,
+      );
+      return;
+    }
+
+    this.logger.warn(
+      `推广奖励发放未拿到合伙人锁，${AWARD_LOCK_DEFER_RETRY_DELAY_MS}ms 后第 ${nextAttempt} 次重试: promoId=${promoId}`,
+    );
+    const timer = setTimeout(() => {
+      void this.runDeferredAwardRetry(input, nextAttempt);
+    }, AWARD_LOCK_DEFER_RETRY_DELAY_MS);
+    (timer as unknown as { unref?: () => void }).unref?.();
+  }
+
+  private async runDeferredAwardRetry(
+    input: PromoRewardInput,
+    nextAttempt: number,
+  ): Promise<void> {
+    try {
+      await this.tryAwardPromoRewardWithDefer(input, nextAttempt);
+    } catch (err: unknown) {
+      this.logger.warn(
+        `推广奖励延迟重试失败: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
     }
   }
 
@@ -126,16 +176,26 @@ export class PlatformMembershipPromoService {
     return records[0] ?? null;
   }
 
+  /**
+   * 解析发豆归属合伙人：已绑定且仍生效（已通过、未软删）时沿用，
+   * 否则按推广中心展示同一口径取当前生效合伙人，避免发豆与展示归属不一致。
+   */
   private async resolvePartnerId(
     promo: UnchargedPromo,
   ): Promise<number | null> {
-    if (promo.partnerId !== null) return promo.partnerId;
-    const partner = await this.prisma.storePartner.findFirst({
-      where: { storeId: promo.storeId, status: 'approved' },
-      select: { id: true },
-      orderBy: { joinedAt: 'asc' },
-    });
-    return partner?.id ?? null;
+    if (promo.partnerId !== null) {
+      const boundPartner = await this.prisma.storePartner.findFirst({
+        where: {
+          id: promo.partnerId,
+          storeId: promo.storeId,
+          status: 'approved',
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (boundPartner) return boundPartner.id;
+    }
+    return findCurrentStorePartnerId(this.prisma, promo.storeId);
   }
 
   private async awardWithLevelLock(
@@ -172,7 +232,7 @@ export class PlatformMembershipPromoService {
               chargedAt: new Date(),
               chargedPlan: input.planId,
               rewardBeans,
-              ...(promo.partnerId === null ? { partnerId } : {}),
+              ...(promo.partnerId !== partnerId ? { partnerId } : {}),
             },
           });
           if (updateResult.count === 0) return false;

@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import type { PlatformMembershipPlanId } from '../../purely-profit/member/platform-membership/dto/platform-membership-query.dto';
+import {
+  ensureMembershipPlanDurationsFresh,
+  resolveMembershipExpiry,
+  resolveMembershipLevel,
+} from '../../purely-profit/member/platform-membership/membership-expiry.utils';
 import { buildDerivedFinanceAccountStatusWhere } from '../../purely-profit/finance/finance-account.query';
 import { buildCacheRefreshTaskKey } from '../../redis/keys';
 import { buildPulseSessionNotificationCacheKey } from '../pulse.cache-keys';
@@ -31,6 +37,7 @@ export class SessionNotificationService {
   private async buildUnreadNotificationsCount(
     storeId: number,
   ): Promise<number> {
+    await ensureMembershipPlanDurationsFresh(this.prisma);
     const now = Date.now();
     const todayStart = getDayStart(now);
     const upcomingWindowEnd = getDayEnd(now + DAY_MS * 7);
@@ -64,7 +71,7 @@ export class SessionNotificationService {
       }),
       this.prisma.storeMembershipProfile.findUnique({
         where: { storeId },
-        select: { expiresAt: true },
+        select: { currentPlanId: true, startsAt: true, expiresAt: true },
       }),
     ]);
 
@@ -74,7 +81,7 @@ export class SessionNotificationService {
       pendingWithdrawalCount +
       upcomingLeaveCount +
       (shouldAlertSubscription(
-        expiringSubscription?.expiresAt ?? null,
+        resolveSubscriptionExpiryMs(expiringSubscription),
         now,
         upcomingWindowEnd,
       )
@@ -108,16 +115,46 @@ export class SessionNotificationService {
   }
 }
 
+function resolveSubscriptionExpiryMs(
+  profile: {
+    currentPlanId: string | null;
+    startsAt: Date | null;
+    expiresAt: Date | null;
+  } | null,
+): number | null {
+  if (!profile?.currentPlanId) {
+    return null;
+  }
+
+  const resolved = resolveMembershipExpiry({
+    currentPlanId: profile.currentPlanId as PlatformMembershipPlanId,
+    startsAt: profile.startsAt,
+    expiresAt: profile.expiresAt,
+  });
+  const expiresAtMs = resolved.expiresAt?.getTime() ?? null;
+  if (expiresAtMs === null) {
+    return null;
+  }
+
+  // 只有仍在有效期内的订阅才需要临期提醒
+  return resolveMembershipLevel({
+    currentPlanId: profile.currentPlanId as PlatformMembershipPlanId,
+    startsAt: profile.startsAt,
+    expiresAt: profile.expiresAt,
+  }) !== 'free'
+    ? expiresAtMs
+    : null;
+}
+
 function shouldAlertSubscription(
-  expiresAt: Date | null,
+  expiresAtMs: number | null,
   now: number,
   upcomingWindowEnd: number,
 ): boolean {
-  if (!expiresAt) {
+  if (expiresAtMs === null) {
     return false;
   }
 
-  const expiresAtMs = expiresAt.getTime();
   return expiresAtMs >= now && expiresAtMs <= upcomingWindowEnd;
 }
 

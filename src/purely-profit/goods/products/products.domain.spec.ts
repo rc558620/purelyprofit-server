@@ -88,6 +88,39 @@ describe('products.domain', () => {
     });
   });
 
+  it('ensureProductCategory 仅在需要隐式新建分类时触发 beforeCreate 校验', async () => {
+    const { prisma } = createPrismaMock();
+    const mockedFindCategoryDuplicateByName = jest.mocked(
+      findCategoryDuplicateByName,
+    );
+    const mockedCreateCategoryRecord = jest.mocked(createCategoryRecord);
+    const beforeCreate = jest.fn().mockResolvedValue(undefined);
+    mockedFindCategoryDuplicateByName.mockResolvedValueOnce({ id: 7 });
+
+    await ensureProductCategory(prisma as never, {
+      storeId: 18,
+      categoryName: '饮品',
+      beforeCreate,
+    });
+    expect(beforeCreate).not.toHaveBeenCalled();
+
+    mockedFindCategoryDuplicateByName.mockResolvedValueOnce(null);
+    mockedCreateCategoryRecord.mockResolvedValueOnce({
+      id: 8,
+      storeId: 18,
+      name: '小食',
+      icon: null,
+      createdAt: new Date('2026-05-23T10:00:00.000Z'),
+      updatedAt: new Date('2026-05-23T10:00:00.000Z'),
+    });
+    await ensureProductCategory(prisma as never, {
+      storeId: 18,
+      categoryName: '小食',
+      beforeCreate,
+    });
+    expect(beforeCreate).toHaveBeenCalledTimes(1);
+  });
+
   it('ensureUniqueProductCode 会在编号冲突时抛错', async () => {
     const { prisma, productFindFirst } = createPrismaMock();
     productFindFirst.mockResolvedValue({ id: 99 });

@@ -119,6 +119,18 @@ export class PlatformMembershipController {
     return this.platformMembershipService.listRenewalPlans(user);
   }
 
+  @Get('plan-catalog')
+  @ApiOperation({ summary: '获取平台标准套餐目录' })
+  @ApiOkResponse({
+    description:
+      '返回平台统一套餐目录（价格取 purelyPulse 配置的 membership_plan_settings，未配置时回落默认值）。' +
+      '不含门店议定价 / 子账号裁剪，供推广奖励说明等规则类展示使用',
+    type: [PlatformMembershipPlanResponseDto],
+  })
+  listPlanCatalog(): Promise<PlatformMembershipPlanResponseDto[]> {
+    return this.platformMembershipService.listPlans();
+  }
+
   @Get('rules')
   @ApiOperation({ summary: '获取会员套餐对比规则' })
   @ApiOkResponse({

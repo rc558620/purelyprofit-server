@@ -1,8 +1,13 @@
 import { Prisma } from '@prisma/client';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
+import { PlatformMembershipAccessService } from '../../member/platform-membership/platform-membership-access.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { buildCategoryResponse } from './categories.mapper';
 import {
@@ -35,6 +40,7 @@ describe('CategoriesWriteService', () => {
   let service: CategoriesWriteService;
 
   const transactionMock = {
+    $executeRaw: jest.fn(),
     productCategory: {
       update: jest.fn(),
       delete: jest.fn(),
@@ -61,6 +67,10 @@ describe('CategoriesWriteService', () => {
   const commerceAccessService = {
     resolveSingleStoreId: jest.fn(),
     ensureCanAccessStore: jest.fn(),
+  };
+
+  const platformMembershipAccessService = {
+    ensureCategoryQuotaAvailable: jest.fn(),
   };
 
   const mockedClearCategoryProducts = jest.mocked(clearCategoryProducts);
@@ -121,6 +131,10 @@ describe('CategoriesWriteService', () => {
       async (callback: (tx: unknown) => Promise<unknown>) =>
         callback(transactionMock),
     );
+    transactionMock.$executeRaw.mockResolvedValue(0);
+    platformMembershipAccessService.ensureCategoryQuotaAvailable.mockResolvedValue(
+      undefined,
+    );
     // 默认场景：源分类存在、目标名称不存在，改名单次查询即可完成
     transactionMock.scanOrderingMenuCategory.findMany.mockResolvedValue([
       { id: 1, name: '饮品' },
@@ -143,6 +157,10 @@ describe('CategoriesWriteService', () => {
         CategoriesWriteService,
         { provide: PrismaService, useValue: prismaService },
         { provide: CommerceAccessService, useValue: commerceAccessService },
+        {
+          provide: PlatformMembershipAccessService,
+          useValue: platformMembershipAccessService,
+        },
       ],
     }).compile();
 
@@ -177,12 +195,32 @@ describe('CategoriesWriteService', () => {
       },
     );
     // 写操作统一在事务内执行，传入的是事务客户端而非 PrismaService
+    expect(transactionMock.$executeRaw).toHaveBeenCalled();
+    expect(
+      platformMembershipAccessService.ensureCategoryQuotaAvailable,
+    ).toHaveBeenCalledWith(18, transactionMock);
     expect(mockedCreateCategoryRecord).toHaveBeenCalledWith(transactionMock, {
       storeId: 18,
       name: '饮品',
       icon: '🥤',
     });
     expect(mockedBuildCategoryResponse).toHaveBeenCalledWith(record);
+  });
+
+  it('create 在商品分类额度不足时拒绝新增且不写入分类', async () => {
+    commerceAccessService.resolveSingleStoreId.mockResolvedValue(18);
+    mockedFindCategoryDuplicateByName.mockResolvedValue(null);
+    platformMembershipAccessService.ensureCategoryQuotaAvailable.mockRejectedValue(
+      new ForbiddenException(
+        '当前会员套餐最多可创建 20 个商品分类，请升级会员后继续添加',
+      ),
+    );
+
+    await expect(
+      service.create(user, { storeId: 18, name: '饮品' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(mockedCreateCategoryRecord).not.toHaveBeenCalled();
   });
 
   it('create 在分类重名时抛出 ConflictException', async () => {

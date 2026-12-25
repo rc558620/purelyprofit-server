@@ -12,6 +12,7 @@ import { buildPhoneLoginEmail, maskPhone } from '../../auth/auth.utils';
 import type { PlatformMembershipPlanId } from './dto/platform-membership-query.dto';
 import { resolvePartnerLevel } from './platform-membership-promo-stats.domain';
 import { PlatformMembershipPromoBeanReconciliationService } from './platform-membership-promo-bean-reconciliation.service';
+import { findCurrentStorePartnerId } from './platform-membership-partner.query';
 
 /** 等级判定与发豆互斥锁的 TTL（秒）：只覆盖一次短事务，过期自动释放防死锁 */
 const AWARD_LOCK_TTL_SECONDS = 10;
@@ -227,16 +228,26 @@ export class PlatformMembershipPromoBackfillService {
     return paidOrder;
   }
 
+  /**
+   * 与实时发豆同一口径：已绑定且仍生效（已通过、未软删）时沿用，
+   * 否则取当前生效合伙人（与推广中心展示一致）。
+   */
   private async resolvePartnerId(
     record: UnchargedPromoRecord,
   ): Promise<number | null> {
-    if (record.partnerId !== null) return record.partnerId;
-    const partner = await this.prisma.storePartner.findFirst({
-      where: { storeId: record.storeId, status: 'approved' },
-      select: { id: true },
-      orderBy: { joinedAt: 'asc' },
-    });
-    return partner?.id ?? null;
+    if (record.partnerId !== null) {
+      const boundPartner = await this.prisma.storePartner.findFirst({
+        where: {
+          id: record.partnerId,
+          storeId: record.storeId,
+          status: 'approved',
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (boundPartner) return boundPartner.id;
+    }
+    return findCurrentStorePartnerId(this.prisma, record.storeId);
   }
 
   /** 等级按「含本单」的月成交数计算，与展示侧 buildPartnerLevel 对齐 */
@@ -276,7 +287,7 @@ export class PlatformMembershipPromoBackfillService {
               chargedAt: new Date(),
               chargedPlan: context.planId,
               rewardBeans: context.rewardBeans,
-              ...(record.partnerId === null
+              ...(record.partnerId !== context.partnerId
                 ? { partnerId: context.partnerId }
                 : {}),
             },

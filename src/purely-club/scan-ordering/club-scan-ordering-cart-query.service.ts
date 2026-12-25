@@ -60,7 +60,7 @@ export interface CartItemEditorView {
   sessionId: number;
   menuProductId: number;
   unitPriceAmount: number;
-  session: SessionOwnership;
+  session: SessionOwnership & { createdAt: Date };
 }
 
 /**
@@ -98,7 +98,7 @@ const CART_ITEM_EDIT_SELECT = {
   sessionId: true,
   menuProductId: true,
   unitPriceAmount: true,
-  session: { select: SESSION_OWNERSHIP_SELECT },
+  session: { select: { ...SESSION_OWNERSHIP_SELECT, createdAt: true } },
 } as const;
 
 /**

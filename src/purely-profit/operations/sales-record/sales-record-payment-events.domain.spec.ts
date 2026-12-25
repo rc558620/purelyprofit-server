@@ -1,6 +1,7 @@
 // 收款 / 退款事件口径：开台预付（券 / 非券）+ 结账补差拆分。
 import type { SaleOrderWithItems } from './sales-record.domain';
 import { buildSalesRecordPaymentEvents } from './sales-record-payment-events.domain';
+import { buildSalesRecordPaymentLabels } from './sales-record-payment-labels.shared';
 
 interface BuildOrderOverrides {
   voucherFaceAmount?: number | null;
@@ -162,6 +163,45 @@ describe('buildSalesRecordPaymentEvents 空间套餐', () => {
       0,
     );
     expect(total).toBe(234);
+  });
+
+  it('打印 / CSV 支付方式标签：套餐多来源用「、」分隔，零应收仅团购', () => {
+    const mixedOrder = buildOrder({
+      voucherOrderId: 501,
+      packageSpacePolicy: 'separately_timed',
+      packagePaidAmountFen: 6240,
+      customerPaymentMethod: 'wechat',
+    });
+    Object.assign(mixedOrder, { paymentMethod: 'wechat' });
+    expect(
+      buildSalesRecordPaymentLabels({
+        order: mixedOrder,
+        payableAmount: 137.2,
+      }),
+    ).toEqual(['纯利宝团购', '微信']);
+
+    const paidOnlyOrder = buildOrder({
+      voucherOrderId: 501,
+      packageSpacePolicy: 'waived',
+      packagePaidAmountFen: 6240,
+    });
+    Object.assign(paidOnlyOrder, { paymentMethod: 'groupon_voucher' });
+    expect(
+      buildSalesRecordPaymentLabels({
+        order: paidOnlyOrder,
+        payableAmount: 62.4,
+      }),
+    ).toEqual(['纯利宝团购']);
+    // 套餐零应收：只记开台券（纯利宝团购）一笔，不产生现场尾款事件
+    expect(buildSalesRecordPaymentEvents(paidOnlyOrder, 62.4)).toEqual([
+      {
+        kind: 'open_voucher',
+        method: 'groupon_voucher',
+        platform: 'chunlibao',
+        amount: 62.4,
+        direction: 'in',
+      },
+    ]);
   });
 
   it('0 元套餐只记现场尾款，不漏算也不造负数退款', () => {

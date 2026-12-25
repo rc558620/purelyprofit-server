@@ -350,7 +350,36 @@ describe('OnboardingStatusService', () => {
     expect(result.isCompleted).toBe(false);
   });
 
-  it('getStatus lifetime 未写入 expiresAt 属于真永久会员，永不过期', async () => {
+  it('getStatus lifetime 未写入 expiresAt 时按 730 天推导，有效期内视为会员', async () => {
+    pulseStoreContextService.resolveTargetStore.mockResolvedValue({
+      store: {
+        id: 18,
+        name: '纯利宝南山店',
+        address: '深圳市南山区',
+        contactPhone: '0755-12345678',
+        ownerId: 301,
+        ownerName: '张三',
+      },
+      source: 'selected',
+    });
+    prismaService.user.findUnique.mockResolvedValue({
+      realName: '张老板',
+      idNumber: '440301199001011234',
+    });
+    prismaService.storeMembershipProfile.findUnique.mockResolvedValue({
+      currentPlanId: 'lifetime',
+      startsAt: new Date(Date.now() - 100 * 86_400_000),
+      expiresAt: null,
+    });
+
+    const result = await service.getStatus(user);
+
+    expect(result.steps.hasMembership).toBe(true);
+    expect(result.targetStatus.membershipActive).toBe(true);
+    expect(result.isCompleted).toBe(true);
+  });
+
+  it('getStatus lifetime 未写入 expiresAt 超过 730 天后不再视为会员', async () => {
     pulseStoreContextService.resolveTargetStore.mockResolvedValue({
       store: {
         id: 18,
@@ -374,12 +403,40 @@ describe('OnboardingStatusService', () => {
 
     const result = await service.getStatus(user);
 
+    expect(result.steps.hasMembership).toBe(false);
+    expect(result.targetStatus.membershipActive).toBe(false);
+  });
+
+  it('getStatus legacy yearly + null expiresAt + startsAt 在 730 天内视为 lifetime', async () => {
+    pulseStoreContextService.resolveTargetStore.mockResolvedValue({
+      store: {
+        id: 18,
+        name: '纯利宝南山店',
+        address: '深圳市南山区',
+        contactPhone: '0755-12345678',
+        ownerId: 301,
+        ownerName: '张三',
+      },
+      source: 'selected',
+    });
+    prismaService.user.findUnique.mockResolvedValue({
+      realName: '张老板',
+      idNumber: '440301199001011234',
+    });
+    prismaService.storeMembershipProfile.findUnique.mockResolvedValue({
+      currentPlanId: 'yearly',
+      startsAt: new Date(Date.now() - 500 * 86_400_000),
+      expiresAt: null,
+    });
+
+    const result = await service.getStatus(user);
+
     expect(result.steps.hasMembership).toBe(true);
     expect(result.targetStatus.membershipActive).toBe(true);
     expect(result.isCompleted).toBe(true);
   });
 
-  it('getStatus legacy yearly + null expiresAt + startsAt 存在时视为 lifetime', async () => {
+  it('getStatus legacy yearly + null expiresAt + startsAt 超过 730 天后不再视为会员', async () => {
     pulseStoreContextService.resolveTargetStore.mockResolvedValue({
       store: {
         id: 18,
@@ -403,9 +460,8 @@ describe('OnboardingStatusService', () => {
 
     const result = await service.getStatus(user);
 
-    expect(result.steps.hasMembership).toBe(true);
-    expect(result.targetStatus.membershipActive).toBe(true);
-    expect(result.isCompleted).toBe(true);
+    expect(result.steps.hasMembership).toBe(false);
+    expect(result.targetStatus.membershipActive).toBe(false);
   });
 
   it('getStatus yearly + null expiresAt + null startsAt 不视为 lifetime（数据异常）', async () => {

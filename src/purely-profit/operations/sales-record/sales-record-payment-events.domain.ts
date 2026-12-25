@@ -1,10 +1,32 @@
 // 销售记录「收款 / 退款事件」域：把实付金额拆成逐笔带真实支付方式的收退款明细。
 // 实付金额口径见 sales-record.domain 的 resolveSalesRecordAmounts。
 import { Money } from '../../../shared/money.utils';
-import type {
-  GrouponVoucherBreakdown,
-  SaleOrderWithItems,
-} from './sales-record.domain';
+import type { GrouponVoucherBreakdown } from './sales-record.domain';
+
+/** 收款事件计算所需的最小订单形态（列表 / 打印 / CSV 等读路径共用） */
+export interface SalesRecordPaymentEventSource {
+  paymentMethod: string;
+  customerPaymentMethod?: string | null;
+  grouponPlatform?: string | null;
+  voucherPlatform?: string | null;
+  voucherCode?: string | null;
+  voucherFaceAmount?: number | null;
+  cardDeductAmount?: number | null;
+  balancePaidAmount?: number | null;
+  refund?: { refundedAt: Date | null } | null;
+  spaceSession?: {
+    voucherOrderId?: number | null;
+    packageSpacePolicy?: string | null;
+    packagePaidAmountFen?: number | null;
+    prepaidAmount?: number | null;
+    prepaidPaymentMethod?: string | null;
+    prepaidCustomerPaymentMethod?: string | null;
+    sessionRenewRecords?: Array<{
+      amount: number;
+      paymentMethod: string;
+    }>;
+  } | null;
+}
 
 /** 团购券预付判定所需的最小订单形态（列表 / CSV / 响应映射都能直接传入）。 */
 interface VoucherPrepaidSource {
@@ -101,12 +123,14 @@ export interface SalesRecordPaymentEvent {
 }
 
 /** 结账使用的支付方式：顾客选定优先，缺省按现金 */
-function resolveCheckoutMethod(order: SaleOrderWithItems): string {
+function resolveCheckoutMethod(order: SalesRecordPaymentEventSource): string {
   return String(order.customerPaymentMethod ?? order.paymentMethod ?? 'cash');
 }
 
 /** 团购平台字段：仅券类事件输出，缺失时不带该键 */
-function buildPlatformField(order: SaleOrderWithItems): { platform?: string } {
+function buildPlatformField(order: SalesRecordPaymentEventSource): {
+  platform?: string;
+} {
   const platform = order.voucherPlatform ?? order.grouponPlatform;
   return platform ? { platform } : {};
 }
@@ -145,7 +169,7 @@ function buildCheckoutDeltaEvent(
  * （如现金）上，导致收款事件与财务现金流 / 交班支付汇总口径冲突。
  */
 function appendCheckoutAssetEvents(
-  order: SaleOrderWithItems,
+  order: SalesRecordPaymentEventSource,
   events: SalesRecordPaymentEvent[],
 ): Money {
   let collected = Money.zero();
@@ -181,7 +205,7 @@ function appendCheckoutAssetEvents(
  * （产品口径：超额部分一律按退款处理，不存在「转余额」）。
  */
 function buildVoucherSettledEvents(
-  order: SaleOrderWithItems,
+  order: SalesRecordPaymentEventSource,
   payableAmount: number,
   breakdown: GrouponVoucherBreakdown,
 ): SalesRecordPaymentEvent[] {
@@ -208,7 +232,7 @@ function buildVoucherSettledEvents(
 }
 
 /** 续费收款事件：按支付方式合并（多条续费方式不同时前端分多行展示） */
-function buildRenewEvents(order: SaleOrderWithItems): {
+function buildRenewEvents(order: SalesRecordPaymentEventSource): {
   events: SalesRecordPaymentEvent[];
   collected: Money;
 } {
@@ -238,7 +262,7 @@ function buildRenewEvents(order: SaleOrderWithItems): {
 
 /** 资金流口径：开台预付（券 / 非券）+ 续费 + 结账补差 / 结账退款 */
 function buildFundFlowEvents(
-  order: SaleOrderWithItems,
+  order: SalesRecordPaymentEventSource,
   payableAmount: number,
 ): SalesRecordPaymentEvent[] {
   const events: SalesRecordPaymentEvent[] = [];
@@ -308,7 +332,7 @@ function buildFundFlowEvents(
 }
 
 export function buildSalesRecordPaymentEvents(
-  order: SaleOrderWithItems,
+  order: SalesRecordPaymentEventSource,
   payableAmount: number,
   grouponVoucherBreakdown?: GrouponVoucherBreakdown | null,
 ): SalesRecordPaymentEvent[] {

@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService, TX_TIMEOUT_SHORT } from '../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../redis/invalidator';
 import { maskPhone } from './auth.utils';
+import { findCurrentStorePartnerId } from '../member/platform-membership/platform-membership-partner.query';
 
 /**
  * 注册推广记录创建结果。
@@ -86,17 +87,13 @@ export class AuthPromoRecordService {
             return;
           }
 
-          // 查找该门店最早通过的合伙人（无合伙人时 partnerId 为 null，后续可补绑）
-          const partner = await tx.storePartner.findFirst({
-            where: { storeId, status: 'approved' },
-            select: { id: true },
-            orderBy: { joinedAt: 'asc' },
-          });
+          // 绑定当前生效合伙人（与推广中心展示同一口径：未软删、最近审核通过优先）
+          const partnerId = await findCurrentStorePartnerId(tx, storeId);
 
           await tx.storeMembershipPromoRecord.create({
             data: {
               storeId,
-              partnerId: partner?.id ?? null,
+              partnerId,
               inviteeName: input.inviteeName || '新用户',
               inviteePhone: input.inviteePhone,
               registeredAt: new Date(),

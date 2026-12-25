@@ -42,6 +42,24 @@ export const isSpacePackageSession = (
 ): boolean =>
   session.voucherOrderId != null || session.packageSpacePolicy != null;
 
+/** 是否携带「团购已付」支付方式标记（套餐零应收结账时允许的免收款标识） */
+export const hasPackagePaidGrouponMarker = (payload: {
+  paymentMethod?: string;
+  customerPaymentMethod?: string;
+}): boolean =>
+  payload.paymentMethod === 'groupon_voucher' ||
+  payload.customerPaymentMethod === 'groupon_voucher';
+
+/** 空间套餐会话且现场应收为 0：结账仅以团购套餐已付结清，不产生现场收款 */
+export const isPackagePaidOnlyCheckout = (
+  session: Pick<
+    SpacePackageSettlementSession,
+    'voucherOrderId' | 'packageSpacePolicy'
+  >,
+  totalAmount: number,
+): boolean =>
+  isSpacePackageSession(session) && Money.fromInputYuan(totalAmount).isZero();
+
 const assertNonNegativeSafeInt = (value: unknown, label: string): number => {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     throw spaceSessionPackageBadRequest(
@@ -227,6 +245,8 @@ export const assertSpacePackageCheckoutPayload = (params: {
     'voucherOrderId' | 'packageSpacePolicy'
   >;
   payload: SpacePackageCheckoutPayloadFlags;
+  /** 套餐零应收结账允许以 groupon_voucher 作为「团购套餐已付」标记 */
+  allowPackagePaidGroupon?: boolean;
 }): void => {
   if (!isSpacePackageSession(params.session)) {
     return;
@@ -264,7 +284,7 @@ export const assertSpacePackageCheckoutPayload = (params: {
     payload.activeCardId > 0;
   if (
     hasBlockedSettlement ||
-    hasBlockedPaymentMethod ||
+    (!params.allowPackagePaidGroupon && hasBlockedPaymentMethod) ||
     hasBlockedVoucherFields ||
     hasCardBinding
   ) {

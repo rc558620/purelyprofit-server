@@ -10,6 +10,7 @@ import { RefreshableCacheService } from '../../redis/refreshable-cache.service';
 import { PulseStoreContextService } from '../pulse-store-context.service';
 import type { PulseSessionBootstrapResponseDto } from './dto/session-bootstrap.dto';
 import { SessionNotificationService } from './session-notification.service';
+import { ensureMembershipPlanDurationsFresh } from '../../purely-profit/member/platform-membership/membership-expiry.utils';
 import type { MembershipProfileRow, UserProfileRow } from './session.types';
 import {
   buildMembershipDto,
@@ -53,6 +54,9 @@ export class SessionBootstrapService {
       ttlSeconds: SESSION_BOOTSTRAP_CACHE_TTL_SECONDS,
       refreshAfterMs: SESSION_BOOTSTRAP_REFRESH_AFTER_MS,
       loadValue: async () => {
+        if (targetStore) {
+          await ensureMembershipPlanDurationsFresh(this.prisma);
+        }
         // 用户资料、会籍与未读通知互不依赖，一次性并发取回；
         // 原先先 await 用户查询再 Promise.all，白等一个往返。
         const [profileUser, membership, unreadNotificationCount] =

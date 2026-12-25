@@ -57,6 +57,8 @@ describe('SessionNotificationService', () => {
     prismaService.partnerWithdrawal.count.mockResolvedValue(1);
     prismaService.employeeLeave.count.mockResolvedValue(3);
     prismaService.storeMembershipProfile.findUnique.mockResolvedValue({
+      currentPlanId: 'monthly',
+      startsAt: new Date('2026-05-01T00:00:00.000Z'),
       expiresAt: new Date('2026-05-25T00:00:00.000Z'),
     });
 
@@ -90,7 +92,7 @@ describe('SessionNotificationService', () => {
       prismaService.storeMembershipProfile.findUnique,
     ).toHaveBeenCalledWith({
       where: { storeId: 18 },
-      select: { expiresAt: true },
+      select: { currentPlanId: true, startsAt: true, expiresAt: true },
     });
     expect(refreshableCache.getOrLoadRefreshableJson).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -106,6 +108,8 @@ describe('SessionNotificationService', () => {
     prismaService.partnerWithdrawal.count.mockResolvedValue(0);
     prismaService.employeeLeave.count.mockResolvedValue(2);
     prismaService.storeMembershipProfile.findUnique.mockResolvedValue({
+      currentPlanId: 'monthly',
+      startsAt: new Date('2026-05-01T00:00:00.000Z'),
       expiresAt: new Date('2026-06-05T00:00:00.000Z'),
     });
 
@@ -125,6 +129,8 @@ describe('SessionNotificationService', () => {
     prismaService.partnerWithdrawal.count.mockResolvedValue(0);
     prismaService.employeeLeave.count.mockResolvedValue(0);
     prismaService.storeMembershipProfile.findUnique.mockResolvedValue({
+      currentPlanId: 'monthly',
+      startsAt: new Date('2026-04-01T00:00:00.000Z'),
       expiresAt: new Date('2026-05-20T00:00:00.000Z'),
     });
 

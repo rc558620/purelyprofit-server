@@ -70,9 +70,14 @@ export const buildGuestPayableItems = (
     // 不再跟随开台支付方式：开台用团购券、结账改微信补差价时，此处应显示微信。
     const checkoutPaymentMethod =
       session.saleOrder?.paymentMethod ?? SalesPaymentMethod.wechat;
+    // 空间套餐零应收结账只落 groupon_voucher 标记、不写 grouponPlatform，
+    // 套餐来源固定为纯利宝（purelyClub）团购
+    const grouponPlatform =
+      session.saleOrder?.grouponPlatform ??
+      (session.voucherOrderId != null ? 'chunlibao' : null);
     const paymentLabel =
       checkoutPaymentMethod === SalesPaymentMethod.groupon_voucher
-        ? buildGrouponLabel(session.saleOrder?.grouponPlatform)
+        ? buildGrouponLabel(grouponPlatform)
         : PAYMENT_METHOD_CONFIG[checkoutPaymentMethod].label;
     const date = session.endTime?.getTime() ?? Date.now();
     const spaceName = session.space?.name ?? '';

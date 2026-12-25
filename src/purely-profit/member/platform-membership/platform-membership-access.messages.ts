@@ -38,6 +38,17 @@ export function buildProductQuotaExceededMessage(
   return `当前会员套餐最多可录入 ${limit} 个商品，请升级会员后继续添加`;
 }
 
+export function buildCategoryQuotaExceededMessage(
+  limit: number,
+  currentCount: number,
+): string {
+  if (currentCount > limit) {
+    return buildOverQuotaMessage('商品分类', limit, currentCount);
+  }
+
+  return `当前会员套餐最多可创建 ${limit} 个商品分类，请升级会员后继续添加`;
+}
+
 export function buildEmployeeQuotaExceededMessage(
   limit: number,
   currentCount: number,

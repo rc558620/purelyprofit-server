@@ -2,6 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PlatformMembershipService } from '../../purely-profit/member/platform-membership/platform-membership.service';
 import { isSubAccountPricingPlan } from '../../purely-profit/member/platform-membership/platform-membership.constants';
+import {
+  ensureMembershipPlanDurationsFresh,
+  resolveMembershipExpiry,
+} from '../../purely-profit/member/platform-membership/membership-expiry.utils';
 import { StoreMembershipLockedPriceService } from '../../purely-profit/member/platform-membership/store-membership-locked-price.service';
 import { NewCustomerQuotaService } from '../../purely-profit/member/new-customer-quota/new-customer-quota.service';
 import { StoreSubAccountService } from '../../purely-profit/member/platform-membership/store-sub-account.service';
@@ -61,6 +65,7 @@ export class PulseMembershipAdminMembershipMutationService {
     memberId: number,
     dto: PulseAdminMembershipMutationInput,
   ): Promise<void> {
+    await ensureMembershipPlanDurationsFresh(this.prisma);
     const targetLevel = resolveAdminMemberLevel(dto);
     const targetPlanId = toMembershipPlanId(targetLevel);
     const current =
@@ -90,7 +95,12 @@ export class PulseMembershipAdminMembershipMutationService {
     // 追加多期时复核时长：时长由前端算好传入，额度却按 multiplier 叠加，
     // 两者一旦脱钩，直调接口可以「multiplier: 12 + 1 天」白拿 12 期新客额度
     if (nextExpiry !== null && targetPlanId !== null) {
-      const currentExpiry = current.profile.expiresAt;
+      // 与商家端同口径：永久会员 / 历史 AGES / 缺 expiresAt 时按推导到期时间起算
+      const currentExpiry = resolveMembershipExpiry({
+        currentPlanId: current.profile.currentPlanId,
+        startsAt: current.profile.startsAt ?? null,
+        expiresAt: current.profile.expiresAt,
+      }).expiresAt;
       await assertMultiPeriodExpiry(
         {
           planId: targetPlanId,

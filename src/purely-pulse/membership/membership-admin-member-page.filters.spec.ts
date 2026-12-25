@@ -5,14 +5,14 @@ import {
   buildWhere,
 } from './membership-admin-member-page.filters';
 import type { PulseAdminMemberPageFilters } from './membership-admin-member-page.types';
+import { resetMembershipPlanDurationsForTest } from '../../purely-profit/member/platform-membership/membership-expiry.utils';
 
 /**
  * 会员列表筛选 SQL 单测。
  *
  * 这里不跑真实数据库，只固定「哪条口径进了 SQL」：
- * 状态表达式必须覆盖永不过期 / 历史 AGES / 到期推导三类分支，
- * 到期推导的套餐天数必须取自 `resolvePlanValidDays`（30 / 90），
- * 否则 SQL 与列表展示的状态会静默漂移。
+ * 状态表达式必须覆盖实列到期 / 推导到期（月 30 / 季 90 / 历史 AGES 730 / lifetime 730），
+ * 且不再存在永不终期分支；到期推导的套餐天数取自 `resolveDerivedPlanValidDays`。
  */
 /** 把 Prisma.sql 片段渲染成文本 + 参数，便于断言。 */
 const renderSql = (value: unknown): { text: string; values: unknown[] } => {
@@ -41,25 +41,33 @@ const baseFilters: PulseAdminMemberPageFilters = {
 describe('membership-admin-member-page.filters', () => {
   const now = new Date('2026-06-01T00:00:00.000Z');
 
-  it('状态表达式覆盖永不过期 / 历史 AGES / 到期与推导四类分支', () => {
-    const sql = renderSql(buildStatusExpression(now)).text;
-
-    expect(sql).toContain("WHEN st.ban_reason IS NOT NULL THEN 'banned'");
-    expect(sql).toContain(
-      "p.current_plan_id = 'lifetime' AND p.expires_at IS NULL",
-    );
-    expect(sql).toContain(
-      "p.current_plan_id = 'yearly' AND p.expires_at IS NULL AND p.starts_at IS NOT NULL",
-    );
-    expect(sql).toContain('p.expires_at >');
-    expect(sql).toContain("interval '1 day'");
+  beforeEach(() => {
+    resetMembershipPlanDurationsForTest();
   });
 
-  it('到期推导的套餐天数取自 resolvePlanValidDays（月 30 / 季 90）', () => {
+  it('状态表达式覆盖实列到期与各类推导到期，不再有永不过期分支', () => {
+    const expression = buildStatusExpression(now);
+    const sql = renderSql(expression).text;
+    const values = collectValues(expression);
+
+    expect(sql).toContain("WHEN st.ban_reason IS NOT NULL THEN 'banned'");
+    expect(sql).toContain('p.expires_at IS NOT NULL');
+    expect(sql).toContain('p.starts_at IS NOT NULL');
+    expect(sql).toContain('p.expires_at >');
+    expect(sql).toContain("interval '1 day'");
+    expect(sql).not.toContain(
+      "p.current_plan_id = 'lifetime' AND p.expires_at IS NULL",
+    );
+    expect(values).toContain('yearly');
+    expect(values).toContain('lifetime');
+  });
+
+  it('到期推导的套餐天数取自套餐配置（月 30 / 季 90 / AGES 730）', () => {
     const values = collectValues(buildStatusExpression(now));
 
     expect(values).toContain(30);
     expect(values).toContain(90);
+    expect(values).toContain(730);
   });
 
   it('状态筛选直接复用状态表达式，保证筛选与展示一致', () => {
@@ -80,13 +88,15 @@ describe('membership-admin-member-page.filters', () => {
     ).toContain('p.expires_at IS NOT NULL');
   });
 
-  it('到期筛选排除免费与永久会员，阈值随窗口变化', () => {
+  it('到期筛选覆盖实列到期与推导到期，阈值随窗口变化', () => {
     const sql = renderSql(
       buildWhere({ ...baseFilters, expiry: '1m' }, now),
     ).text;
 
     expect(sql).toContain('p.expires_at <=');
-    expect(sql).toContain("p.current_plan_id <> 'lifetime'");
+    expect(sql).toContain("interval '1 day'");
+    expect(sql).toContain('p.current_plan_id IS NOT NULL');
+    expect(sql).not.toContain("p.current_plan_id <> 'lifetime'");
     const values = collectValues(
       buildWhere({ ...baseFilters, expiry: '1m' }, now),
     );

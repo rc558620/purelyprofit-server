@@ -6,6 +6,7 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import {
+  buildCategoryQuotaExceededMessage,
   buildEmployeeQuotaExceededMessage,
   buildProductQuotaExceededMessage,
   buildSpaceQuotaExceededMessage,
@@ -30,6 +31,7 @@ import {
   type SubAccountBenefitSnapshot,
   type SubAccountRoleSnapshot,
 } from './platform-membership-access.shared';
+import { ensureMembershipPlanDurationsFresh } from './membership-expiry.utils';
 import type {
   EnsureCountQuotaAvailableParams,
   EnsureFeatureEnabledParams,
@@ -52,15 +54,41 @@ export type {
 export class PlatformMembershipAccessService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async ensureProductQuotaAvailable(storeId: number): Promise<void> {
+  async ensureProductQuotaAvailable(
+    storeId: number,
+    executor: PrismaExecutor = this.prisma,
+  ): Promise<void> {
     await this.ensureCountQuotaAvailable({
       storeId,
+      executor,
       getLimit: (snapshot) => snapshot.productLimit,
       getCurrentCount: () =>
-        this.prisma.product.count({
+        executor.product.count({
           where: { storeId, deletedAt: null },
         }),
       buildErrorMessage: buildProductQuotaExceededMessage,
+    });
+  }
+
+  /**
+   * 校验商品分类额度。
+   *
+   * `executor` 允许传入事务客户端，使「额度校验 + 分类写入」落在同一个事务与
+   * 同一把 advisory lock 内，避免并发新增同时通过额度检查后突破上限。
+   */
+  async ensureCategoryQuotaAvailable(
+    storeId: number,
+    executor: PrismaExecutor = this.prisma,
+  ): Promise<void> {
+    await this.ensureCountQuotaAvailable({
+      storeId,
+      executor,
+      getLimit: (snapshot) => snapshot.categoryLimit,
+      getCurrentCount: () =>
+        executor.productCategory.count({
+          where: { storeId, deletedAt: null },
+        }),
+      buildErrorMessage: buildCategoryQuotaExceededMessage,
     });
   }
 
@@ -90,12 +118,16 @@ export class PlatformMembershipAccessService {
     });
   }
 
-  async ensureSpaceQuotaAvailable(storeId: number): Promise<void> {
+  async ensureSpaceQuotaAvailable(
+    storeId: number,
+    executor: PrismaExecutor = this.prisma,
+  ): Promise<void> {
     await this.ensureCountQuotaAvailable({
       storeId,
+      executor,
       getLimit: (snapshot) => snapshot.spaceLimit,
       getCurrentCount: () =>
-        this.prisma.space.count({
+        executor.space.count({
           where: { storeId, deletedAt: null },
         }),
       buildErrorMessage: buildSpaceQuotaExceededMessage,
@@ -233,6 +265,7 @@ export class PlatformMembershipAccessService {
     executor: PrismaExecutor = this.prisma,
     preloadedProfile?: StoreMembershipProfileSnapshot | null,
   ): Promise<SubAccountBenefitSnapshot> {
+    await ensureMembershipPlanDurationsFresh(executor);
     if (preloadedProfile !== undefined) {
       return buildSubAccountBenefitSnapshot(
         preloadedProfile
@@ -352,6 +385,7 @@ export class PlatformMembershipAccessService {
     storeId: number,
     executor: PrismaExecutor = this.prisma,
   ): Promise<MembershipRuleSnapshot> {
+    await ensureMembershipPlanDurationsFresh(executor);
     const profile = await loadStoreMembershipProfileSnapshot(executor, storeId);
     return buildMembershipRuleSnapshot(profile);
   }

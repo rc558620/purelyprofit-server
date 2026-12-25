@@ -10,6 +10,7 @@ export const MEMBERSHIP_PLAN_SETTING_SELECT = {
   planId: true,
   planName: true,
   price: true,
+  durationMonths: true,
   validDays: true,
   updatedAt: true,
 } satisfies Prisma.MembershipPlanSettingSelect;
@@ -73,6 +74,7 @@ function toMembershipPlanSettingRecord(
     planId: setting.planId as MembershipSettingPlanId,
     planName: setting.planName,
     price: setting.price,
+    durationMonths: setting.durationMonths,
     validDays: setting.validDays,
     updatedAt: setting.updatedAt,
   };

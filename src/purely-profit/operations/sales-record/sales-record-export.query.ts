@@ -9,10 +9,11 @@ import type { SalesPeriodRange } from './sales-record.utils';
 /**
  * CSV 行真正读取的字段：报表字段集 + 展示列。
  *
- * 刻意不加载 `operatorStaff`（角色 / 子账号）与
- * `spaceSession.sessionRenewRecords`（收款来源拆分）：两者只服务列表详情与
- * 收款明细，CSV 一行都不用，却会随订单数放大 join、序列化与传输成本
+ * 刻意不加载 `operatorStaff`（角色 / 子账号）：它只服务列表详情，
+ * CSV 一行都不用，却会随订单数放大 join、序列化与传输成本
  * （大门店导出是万级订单）。
+ * 收款来源相关字段（卡/余额抵扣、开台预付、续费记录）为「支付方式」列按实际
+ * 收款构成拼接多来源标签所必需，与列表支付标签保持同一口径。
  */
 const SALES_CSV_ORDER_SELECT = {
   ...SALES_REPORT_ORDER_SELECT,
@@ -22,11 +23,23 @@ const SALES_CSV_ORDER_SELECT = {
   grouponPlatform: true,
   voucherPlatform: true,
   voucherCode: true,
-  // 自动结账兜底展示「空间自动结账」所需：只多读会话表一个布尔列，不新增 join
+  cardDeductAmount: true,
+  balancePaidAmount: true,
+  // 自动结账兜底展示「空间自动结账」+ 收款构成（预付 / 续费）所需会话字段
   spaceSession: {
     select: {
       ...SALES_REPORT_ORDER_SELECT.spaceSession.select,
       autoCheckout: true,
+      prepaidAmount: true,
+      prepaidPaymentMethod: true,
+      prepaidCustomerPaymentMethod: true,
+      sessionRenewRecords: {
+        select: {
+          amount: true,
+          paymentMethod: true,
+        },
+        orderBy: { id: 'asc' },
+      },
     },
   },
 } satisfies Prisma.SaleOrderSelect;

@@ -1,4 +1,9 @@
 import type { PlatformMembershipPlanId } from './dto/platform-membership-query.dto';
+import {
+  MEMBERSHIP_CAPABILITIES,
+  type MembershipCapabilities,
+} from './membership-capabilities.shared';
+import { PLAN_QUOTA_GRANT } from '../new-customer-quota/new-customer-quota.constants';
 import type {
   MembershipPlanConfig,
   MembershipPlanRuleConfig,
@@ -189,69 +194,92 @@ export const PLAN_RECOMMEND_CONFIG: Record<
   lifetime: {},
 };
 
+/**
+ * 套餐对比表规则文案的唯一事实来源：一律由 `MEMBERSHIP_CAPABILITIES` 派生。
+ *
+ * 能力矩阵调整后，`/platform-membership/rules` 会同步反映最新数值，禁止再在
+ * 本文件手写「最多 N 个 / 无上限」等字面量，避免与真实配额口径漂移。
+ */
+const formatLimitRule = (value: number | null, unit: string): string => {
+  if (value === null) {
+    return '无上限';
+  }
+
+  if (value === 0) {
+    return `0 ${unit}`;
+  }
+
+  return `最多 ${value} ${unit}`;
+};
+
+const formatHistoryRule = (days: number | null): string =>
+  days === null ? '不限时段' : `近 ${days} 天`;
+
+const formatBooleanRule = (enabled: boolean): string =>
+  enabled ? '可用' : '不可用';
+
+const formatBonusPointsRule = (points: number): string =>
+  points === 0 ? '0 分' : `赠 ${points} 分`;
+
+const formatQuotaRule = (quota: number): string =>
+  quota === 0 ? '0 位' : `${quota} 位新客`;
+
+const buildPlanRuleRow = (
+  key: string,
+  name: string,
+  format: (capabilities: MembershipCapabilities) => string,
+): MembershipPlanRuleConfig => ({
+  key,
+  name,
+  free: format(MEMBERSHIP_CAPABILITIES.free),
+  monthly: format(MEMBERSHIP_CAPABILITIES.monthly),
+  quarterly: format(MEMBERSHIP_CAPABILITIES.quarterly),
+  yearly: format(MEMBERSHIP_CAPABILITIES.yearly),
+});
+
 export const PLAN_RULES: MembershipPlanRuleConfig[] = [
-  {
-    key: 'product_limit',
-    name: '商品录入',
-    free: '最多 3 个',
-    monthly: '最多 30 个',
-    quarterly: '最多 100 个',
-    yearly: '无上限',
-  },
-  {
-    key: 'staff_limit',
-    name: '员工管理',
-    free: '0 人',
-    monthly: '最多 5 人',
-    quarterly: '最多 10 人',
-    yearly: '无上限',
-  },
-  {
-    key: 'history_range',
-    name: '历史数据',
-    free: '近 7 天',
-    monthly: '不限时段',
-    quarterly: '不限时段',
-    yearly: '不限时段',
-  },
-  {
-    key: 'report_export',
-    name: '报表导出',
-    free: '不可用',
-    monthly: '可用',
-    quarterly: '可用',
-    yearly: '可用',
-  },
-  {
-    key: 'bonus_points',
-    name: '赠送积分',
-    free: '0 分',
-    monthly: '0 分',
-    quarterly: '赠 300 分',
-    yearly: '赠 1500 分',
-  },
-  {
-    key: 'finance_access',
-    name: '财务管理',
-    free: '不可用',
-    monthly: '可用',
-    quarterly: '可用',
-    yearly: '可用',
-  },
-  {
-    key: 'marketing_access',
-    name: '营销中心',
-    free: '不可用',
-    monthly: '可用',
-    quarterly: '可用',
-    yearly: '可用',
-  },
-  {
-    key: 'space_limit',
-    name: '空间管理',
-    free: '最多 1 个',
-    monthly: '最多 10 个',
-    quarterly: '最多 30 个',
-    yearly: '无上限',
-  },
+  buildPlanRuleRow('category_limit', '商品分类', (capabilities) =>
+    formatLimitRule(capabilities.categoryLimit, '个'),
+  ),
+  buildPlanRuleRow('product_limit', '商品录入', (capabilities) =>
+    formatLimitRule(capabilities.productLimit, '个'),
+  ),
+  buildPlanRuleRow('staff_limit', '员工管理', (capabilities) =>
+    formatLimitRule(capabilities.employeeLimit, '人'),
+  ),
+  buildPlanRuleRow('history_range', '历史数据', (capabilities) =>
+    formatHistoryRule(capabilities.historyLimitDays),
+  ),
+  buildPlanRuleRow('report_center', '报表中心', (capabilities) =>
+    formatBooleanRule(capabilities.canAccessReportCenter),
+  ),
+  buildPlanRuleRow('bonus_points', '赠送积分', (capabilities) =>
+    formatBonusPointsRule(capabilities.bonusPoints),
+  ),
+  buildPlanRuleRow('finance_access', '财务管理', (capabilities) =>
+    formatBooleanRule(capabilities.canAccessFinance),
+  ),
+  buildPlanRuleRow('marketing_access', '营销中心', (capabilities) =>
+    formatBooleanRule(capabilities.canAccessMarketing),
+  ),
+  buildPlanRuleRow('space_limit', '空间管理', (capabilities) =>
+    formatLimitRule(capabilities.spaceLimit, '个'),
+  ),
+  buildPlanRuleRow('handover', '员工交班', (capabilities) =>
+    formatBooleanRule(capabilities.canAccessHandover),
+  ),
+];
+
+const NEW_CUSTOMER_QUOTA_RULE = buildPlanRuleRow(
+  'new_customer_quota',
+  '用户额度',
+  (capabilities) => formatQuotaRule(PLAN_QUOTA_GRANT[capabilities.level]),
+);
+
+/** 组装对比表规则行；新客额度功能下线（后端配置关闭）时不对外宣传该权益行 */
+export const buildPlanRules = (
+  includeNewCustomerQuota: boolean,
+): MembershipPlanRuleConfig[] => [
+  ...PLAN_RULES,
+  ...(includeNewCustomerQuota ? [NEW_CUSTOMER_QUOTA_RULE] : []),
 ];

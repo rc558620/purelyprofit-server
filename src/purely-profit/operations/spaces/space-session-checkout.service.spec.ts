@@ -362,6 +362,129 @@ describe('SpaceSessionCheckoutService', () => {
     expect(checkoutLockService.requireValidLock).not.toHaveBeenCalled();
   });
 
+  it('空间套餐零应收：旧端传 wechat 也归一为团购已付并清空现场渠道字段', async () => {
+    const user = createSpaceTestUser();
+    const checkoutAt = createSpaceCheckoutAt();
+    const baseSession = createSpaceSessionRecord();
+    const packageSession = {
+      ...baseSession,
+      startTime: new Date(checkoutAt - 30 * 60 * 1000),
+      sessionItems: [],
+      itemsCost: 0,
+      voucherOrderId: 501,
+      packageSpacePolicy: 'waived' as const,
+      packageIncludedMinutes: null,
+      packageHourlyRateFen: null,
+      packagePaidAmountFen: 6240,
+      packageCostFen: 0,
+      packageNameSnapshot: '美容套餐1',
+    };
+    const updatedSession = createUpdatedSpaceSession();
+    const createdOrder = createSalesOrderResponse();
+
+    prismaService.spaceSession.findFirst.mockResolvedValue(packageSession);
+    checkoutLockService.requireValidLock.mockResolvedValue({
+      sessionId: 9,
+      lockId: 'lock_1',
+      lockedAt: checkoutAt,
+      expiresAt: checkoutAt + 5 * 60 * 1000,
+      sessionUpdatedAt: packageSession.updatedAt.getTime(),
+    });
+    salesRecordService.create.mockResolvedValue(createdOrder);
+    transactionClient.$queryRaw.mockResolvedValue(undefined);
+    transactionClient.spaceSession.findUnique.mockResolvedValue({
+      status: 'active',
+      updatedAt: packageSession.updatedAt,
+      reservationId: packageSession.reservationId,
+      guestName: packageSession.guestName,
+      guestPhone: packageSession.guestPhone,
+      startTime: packageSession.startTime,
+      spaceId: packageSession.spaceId,
+      customerId: null,
+      activeCardId: null,
+      voucherOrderId: packageSession.voucherOrderId,
+      packageSpacePolicy: packageSession.packageSpacePolicy,
+      packageIncludedMinutes: packageSession.packageIncludedMinutes,
+      packageHourlyRateFen: packageSession.packageHourlyRateFen,
+      packagePaidAmountFen: packageSession.packagePaidAmountFen,
+      packageCostFen: packageSession.packageCostFen,
+      packageNameSnapshot: packageSession.packageNameSnapshot,
+      space: packageSession.space,
+      sessionItems: [],
+      sessionRenewRecords: [],
+    });
+    transactionClient.space.findUnique.mockResolvedValue({
+      id: 7,
+      enableDirtyRoom: true,
+    });
+    transactionClient.spaceSessionItem.findMany.mockResolvedValue([]);
+    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
+    transactionClient.spaceSessionPackageItem.findMany.mockResolvedValue([]);
+    transactionClient.spaceSession.update.mockResolvedValue(updatedSession);
+    transactionClient.space.update.mockResolvedValue({ id: 7 });
+    transactionClient.spaceReservation.findMany.mockResolvedValue([]);
+    transactionClient.spaceReservation.findFirst.mockResolvedValue(null);
+
+    await service.checkoutSpaceSession(user, 9, {
+      paymentMethod: 'wechat',
+      lockId: 'lock_1',
+      lockedAt: checkoutAt,
+      expectedPayable: 0,
+    });
+
+    expect(salesRecordService.create).toHaveBeenCalledWith(
+      user,
+      expect.objectContaining({ paymentMethod: 'groupon_voucher' }),
+      expect.anything(),
+    );
+    const dto = salesRecordService.create.mock.calls[0][1] as Record<
+      string,
+      unknown
+    >;
+    expect(dto.customerPaymentMethod).toBeUndefined();
+    expect(dto.grouponCode).toBeUndefined();
+    expect(dto.grouponPlatform).toBeUndefined();
+    expect(dto.voucherCode).toBeUndefined();
+    expect(dto.voucherPlatform).toBeUndefined();
+    expect(dto.voucherFaceAmount).toBeUndefined();
+    expect(dto.settlementChannel).toBeUndefined();
+  });
+
+  it('空间套餐预览后并发新增消费：团购已付标记结账返回重新预览提示', async () => {
+    const user = createSpaceTestUser();
+    const checkoutAt = createSpaceCheckoutAt();
+    const baseSession = createSpaceSessionRecord();
+    const packageSession = {
+      ...baseSession,
+      voucherOrderId: 501,
+      packageSpacePolicy: 'waived' as const,
+      packageIncludedMinutes: null,
+      packageHourlyRateFen: null,
+      packagePaidAmountFen: 39800,
+      packageCostFen: 0,
+      packageNameSnapshot: '欢聚套餐',
+    };
+
+    prismaService.spaceSession.findFirst.mockResolvedValue(packageSession);
+    checkoutLockService.requireValidLock.mockResolvedValue({
+      sessionId: 9,
+      lockId: 'lock_1',
+      lockedAt: checkoutAt,
+      expiresAt: checkoutAt + 5 * 60 * 1000,
+      sessionUpdatedAt: packageSession.updatedAt.getTime(),
+    });
+
+    await expect(
+      service.checkoutSpaceSession(user, 9, {
+        paymentMethod: 'groupon_voucher',
+        lockId: 'lock_1',
+        lockedAt: checkoutAt,
+        expectedPayable: 0,
+      }),
+    ).rejects.toThrow('请重新预览后再结账');
+    expect(salesRecordService.create).not.toHaveBeenCalled();
+  });
+
   it('checkout 应串起 settlement 并透传当前班次归属到销售记录创建', async () => {
     const user = createSpaceTestUser();
     const checkoutAt = createSpaceCheckoutAt();

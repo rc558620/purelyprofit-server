@@ -20,9 +20,14 @@ describe('PulseMembershipService ledger', () => {
     context.prismaService.storeMembershipProfile.aggregate.mockResolvedValue({
       _sum: { totalPoints: 160, availablePoints: 90 },
     });
-    context.prismaService.storeMembershipProfile.findFirst.mockResolvedValue({
-      id: 18,
-    });
+    context.prismaService.storeMembershipProfile.findMany.mockResolvedValue([
+      {
+        id: 18,
+        currentPlanId: 'lifetime',
+        startsAt: new Date('2026-01-01T00:00:00.000Z'),
+        expiresAt: null,
+      },
+    ]);
     context.prismaService.storeMembershipPointsLog.groupBy.mockResolvedValue([
       { changeType: 'increase', _sum: { changeAmount: 100 } },
       { changeType: 'decrease', _sum: { changeAmount: 30 } },
@@ -68,7 +73,7 @@ describe('PulseMembershipService ledger', () => {
       _sum: { totalPoints: true, availablePoints: true },
     });
     expect(
-      context.prismaService.storeMembershipProfile.findFirst,
+      context.prismaService.storeMembershipProfile.findMany,
     ).toHaveBeenCalledWith({
       where: {
         store: {
@@ -78,9 +83,13 @@ describe('PulseMembershipService ledger', () => {
             },
           },
         },
-        expiresAt: { gt: expect.any(Date) },
       },
-      select: { id: true },
+      select: {
+        id: true,
+        currentPlanId: true,
+        startsAt: true,
+        expiresAt: true,
+      },
     });
     expect(
       context.prismaService.storeMembershipPointsLog.findMany,

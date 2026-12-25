@@ -97,8 +97,8 @@ export function resolvePlanBadge(
  * `updatedAt`，只由数据时间戳算出的 pricing-version 永远发现不了变化 —— 部署后
  * 商家端在同一次会话里会一直命中本地缓存，继续看到旧的主推位。
  *
- * 刻意**不含** `PLAN_RULES`：对比表是前端静态数据，商家端不消费 `/rules`，
- * 纳入只会带来无意义的缓存失效。
+ * 刻意**不含** `PLAN_RULES`：对比表规则由商家端 memberPlans 页面按 TTL 缓存自行
+ * 拉取 `/platform-membership/rules`（不走会员域缓存），规则变更无需触发套餐缓存失效。
  *
  * 角标规则（`resolvePlanBadge`）本身是函数，直接哈希它没有意义，改为把默认配置
  * 喂进去、用**输出**反推规则变化：规则一改，同样输入算出的文案就会变。

@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import Decimal from 'decimal.js';
 import type { PrismaService } from '../../../prisma/prisma.service';
 import { Money } from '../../../shared/money.utils';
@@ -105,11 +106,15 @@ function defaultGenerateProductCode(): string {
   );
 }
 
+type ProductsPrismaExecutor = PrismaService | Prisma.TransactionClient;
+
 export async function ensureProductCategory(
-  prisma: PrismaService,
+  prisma: ProductsPrismaExecutor,
   params: {
     storeId: number;
     categoryName: string;
+    /** 隐式新建分类前的校验钩子（如会员分类额度校验）；已有分类时不触发 */
+    beforeCreate?: () => Promise<void>;
   },
 ): Promise<ProductCategoryRecord | null> {
   const name = params.categoryName.trim();
@@ -124,6 +129,8 @@ export async function ensureProductCategory(
   if (existing) {
     return existing;
   }
+
+  await params.beforeCreate?.();
 
   // 并发场景下先查后建可能触发 unique constraint，捕获后重新查询
   try {
@@ -151,7 +158,7 @@ export async function ensureProductCategory(
 }
 
 export async function ensureUniqueProductCode(
-  prisma: PrismaService,
+  prisma: ProductsPrismaExecutor,
   params: {
     storeId: number;
     code: string;
@@ -176,7 +183,7 @@ export async function ensureUniqueProductCode(
  * 又无法阻止并发下的先查后写竞态；收敛为 0 次读往返 + 库内唯一约束。
  */
 export async function resolveProductCode(
-  prisma: PrismaService,
+  prisma: ProductsPrismaExecutor,
   params: {
     storeId: number;
     code?: string;

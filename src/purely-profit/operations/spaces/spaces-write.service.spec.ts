@@ -50,6 +50,7 @@ describe('SpacesWriteService', () => {
 
   const prismaTransaction = {
     $queryRaw: jest.fn(),
+    $executeRaw: jest.fn(),
     space: {
       count: jest.fn(),
       create: jest.fn(),
@@ -210,6 +211,7 @@ describe('SpacesWriteService', () => {
     });
     // updateSpace 事务内 FOR UPDATE + 活跃会话重校验默认通过
     prismaTransaction.$queryRaw.mockResolvedValue([{ id: 11 }]);
+    prismaTransaction.$executeRaw.mockResolvedValue(0);
     prismaTransaction.spaceSession.count.mockResolvedValue(0);
     spacesRefResolverService.resolveCreateSpaceRefs.mockResolvedValue({
       typeId: 101,
@@ -278,8 +280,9 @@ describe('SpacesWriteService', () => {
 
     expect(
       platformMembershipAccessService.ensureSpaceQuotaAvailable,
-    ).toHaveBeenCalledWith(18);
-    expect(prismaService.$transaction).not.toHaveBeenCalled();
+    ).toHaveBeenCalledWith(18, prismaTransaction);
+    expect(prismaTransaction.$executeRaw).toHaveBeenCalled();
+    expect(prismaTransaction.space.create).not.toHaveBeenCalled();
   });
 
   it('createSpace 会解析类型区域、插入排序并返回空间响应', async () => {

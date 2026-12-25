@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RedisService } from '../../../redis/redis.service';
 import {
@@ -36,6 +36,7 @@ import {
   resolveMembershipExpiry,
   resolveMembershipLevel,
 } from './platform-membership-access.shared';
+import { ensureMembershipPlanDurationsFresh } from './membership-expiry.utils';
 
 /**
  * 会员降级态服务。
@@ -55,7 +56,7 @@ import {
  * `membership-downgrade.store.ts`（Redis），本文件只做编排。
  */
 @Injectable()
-export class MembershipDowngradeService {
+export class MembershipDowngradeService implements OnModuleInit {
   private readonly logger = new Logger(MembershipDowngradeService.name);
 
   private readonly clockDriftProbe: MembershipClockDriftProbe;
@@ -65,6 +66,11 @@ export class MembershipDowngradeService {
     private readonly redisService: RedisService,
   ) {
     this.clockDriftProbe = new MembershipClockDriftProbe(prisma);
+  }
+
+  /** 启动时预热套餐时长镜像（到期推导读取 DB 配置而非代码默认值） */
+  async onModuleInit(): Promise<void> {
+    await ensureMembershipPlanDurationsFresh(this.prisma, { force: true });
   }
 
   /**
@@ -85,6 +91,7 @@ export class MembershipDowngradeService {
     }
 
     await this.clockDriftProbe.probe(this.logger);
+    await ensureMembershipPlanDurationsFresh(this.prisma);
 
     const profile = await loadDowngradeProfile(this.prisma, storeId);
     const level = resolveMembershipLevel(profile);
