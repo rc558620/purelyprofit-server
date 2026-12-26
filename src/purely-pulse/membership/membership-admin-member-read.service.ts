@@ -5,6 +5,7 @@ import { loadPlanCatalog } from '../../purely-profit/member/platform-membership/
 import { ensureMembershipPlanDurationsFresh } from '../../purely-profit/member/platform-membership/membership-expiry.utils';
 import { StoreMembershipLockedPriceService } from '../../purely-profit/member/platform-membership/store-membership-locked-price.service';
 import type { StoreMembershipProfileSnapshot } from '../../purely-profit/member/platform-membership/platform-membership-access.shared';
+import { buildPulseMembershipAdminMemberDetailCacheKey } from '../pulse.cache-keys';
 import type { PulseMemberDetailDto } from './dto/pulse-membership-admin-member-detail.response.dto';
 import { PulseMembershipAccessService } from './membership-access.service';
 import { buildAdminMemberDetailSnapshot } from './membership-admin-member-read.builder';
@@ -65,7 +66,7 @@ export class PulseMembershipAdminMemberReadService {
   ) {}
 
   async buildAdminMemberDetail(storeId: number): Promise<PulseMemberDetailDto> {
-    const redisKey = `pulse:membership:member-detail:store:${storeId}`;
+    const redisKey = buildPulseMembershipAdminMemberDetailCacheKey(storeId);
     const cached =
       await this.redisService.getJson<PulseMemberDetailDto>(redisKey);
     if (cached) {
@@ -81,6 +82,18 @@ export class PulseMembershipAdminMemberReadService {
       MEMBER_DETAIL_CACHE_TTL_SECONDS,
     );
     return dto;
+  }
+
+  /**
+   * 删除单个会员详情缓存。
+   *
+   * 所有会改写详情的写路径完成后都要调用：详情页在写操作成功后立刻静默重拉，
+   * 不删 key 会在 15s TTL 内把旧快照重新读回来（封禁的乐观更新也会被覆盖）。
+   */
+  async invalidateAdminMemberDetail(storeId: number): Promise<void> {
+    await this.redisService.del(
+      buildPulseMembershipAdminMemberDetailCacheKey(storeId),
+    );
   }
 
   async findMembershipProfileByStoreId(
@@ -121,21 +134,29 @@ export class PulseMembershipAdminMemberReadService {
       },
     };
 
-    const profile: PulseAdminMembershipProfileRecord | null =
-      row.profileExpiresAt !== null || row.profileCurrentPlanId !== null
-        ? {
-            currentPlanId:
-              row.profileCurrentPlanId as PulseAdminMembershipProfileRecord['currentPlanId'],
-            previousPlanId: (row.profilePreviousPlanId ??
-              null) as PulseAdminMembershipProfileRecord['previousPlanId'],
-            startsAt: row.profileStartsAt,
-            expiresAt: row.profileExpiresAt,
-            totalPoints: row.profileTotalPoints,
-            availablePoints: row.profileAvailablePoints,
-            subAccountQuota: row.profileSubAccountQuota ?? 0,
-            pulseSubAccountQuota: row.profilePulseSubAccountQuota ?? null,
-          }
-        : null;
+    // LEFT JOIN 是否命中以 profileStoreId 为准：降级为免费后 currentPlanId/expiresAt 都为空，
+    // 但 profile 行仍存在（previousPlanId / pulseSubAccountQuota 仍需保留），不能当成无档案
+    const hasProfileRow =
+      row.profileStoreId !== undefined
+        ? row.profileStoreId !== null
+        : row.profileExpiresAt !== null ||
+          row.profileCurrentPlanId !== null ||
+          row.profilePreviousPlanId !== null ||
+          (row.profilePulseSubAccountQuota ?? null) !== null;
+    const profile: PulseAdminMembershipProfileRecord | null = hasProfileRow
+      ? {
+          currentPlanId:
+            row.profileCurrentPlanId as PulseAdminMembershipProfileRecord['currentPlanId'],
+          previousPlanId: (row.profilePreviousPlanId ??
+            null) as PulseAdminMembershipProfileRecord['previousPlanId'],
+          startsAt: row.profileStartsAt,
+          expiresAt: row.profileExpiresAt,
+          totalPoints: row.profileTotalPoints,
+          availablePoints: row.profileAvailablePoints,
+          subAccountQuota: row.profileSubAccountQuota ?? 0,
+          pulseSubAccountQuota: row.profilePulseSubAccountQuota ?? null,
+        }
+      : null;
 
     const paidOrderTotals: PulseAdminPaidOrderTotals = {
       rechargeCount: row.rechargeCount,

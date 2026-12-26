@@ -1,6 +1,8 @@
 import {
   buildBeanOverview,
   buildPointsOverview,
+  calcMemberPlanPayment,
+  calcPreviewResult,
 } from './platform-membership-ledger.domain';
 import type { StoreMembershipPointsLogRecord } from './platform-membership.types';
 
@@ -167,5 +169,64 @@ describe('buildBeanOverview 直接取传入的合伙人', () => {
       totalWithdrawnBeans: 100,
       pendingBeans: 200, // 500 - 100 - 200 = 200
     });
+  });
+});
+
+describe('calcMemberPlanPayment 抵扣公式', () => {
+  it('纯利豆抵扣金额按整数豆向下取整，不与实际扣豆数脱节', () => {
+    const result = calcMemberPlanPayment({
+      planPrice: 36900,
+      requestedPoints: 0,
+      availablePoints: 0,
+      requestedBeans: 1000,
+      availableBeans: 1000,
+    });
+
+    // 369 元的 50% 上限为 184.50 元，但只能扣整豆：184 豆 = 184 元
+    expect(result.actualBeansUsed).toBe(184);
+    expect(result.beanDeductAmount).toBe(18400);
+    expect(result.finalAmount).toBe(18500);
+  });
+
+  it('小额套餐不能出现抵扣了金额却 0 豆的免费折扣', () => {
+    const result = calcMemberPlanPayment({
+      planPrice: 3,
+      requestedPoints: 0,
+      availablePoints: 0,
+      requestedBeans: 100,
+      availableBeans: 100,
+    });
+
+    expect(result.actualBeansUsed).toBe(0);
+    expect(result.beanDeductAmount).toBe(0);
+    expect(result.finalAmount).toBe(3);
+  });
+
+  it('预览积分上限按豆后价格计算，与实际扣减上限一致', () => {
+    const result = calcPreviewResult({
+      planPrice: 36900,
+      requestedPoints: 20000,
+      availablePoints: 20000,
+      requestedBeans: 1000,
+      availableBeans: 1000,
+    });
+
+    expect(result.beanDeductAmount).toBe(18400);
+    expect(result.priceAfterBeans).toBe(18500);
+    // 185 元的 30% = 55.50 元，而不是原价 30% 的 110.70 元
+    expect(result.maxPointsDeductAmount).toBe(5550);
+    expect(result.pointsDeductAmount).toBe(5550);
+  });
+
+  it('预览最大豆抵扣额同样按整数豆口径展示', () => {
+    const result = calcPreviewResult({
+      planPrice: 36900,
+      requestedPoints: 0,
+      availablePoints: 0,
+      requestedBeans: 1000,
+      availableBeans: 1000,
+    });
+
+    expect(result.maxBeanDeductAmount).toBe(18400);
   });
 });

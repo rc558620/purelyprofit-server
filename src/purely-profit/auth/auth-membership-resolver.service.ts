@@ -14,6 +14,11 @@ import type { AuthenticatedUser, JwtPayload } from './strategies/jwt.strategy';
 import { buildStoreProfileKey } from './auth.utils';
 import { AuthLegacyOwnerRepairService } from './auth-legacy-owner-repair.service';
 import { AuthMembershipQueryService } from './auth-membership-query.service';
+import { MembershipDowngradeService } from '../member/platform-membership/membership-downgrade.service';
+import {
+  buildSubAccountBlockedException,
+  isSubAccountEligibleLevel,
+} from '../member/platform-membership/sub-account-eligibility.shared';
 
 /**
  * 会员上下文编排：组合会员行查询、遗留店主补齐与能力上下文构建，
@@ -29,6 +34,7 @@ export class AuthMembershipResolverService {
     private readonly accessControlService: AccessControlService,
     private readonly membershipQueryService: AuthMembershipQueryService,
     private readonly legacyOwnerRepairService: AuthLegacyOwnerRepairService,
+    private readonly membershipDowngradeService: MembershipDowngradeService,
   ) {}
 
   async findCurrentMembership(
@@ -146,7 +152,23 @@ export class AuthMembershipResolverService {
       );
     }
 
-    return this.buildAuthenticatedMembership(currentMembership);
+    const membership = this.buildAuthenticatedMembership(currentMembership);
+    if (membership?.subjectType === 'sub_account') {
+      // 每次请求都按实时会员态复核：仅登录时拦截无法阻止到期 / 降级前
+      // 已签发的 token 继续访问（JWT 默认 7 天）
+      const downgradeState =
+        await this.membershipDowngradeService.getDowngradeState(
+          membership.storeId,
+        );
+      if (
+        downgradeState.isExpired ||
+        !isSubAccountEligibleLevel(downgradeState.level)
+      ) {
+        throw buildSubAccountBlockedException(downgradeState);
+      }
+    }
+
+    return membership;
   }
 
   async readStoreProfileMetadata(

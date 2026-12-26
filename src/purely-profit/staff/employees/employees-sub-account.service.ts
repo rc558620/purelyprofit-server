@@ -7,7 +7,9 @@ import {
   deriveSubAccountCanUseHandover,
   toStoreSubAccountRole,
 } from '../../access-control/access-control.constants';
+import { PlatformMembershipAccessService } from '../../member/platform-membership/platform-membership-access.service';
 import { StoreSubAccountLoginService } from '../../member/platform-membership/store-sub-account-login.service';
+import { acquireStoreSubAccountWriteLock } from '../../member/platform-membership/store-sub-account-lock.shared';
 import type { UpdateEmployeeSubAccountDto } from './dto/employee-sub-account.dto';
 import type { EmployeeResponseDto } from './dto/employee-response.dto';
 import { EmployeesAccessService } from './employees-access.service';
@@ -20,6 +22,7 @@ export class EmployeesSubAccountService {
     private readonly employeesAccessService: EmployeesAccessService,
     private readonly employeesProfileReadService: EmployeesProfileReadService,
     private readonly storeSubAccountLoginService: StoreSubAccountLoginService,
+    private readonly platformMembershipAccessService: PlatformMembershipAccessService,
   ) {}
 
   async updateSubAccount(
@@ -38,6 +41,20 @@ export class EmployeesSubAccountService {
 
     // #8 修复：将槽位分配与登录账号创建纳入同一事务，避免孤立子账号
     await this.prisma.$transaction(async (tx) => {
+      await acquireStoreSubAccountWriteLock(tx, employee.storeId);
+      // 与配额变更同锁串行，且以实时权益快照为准：会员到期 / 降级到月季后
+      // 即使历史槽位仍为 active，也不能继续分配员工、创建登录账号
+      const entitlement =
+        await this.platformMembershipAccessService.getSubAccountBenefitSnapshot(
+          employee.storeId,
+          tx,
+        );
+      if (!entitlement.enabled || entitlement.quota <= 0) {
+        throw new BadRequestException(
+          '当前门店未启用子账号能力，无法配置子账号',
+        );
+      }
+
       const existingSubAccount = await tx.storeSubAccount.findFirst({
         where: {
           storeId: employee.storeId,
@@ -46,6 +63,14 @@ export class EmployeesSubAccountService {
         },
         select: { slotIndex: true },
       });
+      if (
+        existingSubAccount &&
+        existingSubAccount.slotIndex > entitlement.quota
+      ) {
+        throw new BadRequestException(
+          '当前子账号额度不足，无法配置该子账号槽位',
+        );
+      }
 
       let assignedSlotIndex: number | undefined;
 
@@ -81,6 +106,7 @@ export class EmployeesSubAccountService {
             storeId: employee.storeId,
             isAssigned: false,
             status: 'active',
+            slotIndex: { lte: entitlement.quota },
           },
           select: { slotIndex: true },
           orderBy: { slotIndex: 'asc' },
@@ -92,6 +118,7 @@ export class EmployeesSubAccountService {
               storeId: employee.storeId,
               slotIndex: slot.slotIndex,
               isAssigned: false,
+              status: 'active',
             },
             data: {
               role: toStoreSubAccountRole(dto.role),

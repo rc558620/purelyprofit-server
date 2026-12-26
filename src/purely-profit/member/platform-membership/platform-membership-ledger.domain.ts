@@ -258,35 +258,36 @@ export function calcPreviewResult(
     availableBeans,
     pointsRate = POINTS_RATE,
     pointsDeductLimitRate = POINTS_DEDUCT_LIMIT,
+    beanDeductRate = BEAN_DEDUCT_RATE,
     beanDeductLimitRate = BEAN_DEDUCT_LIMIT,
   } = params;
 
   // 入口断言：planPrice 必须是整数分，全链路使用 Money 对象
   const planPriceMoney = Money.fromDbCents(planPrice);
 
-  const maxBeanDeductAmount = planPriceMoney.multiply(beanDeductLimitRate);
+  // 抵扣金额必须能按整数纯利豆精确兑现：上限按兑换率向下取整，避免展示额度大于实际扣豆金额
+  const maxBeanCapFen = planPriceMoney
+    .multiply(beanDeductLimitRate)
+    .toDbCents();
+  const maxBeanDeductFen =
+    Math.floor(maxBeanCapFen / beanDeductRate) * beanDeductRate;
   const canUseBeans = availableBeans >= 1;
-  const maxPointsDeductOnFullPrice = planPriceMoney.multiply(
-    pointsDeductLimitRate,
-  );
   const canUsePoints = availablePoints >= pointsRate;
 
   // 复用 calcMemberPlanPayment 得到实际抵扣明细
   const payment = calcMemberPlanPayment(params);
+  // 积分上限以「豆后价格」为基数，与实际扣减口径保持一致
+  const maxPointsDeductAmount = Money.min(
+    Money.fromDbCents(payment.priceAfterBeans).multiply(pointsDeductLimitRate),
+    Money.fromDbCents(
+      new Decimal(availablePoints).div(pointsRate).floor().mul(100).toNumber(),
+    ),
+  );
 
   return {
     ...payment,
-    maxBeanDeductAmount: maxBeanDeductAmount.toDbCents(),
-    maxPointsDeductAmount: Money.min(
-      maxPointsDeductOnFullPrice,
-      Money.fromDbCents(
-        new Decimal(availablePoints)
-          .div(pointsRate)
-          .floor()
-          .mul(100)
-          .toNumber(),
-      ),
-    ).toDbCents(),
+    maxBeanDeductAmount: maxBeanDeductFen,
+    maxPointsDeductAmount: maxPointsDeductAmount.toDbCents(),
     canUsePoints,
     canUseBeans,
   };
@@ -318,27 +319,28 @@ export function calcMemberPlanPayment(params: {
   const planPriceMoney = Money.fromDbCents(params.planPrice);
 
   // ── 纯利豆抵扣计算 ────────────────────────────────────────────
-  // 最大可抵扣金额 = 套餐原价 × 抵扣上限比例（向下取整到分）
-  const maxBeanDeductAmount = planPriceMoney.multiply(beanDeductLimitRate);
-  // 实际可抵扣 = min(请求数×兑换率, 最大抵扣额, 可用余额×兑换率)，下限为零
-  const requestedBeanDeduct = Money.fromDbCents(
-    new Decimal(requestedBeans).mul(beanDeductRate).toNumber(),
+  // 最大可抵扣金额 = 套餐原价 × 抵扣上限比例，并按兑换率向下取整到整数豆
+  const maxBeanDeductFen = planPriceMoney
+    .multiply(beanDeductLimitRate)
+    .toDbCents();
+  const maxBeansByPriceLimit = Math.floor(maxBeanDeductFen / beanDeductRate);
+  // 实际消耗纯利豆 = min(请求豆数, 可用豆数, 价格上限可兑豆数)，抵扣金额由整数豆精确反推
+  const requestedBeanUnits = Math.max(
+    0,
+    new Decimal(requestedBeans).floor().toNumber(),
   );
-  const availableBeanDeduct = Money.fromDbCents(
-    new Decimal(availableBeans).mul(beanDeductRate).toNumber(),
+  const availableBeanUnits = Math.max(
+    0,
+    new Decimal(availableBeans).floor().toNumber(),
   );
-  const beanDeductAmount = Money.max(
-    Money.zero(),
-    Money.min(
-      Money.min(requestedBeanDeduct, maxBeanDeductAmount),
-      availableBeanDeduct,
-    ),
+  const actualBeansUsed = Math.min(
+    requestedBeanUnits,
+    availableBeanUnits,
+    Math.max(0, maxBeansByPriceLimit),
   );
-  // 实际消耗纯利豆 = 抵扣金额 ÷ 兑换率（向下取整）
-  const actualBeansUsed = new Decimal(beanDeductAmount.toDbCents())
-    .div(beanDeductRate)
-    .floor()
-    .toNumber();
+  const beanDeductAmount = Money.fromDbCents(
+    new Decimal(actualBeansUsed).mul(beanDeductRate).toNumber(),
+  );
 
   // ── 积分抵扣计算 ──────────────────────────────────────────────
   const priceAfterBeans =

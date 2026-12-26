@@ -44,6 +44,7 @@ export interface AdminMemberSnapshotRow {
   ownerWechatPhone: string | null;
   ownerLastActiveAt: Date | null;
   // membership profile
+  profileStoreId: number | null;
   profileCurrentPlanId: string | null;
   profilePreviousPlanId: string | null;
   profileStartsAt: Date | null;
@@ -98,6 +99,7 @@ export async function fetchAdminMemberSnapshot(
       u.avatar AS "ownerAvatar",
       u.wechat_phone AS "ownerWechatPhone",
       u.last_active_at AS "ownerLastActiveAt",
+      p.store_id AS "profileStoreId",
       p.current_plan_id AS "profileCurrentPlanId",
       p.previous_plan_id AS "profilePreviousPlanId",
       p.starts_at AS "profileStartsAt",
@@ -173,6 +175,7 @@ export async function fetchAdminMemberSnapshot(
         u.avatar AS "ownerAvatar",
         u.wechat_phone AS "ownerWechatPhone",
         u.last_active_at AS "ownerLastActiveAt",
+        p.store_id AS "profileStoreId",
         p.current_plan_id AS "profileCurrentPlanId",
         p.previous_plan_id AS "profilePreviousPlanId",
         p.starts_at AS "profileStartsAt",

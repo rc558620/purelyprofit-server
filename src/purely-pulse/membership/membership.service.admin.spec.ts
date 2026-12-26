@@ -43,6 +43,21 @@ describe('PulseAdminMemberSubAccountQuotaDto', () => {
     ).resolves.toEqual([]);
     expect(dto.quota).toBe(6);
   });
+
+  it('同时传 quota 与 subAccountQuota 时仍校验两个字段的范围', async () => {
+    const dto = plainToInstance(PulseAdminMemberSubAccountQuotaDto, {
+      memberId: '48',
+      quota: 6,
+      subAccountQuota: 99,
+    });
+
+    await expect(
+      validate(dto, {
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      }),
+    ).resolves.not.toEqual([]);
+  });
 });
 
 describe('PulseMembershipAdminMemberMutationController membership', () => {
@@ -1566,7 +1581,7 @@ describe('PulseMembershipService admin', () => {
       18,
     );
 
-    // 有覆盖价的行只作废成交分量（保留运营议定的续费价），无覆盖价的才整行删除
+    // 有议定价的行只作废成交分量并清掉子账号加价（保留运营议定的续费价），无议定价的整行删除
     expect(
       context.prismaService.storeMembershipLockedPrice.updateMany,
     ).toHaveBeenCalledWith({
@@ -1754,6 +1769,7 @@ describe('PulseMembershipService admin', () => {
         renewalPriceOverrideDisplay: null,
         source: 'admin',
         lockedAt: new Date('2026-05-20T00:00:00.000Z').getTime(),
+        isDealLocked: true,
       },
       {
         planId: 'yearly',
@@ -1767,6 +1783,7 @@ describe('PulseMembershipService admin', () => {
         renewalPriceOverrideDisplay: '298',
         source: 'purchase',
         lockedAt: new Date('2026-05-21T00:00:00.000Z').getTime(),
+        isDealLocked: true,
       },
     ]);
   });

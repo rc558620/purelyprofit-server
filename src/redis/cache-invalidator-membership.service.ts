@@ -1,5 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { PULSE_DEV_STORE_IDS_CACHE_KEY } from '../purely-pulse/pulse.cache-keys';
+import {
+  buildPulseMembershipAdminMemberDetailCacheKey,
+  PULSE_DEV_STORE_IDS_CACHE_KEY,
+} from '../purely-pulse/pulse.cache-keys';
 import {
   createMembershipCacheInvalidatorRegistry,
   type MembershipCacheInvalidatorRegistry,
@@ -40,6 +43,11 @@ export class CacheInvalidatorMembershipService {
       this.pulseInvalidator.invalidatePulseDashboardRevenueDetail(),
       this.pulseInvalidator.invalidatePulseGrowthEarnings(storeId),
       this.pulseInvalidator.invalidatePulseGrowthAdminQueries(),
+      // 商家端购买/续费生效会改变会员档期、累计充值与子账号快照，同步失效 Pulse 管理端列表与详情缓存
+      this.pulseInvalidator.invalidatePulseMembershipAdminMemberList(),
+      this.redisService.del(
+        buildPulseMembershipAdminMemberDetailCacheKey(storeId),
+      ),
       this.pulseInvalidator.invalidatePulseSessionNotification(storeId),
       this.pulseInvalidator.invalidatePulseSessionBootstrap(storeId),
       this.pulseInvalidator.invalidatePulseOnboardingStatus(storeId),

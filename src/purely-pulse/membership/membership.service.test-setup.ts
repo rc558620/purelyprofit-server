@@ -97,6 +97,8 @@ function createStoreSubAccountServiceMock() {
     listSubAccountSlots: jest.fn().mockResolvedValue([]),
     listAssignableHandoverCandidates: jest.fn().mockResolvedValue([]),
     updateQuota: jest.fn().mockResolvedValue(undefined),
+    updateQuotaInTransaction: jest.fn().mockResolvedValue(undefined),
+    provisionQuotaFromDealSnapshot: jest.fn().mockResolvedValue(false),
     updateSlot: jest.fn().mockResolvedValue(undefined),
     getStoreSubAccountSummary: jest.fn().mockResolvedValue({
       quota: 2,

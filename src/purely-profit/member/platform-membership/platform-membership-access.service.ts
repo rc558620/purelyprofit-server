@@ -298,9 +298,10 @@ export class PlatformMembershipAccessService {
   async ensureSubAccountConfigurable(
     storeId: number,
     requestedQuota: number,
+    executor: PrismaExecutor = this.prisma,
   ): Promise<void> {
     this.assertValidSubAccountQuota(requestedQuota);
-    const snapshot = await this.getSubAccountBenefitSnapshot(storeId);
+    const snapshot = await this.getSubAccountBenefitSnapshot(storeId, executor);
     if (requestedQuota === 0) {
       return;
     }

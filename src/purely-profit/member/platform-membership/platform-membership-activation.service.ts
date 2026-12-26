@@ -7,13 +7,18 @@
 // 入参里的金额一律由调用方用后端算价结果传入（分），本服务不做任何金额计算。
 import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { DAY_MS, PURCHASE_BONUS_POINTS } from './platform-membership.constants';
+import {
+  DAY_MS,
+  PURCHASE_BONUS_POINTS,
+  isSubAccountPricingPlan,
+} from './platform-membership.constants';
 import { resolveEffectivePlanId } from './membership-plan-resolver';
 import {
   buildPlanExpiryAt,
   ensureMembershipPlanDurationsFresh,
   resolveMembershipExpiry,
 } from './membership-expiry.utils';
+import { StoreSubAccountService } from './store-sub-account.service';
 import { requirePlan } from './platform-membership.query';
 import { recordStoreWechatRecharge } from './store-member-metric.query';
 import type {
@@ -104,6 +109,10 @@ export class PlatformMembershipActivationService {
     PlatformMembershipActivationService.name,
   );
 
+  constructor(
+    private readonly storeSubAccountService: StoreSubAccountService,
+  ) {}
+
   /** 执行生效（调用方必须已在同一事务里） */
   async activate(
     tx: PrismaExecutor,
@@ -123,6 +132,8 @@ export class PlatformMembershipActivationService {
       bonusPoints,
       now,
     );
+
+    await this.provisionSubAccountQuotaFromSnapshot(tx, params);
 
     await this.writePointsLogs(tx, params, bonusPoints, plan.name);
 
@@ -144,6 +155,44 @@ export class PlatformMembershipActivationService {
       profile: updatedProfile,
       grantedPoints: bonusPoints,
     };
+  }
+
+  /**
+   * 按成交快照补齐子账号配额。
+   *
+   * 历史数据可能存在「年 / 永久档快照有 sub_account_amount / sub_account_count，
+   * 但档案 pulse_sub_account_quota 为空」的情况；续费实付已包含子账号加价，
+   * 生效时必须把对应额度与槽位补齐，否则用户付费却无法使用子账号。
+   * 只增不减，已有更高配额的门店不受影响。
+   */
+  private async provisionSubAccountQuotaFromSnapshot(
+    tx: PrismaExecutor,
+    params: ActivateMembershipPurchaseParams,
+  ): Promise<void> {
+    if (!isSubAccountPricingPlan(params.planId)) {
+      return;
+    }
+
+    const lockedPrice = await tx.storeMembershipLockedPrice.findUnique({
+      where: {
+        storeId_planId: {
+          storeId: params.storeId,
+          planId: params.planId,
+        },
+      },
+      select: { dealLockedAt: true, subAccountCount: true },
+    });
+    const lockedCount = lockedPrice?.subAccountCount ?? 0;
+    if (!lockedPrice?.dealLockedAt || lockedCount <= 0) {
+      return;
+    }
+
+    await this.storeSubAccountService.provisionQuotaFromDealSnapshot(
+      tx as Prisma.TransactionClient,
+      params.storeId,
+      lockedCount,
+      '会员续费按成交快照补齐子账号额度',
+    );
   }
 
   /** 原子扣减纯利豆：条件更新保证并发下不会扣成负数 */

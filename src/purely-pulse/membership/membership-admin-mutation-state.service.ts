@@ -34,8 +34,14 @@ export class PulseMembershipAdminMutationStateService {
     return this.cacheInvalidatorService.invalidatePulseMembershipAdminMemberList();
   }
 
+  /** 单个会员详情缓存失效（不踢下线，供改价等轻量变更复用）。 */
+  invalidateAdminMemberDetail(memberId: number): Promise<void> {
+    return this.memberReadService.invalidateAdminMemberDetail(memberId);
+  }
+
   async invalidateAdminMemberDerived(memberId: number): Promise<void> {
     await Promise.all([
+      this.memberReadService.invalidateAdminMemberDetail(memberId),
       this.cacheInvalidatorService.invalidatePulseDashboardHome(),
       this.cacheInvalidatorService.invalidatePulseDashboardOverview(memberId),
       this.cacheInvalidatorService.invalidatePulseDashboardRevenueDetail(),

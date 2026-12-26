@@ -5,6 +5,18 @@ export function buildPulseMembershipAdminMemberListVersionKey(): string {
 }
 
 /**
+ * 会员详情 Redis 缓存键。
+ *
+ * 写路径（调分 / 调豆 / 改档 / 封禁 / 子账号 / 改价 / 重置锁定价）完成后必须显式删除，
+ * 否则详情页紧接着的 silent 刷新会在 TTL 内读到旧快照。
+ */
+export function buildPulseMembershipAdminMemberDetailCacheKey(
+  storeId: number,
+): string {
+  return `pulse:membership:member-detail:store:${storeId}`;
+}
+
+/**
  * 开发者全量门店 ID 列表缓存键。
  *
  * 会员访问控制与会员缓存失效共用；门店创建 / 注销后主动 DEL，

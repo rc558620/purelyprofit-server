@@ -2,7 +2,10 @@ import { ForbiddenException, Injectable } from '@nestjs/common';
 import { StaffRole, StaffStatus, StoreSubAccountStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MembershipDowngradeService } from '../member/platform-membership/membership-downgrade.service';
-import { MEMBERSHIP_EXPIRED_ERROR_CODE } from '../member/platform-membership/membership-downgrade.messages';
+import {
+  buildSubAccountBlockedException,
+  isSubAccountEligibleLevel,
+} from '../member/platform-membership/sub-account-eligibility.shared';
 import { AuthMembershipQueryService } from './auth-membership-query.service';
 
 /**
@@ -16,14 +19,11 @@ export const SUB_ACCOUNT_SEAT_REVOKED_MESSAGE =
 
 export const SUB_ACCOUNT_SEAT_REVOKED_ERROR_CODE = 'SUB_ACCOUNT_SEAT_REVOKED';
 
-/**
- * 子账号因主账号会员到期被拒绝登录时的提示文案。
- *
- * 子账号没有续费入口（平台会员中心接口对子账号整体封闭），所以文案必须
- * 明确指向接续方，否则收银员会卡在「登不上去、又不知道找谁」。
- */
-export const SUB_ACCOUNT_MEMBERSHIP_EXPIRED_MESSAGE =
-  '门店会员已到期，子账号暂时无法登录，请联系主账号续费后再试';
+export {
+  SUB_ACCOUNT_MEMBERSHIP_EXPIRED_MESSAGE,
+  SUB_ACCOUNT_PLAN_INELIGIBLE_MESSAGE,
+  SUB_ACCOUNT_PLAN_INELIGIBLE_ERROR_CODE,
+} from '../member/platform-membership/sub-account-eligibility.shared';
 
 /**
  * 登录前置校验：主账号会员到期后拒绝名下子账号登录。
@@ -67,8 +67,12 @@ export class AuthMembershipLoginGuardService {
       ),
     );
 
-    // 还有未到期的门店：该子账号仍有可用工作台，放行
-    if (downgradeStates.some((state) => !state.isExpired)) {
+    // 还有「未到期且档位支持子账号」的门店：该子账号仍有可用工作台，放行
+    if (
+      downgradeStates.some(
+        (state) => !state.isExpired && isSubAccountEligibleLevel(state.level),
+      )
+    ) {
       return;
     }
 
@@ -78,10 +82,10 @@ export class AuthMembershipLoginGuardService {
       return;
     }
 
-    throw new ForbiddenException({
-      statusCode: 403,
-      message: SUB_ACCOUNT_MEMBERSHIP_EXPIRED_MESSAGE,
-      code: MEMBERSHIP_EXPIRED_ERROR_CODE,
+    const isAllExpired = downgradeStates.every((state) => state.isExpired);
+    throw buildSubAccountBlockedException({
+      isExpired: isAllExpired,
+      level: 'free',
     });
   }
 
@@ -126,9 +130,24 @@ export class AuthMembershipLoginGuardService {
       return;
     }
 
-    const hasPrimaryIdentity = staffRows.some(
-      (row) => row.role !== StaffRole.staff || !row.employeeProfile,
-    );
+    const hasPrimaryIdentity = staffRows.some((row) => {
+      if (row.role === StaffRole.owner) {
+        return true;
+      }
+      if (!row.employeeProfile) {
+        return true;
+      }
+      // 真正的主账号店长从未挂过子账号席位；挂过 StoreSubAccount 行的
+      // 店长属于子账号身份（role=manager 是子账号角色映射来的），
+      // 席位被停用 / 回收后不得再按主账号默认店长权限放行
+      if (
+        row.role === StaffRole.manager &&
+        row.employeeProfile.subAccounts == null
+      ) {
+        return true;
+      }
+      return false;
+    });
     if (hasPrimaryIdentity) {
       return;
     }

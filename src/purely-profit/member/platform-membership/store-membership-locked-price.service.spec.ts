@@ -692,7 +692,8 @@ describe('StoreMembershipLockedPriceService', () => {
         service.listStoresPendingSubAccountBackfill([18, 59, 77]),
       ).resolves.toEqual([18]);
 
-      // 判据必须限定年 / 永久档位：月 / 季开不了子账号，缺加价不算待补录
+      // 判据必须限定年 / 永久档位：月 / 季开不了子账号，缺加价不算待补录；
+      // 且只统计真实成交行（dealLockedAt 非空），改价占位行不能误报待补录
       expect(
         prismaService.storeMembershipLockedPrice.findMany,
       ).toHaveBeenCalledWith(
@@ -700,6 +701,7 @@ describe('StoreMembershipLockedPriceService', () => {
           where: expect.objectContaining({
             planId: { in: ['yearly', 'lifetime'] },
             subAccountAmount: null,
+            dealLockedAt: { not: null },
           }),
         }),
       );
@@ -969,7 +971,38 @@ describe('StoreMembershipLockedPriceService', () => {
 
       // 占位行的 price 只是建行时抄的配置价，不能当成成交价展示
       expect(snapshots).toEqual([
-        expect.objectContaining({ planId: 'lifetime', price: 59800 }),
+        expect.objectContaining({
+          planId: 'lifetime',
+          price: 59800,
+          isDealLocked: true,
+        }),
+      ]);
+    });
+
+    it('尚未成交、仅为承载子账号加价的占位行也会下发，便于运营修改加价', async () => {
+      prismaService.storeMembershipLockedPrice.findMany.mockResolvedValue([
+        {
+          planId: 'yearly',
+          price: 36900,
+          subAccountAmount: 100000,
+          subAccountCount: 5,
+          renewalPriceOverride: null,
+          dealLockedAt: null,
+          source: 'purchase',
+          lockedAt: new Date('2026-08-03T00:00:00.000Z'),
+        },
+      ]);
+      const service = createService();
+
+      const snapshots = await service.listLockedPrices(18);
+
+      expect(snapshots).toEqual([
+        expect.objectContaining({
+          planId: 'yearly',
+          subAccountAmount: 100000,
+          subAccountCount: 5,
+          isDealLocked: false,
+        }),
       ]);
     });
   });
@@ -986,7 +1019,7 @@ describe('StoreMembershipLockedPriceService', () => {
 
       await expect(service.resetLockedPrices(18)).resolves.toBe(3);
 
-      // 有覆盖价：保留行，只把成交分量作废（dealLockedAt 置空）
+      // 有议定价：保留行，作废成交分量并清掉子账号加价（重置即撤销该次成交加价）
       expect(
         prismaService.storeMembershipLockedPrice.updateMany,
       ).toHaveBeenCalledWith({
@@ -997,7 +1030,7 @@ describe('StoreMembershipLockedPriceService', () => {
           subAccountCount: null,
         },
       });
-      // 无覆盖价：整行删除，下次成交重新锁价
+      // 无议定价：整行删除，下次成交重新锁价
       expect(
         prismaService.storeMembershipLockedPrice.deleteMany,
       ).toHaveBeenCalledWith({
@@ -1037,11 +1070,20 @@ describe('StoreMembershipLockedPriceService', () => {
 
 describe('membership-renewal-policy', () => {
   describe('resolveVisibleRenewalPlanIds', () => {
-    it('未开通子账号功能时返回月 / 季 / 年（保持现状）', () => {
+    it('未开通子账号功能的永久会员：返回月 / 季 / 年并保留永久档位（与年度会员一致）', () => {
       expect(
         resolveVisibleRenewalPlanIds({
           subAccountFeatureOwned: false,
           level: 'lifetime',
+        }),
+      ).toEqual(['monthly', 'quarterly', 'yearly', 'lifetime']);
+    });
+
+    it('未开通子账号功能的其它档位：返回月 / 季 / 年（保持现状）', () => {
+      expect(
+        resolveVisibleRenewalPlanIds({
+          subAccountFeatureOwned: false,
+          level: 'yearly',
         }),
       ).toEqual(['monthly', 'quarterly', 'yearly']);
     });

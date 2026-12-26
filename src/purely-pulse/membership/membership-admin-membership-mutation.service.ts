@@ -194,29 +194,35 @@ export class PulseMembershipAdminMembershipMutationService {
           });
         }
 
+        // 运营在弹窗里填了子账号数量 = 明确要给这个客户开通子账号能力。
+        // 与档案 / 成交价快照必须同事务：原先放在事务提交后，一旦配额同步失败，
+        // 会留下「快照已收费、配额却没开」的半成品状态。
+        if (
+          targetPlanId !== null &&
+          isSubAccountPricingPlan(targetPlanId) &&
+          (dto.subAccountCount ?? 0) > 0
+        ) {
+          const quota = dto.subAccountCount as number;
+          await this.storeSubAccountService.updateQuotaInTransaction(
+            tx,
+            memberId,
+            quota,
+            user.id,
+            '设置会员等级时同步开通子账号',
+          );
+          await this.lockedPriceService.syncSubAccountCount(
+            memberId,
+            quota,
+            tx,
+          );
+        }
+
         return profile;
       },
       { timeout: TX_TIMEOUT_MEDIUM },
     );
 
     await this.mutationStateService.invalidateAdminMemberDerived(memberId);
-
-    // 运营在弹窗里填了子账号数量 = 明确要给这个客户开通子账号能力（幂等写，放事务外安全）：
-    // 必须同步设置配额，否则商家端没有可分配的子账号槽位，
-    // 「续费价 498」与「实际能用子账号」就会脱节。填 0 / 不填不动配额，
-    // 避免误关已有能力（关能力走子账号配额弹窗）
-    if (
-      targetPlanId !== null &&
-      isSubAccountPricingPlan(targetPlanId) &&
-      (dto.subAccountCount ?? 0) > 0
-    ) {
-      await this.storeSubAccountService.updateQuota(
-        memberId,
-        dto.subAccountCount as number,
-        user.id,
-        '设置会员等级时同步开通子账号',
-      );
-    }
 
     // 落一条会员订单，用于：①「是否计入收入」开关 → 是否算平台营收；
     // ② 会员详情页「设置会员等级记录」模块的数据来源。

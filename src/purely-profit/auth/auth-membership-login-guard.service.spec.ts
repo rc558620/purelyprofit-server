@@ -148,6 +148,32 @@ describe('AuthMembershipLoginGuardService', () => {
       ).resolves.toBeUndefined();
     });
 
+    it('店长子账号席位被停用时拒绝登录（不得按主账号放行）', async () => {
+      prismaService.staff.findMany.mockResolvedValue([
+        buildStaffRow({
+          role: StaffRole.manager,
+          seat: {
+            status: StoreSubAccountStatus.disabled,
+            isAssigned: true,
+          },
+        }),
+      ]);
+
+      await expect(service.ensureStaffSubAccountSeatGranted(7)).rejects.toThrow(
+        ForbiddenException,
+      );
+    });
+
+    it('真正的店长主账号（从未挂过子账号席位）不受席位回收影响', async () => {
+      prismaService.staff.findMany.mockResolvedValue([
+        buildStaffRow({ role: StaffRole.manager, seat: null }),
+      ]);
+
+      await expect(
+        service.ensureStaffSubAccountSeatGranted(7),
+      ).resolves.toBeUndefined();
+    });
+
     it('没有 active Staff 行时直接放行，交由账号查找判定密码错误', async () => {
       prismaService.staff.findMany.mockResolvedValue([]);
 
@@ -181,6 +207,7 @@ describe('AuthMembershipLoginGuardService', () => {
       ]);
       membershipDowngradeService.getDowngradeState.mockResolvedValue({
         isExpired: true,
+        level: 'free',
       });
       prismaService.store.count.mockResolvedValue(0);
 
@@ -195,12 +222,31 @@ describe('AuthMembershipLoginGuardService', () => {
         { storeId: 12, subAccountId: 4 },
       ]);
       membershipDowngradeService.getDowngradeState
-        .mockResolvedValueOnce({ isExpired: true })
-        .mockResolvedValueOnce({ isExpired: false });
+        .mockResolvedValueOnce({ isExpired: true, level: 'free' })
+        .mockResolvedValueOnce({ isExpired: false, level: 'yearly' });
 
       await expect(
         service.ensureSubAccountLoginAllowed(7),
       ).resolves.toBeUndefined();
+    });
+
+    it('降级到月度 / 季度等不支持子账号的档位时拒绝登录', async () => {
+      membershipQueryService.findMembershipRowsByUserId.mockResolvedValue([
+        { storeId: 11, subAccountId: 3 },
+      ]);
+      membershipDowngradeService.getDowngradeState.mockResolvedValue({
+        isExpired: false,
+        level: 'monthly',
+      });
+      prismaService.store.count.mockResolvedValue(0);
+
+      await expect(
+        service.ensureSubAccountLoginAllowed(7),
+      ).rejects.toMatchObject({
+        response: {
+          code: 'SUB_ACCOUNT_PLAN_INELIGIBLE',
+        },
+      });
     });
 
     it('纯主账号（无子账号上下文）不触发到期拦截', async () => {

@@ -14,14 +14,14 @@ import {
   isSubAccountPricingPlan,
   resolveRenewalPriceFen,
 } from '../../purely-profit/member/platform-membership/platform-membership.constants';
-import { resolveAmountFen } from './membership-admin-money.utils';
+import {
+  formatAdminMemberFenDisplay,
+  resolveAmountFen,
+} from './membership-admin-money.utils';
 import type {
   PulseAdminMemberLevel,
   PulseAdminPricingPreviewResult,
 } from './membership.types';
-
-/** 分 → 元展示字符串，与会员套餐配置的 `priceDisplay` 保持同一口径 */
-const toYuanDisplay = (fen: number): string => String(Math.round(fen) / 100);
 
 /**
  * 会员续费价预览（Pulse 管理端「设置会员等级」弹窗）。
@@ -99,11 +99,13 @@ export class PulseMembershipAdminPricingPreviewService {
 
     return {
       targetPlanId,
-      configPriceDisplay: toYuanDisplay(plan.price),
+      configPriceDisplay: formatAdminMemberFenDisplay(plan.price),
       overridePriceDisplay:
-        overridePrice === null ? null : toYuanDisplay(overridePrice),
-      subAccountAmountDisplay: toYuanDisplay(subAccountAmount),
-      renewalPriceDisplay: toYuanDisplay(renewalPrice),
+        overridePrice === null
+          ? null
+          : formatAdminMemberFenDisplay(overridePrice),
+      subAccountAmountDisplay: formatAdminMemberFenDisplay(subAccountAmount),
+      renewalPriceDisplay: formatAdminMemberFenDisplay(renewalPrice),
       dealPriceDisplay: priceDisplay?.trim() || null,
     };
   }

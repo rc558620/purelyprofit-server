@@ -30,6 +30,7 @@ import { buildMembershipCapabilities } from './platform-membership-access.shared
 import { MembershipRenewalService } from './membership-renewal.service';
 import { PlatformMembershipAccessService } from './platform-membership-access.service';
 import { StoreMembershipLockedPriceService } from './store-membership-locked-price.service';
+import { StoreSubAccountService } from './store-sub-account.service';
 import { NewCustomerQuotaService } from '../new-customer-quota/new-customer-quota.service';
 import { createNewCustomerQuotaServiceMock } from '../new-customer-quota/new-customer-quota.spec-helpers';
 import { SUB_ACCOUNT_PLAN_BLOCKED_MESSAGE } from './membership-renewal-policy.shared';
@@ -101,6 +102,7 @@ describe('PlatformMembershipService', () => {
     },
     storeMembershipLockedPrice: {
       findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
       createMany: jest.fn().mockResolvedValue({ count: 1 }),
       updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -118,6 +120,10 @@ describe('PlatformMembershipService', () => {
   const cacheInvalidatorService = {
     invalidatePulseDashboardHome: jest.fn(),
     invalidateMembershipDerived: jest.fn(),
+  };
+
+  const storeSubAccountService = {
+    provisionQuotaFromDealSnapshot: jest.fn().mockResolvedValue(false),
   };
 
   const refreshableCache = {
@@ -365,6 +371,7 @@ describe('PlatformMembershipService', () => {
         PlatformMembershipAccessService,
         StoreMembershipLockedPriceService,
         MembershipRenewalService,
+        { provide: StoreSubAccountService, useValue: storeSubAccountService },
         { provide: PrismaService, useValue: prismaService },
         { provide: ConfigService, useValue: configService },
         {
@@ -2678,6 +2685,34 @@ describe('PlatformMembershipService', () => {
       ],
       skipDuplicates: true,
     });
+  });
+
+  it('续费时若快照含子账号数量但配额缺失，按快照补齐配额', async () => {
+    stubPurchasableStore();
+    stubActiveSubAccountYearlyProfile();
+    prismaService.storeMembershipLockedPrice.findMany.mockResolvedValue([
+      {
+        planId: 'yearly',
+        price: 58800,
+        subAccountAmount: 15000,
+        subAccountCount: 2,
+      },
+    ]);
+    prismaService.storeMembershipLockedPrice.findUnique.mockResolvedValue({
+      dealLockedAt: new Date('2026-05-01T00:00:00.000Z'),
+      subAccountCount: 2,
+    });
+
+    await purchaseOrder(user, { planId: 'yearly' });
+
+    expect(
+      storeSubAccountService.provisionQuotaFromDealSnapshot,
+    ).toHaveBeenCalledWith(
+      prismaService,
+      18,
+      2,
+      '会员续费按成交快照补齐子账号额度',
+    );
   });
 
   it('purchaseOrder 成交价已存在（createMany 命中重复返回 0）时同样按标准定价', async () => {

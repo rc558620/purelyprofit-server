@@ -188,6 +188,8 @@ export class PulseMembershipAdminRenewalPriceService {
       await Promise.all([
         this.mutationStateService.invalidatePulseDashboardHome(),
         this.mutationStateService.invalidatePulseMembershipAdminMemberList(),
+        // 详情页顶部续费价胶囊与成交价快照都来自详情缓存，改价后必须一并失效
+        this.mutationStateService.invalidateAdminMemberDetail(memberId),
       ]);
     }
 

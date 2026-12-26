@@ -74,6 +74,7 @@ describe('PulseMembershipAdminRenewalPriceService', () => {
   const mutationStateService = {
     invalidatePulseDashboardHome: jest.fn(),
     invalidatePulseMembershipAdminMemberList: jest.fn(),
+    invalidateAdminMemberDetail: jest.fn(),
   };
 
   const lockedPriceService = {
@@ -278,6 +279,9 @@ describe('PulseMembershipAdminRenewalPriceService', () => {
       expect(
         mutationStateService.invalidatePulseDashboardHome,
       ).toHaveBeenCalledTimes(1);
+      expect(
+        mutationStateService.invalidateAdminMemberDetail,
+      ).toHaveBeenCalledWith(18);
     });
 
     it('0 元是合法入参，不与「清除覆盖」混淆（取高者后按配置价收）', async () => {
@@ -318,6 +322,9 @@ describe('PulseMembershipAdminRenewalPriceService', () => {
       ).not.toHaveBeenCalled();
       expect(
         mutationStateService.invalidatePulseDashboardHome,
+      ).not.toHaveBeenCalled();
+      expect(
+        mutationStateService.invalidateAdminMemberDetail,
       ).not.toHaveBeenCalled();
     });
   });

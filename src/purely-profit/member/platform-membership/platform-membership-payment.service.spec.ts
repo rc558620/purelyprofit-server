@@ -13,6 +13,7 @@ import { PlatformMembershipPaymentActivationService } from './platform-membershi
 import { PlatformMembershipPaymentRecoveryService } from './platform-membership-payment-recovery.service';
 import { PlatformMembershipPromoService } from './platform-membership-promo.service';
 import { StoreMembershipLockedPriceService } from './store-membership-locked-price.service';
+import { StoreSubAccountService } from './store-sub-account.service';
 import { NewCustomerQuotaService } from '../new-customer-quota/new-customer-quota.service';
 
 /**
@@ -47,6 +48,7 @@ interface PrismaMockShape {
     aggregate: jest.Mock;
   };
   platformPaymentOrder: { findUnique: jest.Mock };
+  storeMembershipLockedPrice: { findUnique: jest.Mock };
 }
 
 let prismaMock: PrismaMockShape;
@@ -120,6 +122,9 @@ const buildPrismaMock = (): PrismaMockShape => {
     storeMemberMetric: {
       upsert: jest.fn().mockResolvedValue({}),
       findMany: jest.fn().mockResolvedValue([]),
+      findUnique: jest.fn().mockResolvedValue(null),
+    },
+    storeMembershipLockedPrice: {
       findUnique: jest.fn().mockResolvedValue(null),
     },
     storeMembershipOrder: {
@@ -264,6 +269,12 @@ describe('PlatformMembershipPaymentService', () => {
             ),
             resolvePlanPrice: jest.fn(() => ({ price: PLAN_PRICE_FEN })),
             lockPriceOnFirstDeal: jest.fn(() => Promise.resolve(undefined)),
+          },
+        },
+        {
+          provide: StoreSubAccountService,
+          useValue: {
+            provisionQuotaFromDealSnapshot: jest.fn().mockResolvedValue(false),
           },
         },
         {

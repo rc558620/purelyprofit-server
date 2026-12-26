@@ -59,6 +59,7 @@ export type {
 } from './pulse.cache-keys.growth';
 
 export {
+  buildPulseMembershipAdminMemberDetailCacheKey,
   buildPulseMembershipAdminMemberListCacheKey,
   buildPulseMembershipAdminMemberListPattern,
   buildPulseMembershipAdminMemberListVersionKey,

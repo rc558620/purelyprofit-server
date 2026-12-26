@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client';
+import { listActiveLevelSettings } from '../../purely-club/member/member-levels/club-member-levels.shared';
+import type { MarketingMemberLevelConfigValue } from '../../purely-profit/marketing/marketing.utils';
 import type { PrismaService } from '../../prisma/prisma.service';
 import {
   getShanghaiDayStartMs,
@@ -6,7 +8,7 @@ import {
   getShanghaiMonthIndex,
   getShanghaiMonthStartMs,
   getShanghaiQuarterStartMs,
-  getShanghaiWeekday,
+  getShanghaiWeekStartMs,
   getShanghaiYearStartMs,
   getShanghaiYearStartMsForYear,
   makeShanghaiMs,
@@ -21,8 +23,9 @@ import {
  *
  * 这里把它们收敛为「一条条件聚合」与「一条分桶明细」：
  * - 充值：`SUM(...) FILTER (WHERE ...)` 一次产出 6 个周期的金额；
- * - 营业：按上海时区分桶各取一遍（日桶覆盖去年至今，小时桶只覆盖今天），
- *   周期汇总与环比在 Node 内滚动累加，避免重复扫同一批订单。
+ * - 营业：按上海时区分桶取数（月桶覆盖去年至今、日桶覆盖上月至今、
+ *   小时桶覆盖昨日+今日、去年同期日桶只覆盖被截断的末月），
+ *   周期汇总与同期环比在 Node 内滚动累加，避免重复扫同一批订单。
  *
  * 金额单位保持「分」，不在取数层做元转换。
  */
@@ -58,7 +61,7 @@ export interface RechargePeriodRanges {
 
 /** 会员详情统计用到的全部时间边界（含营业统计的周与环比周期）。 */
 export interface MembershipStatsDateRanges extends RechargePeriodRanges {
-  /** 周起始沿用「上海时区周日 00:00」，与改造前营业统计口径一致。 */
+  /** 周起始为「上海时区周一 00:00」，与平台统一周口径（getShanghaiWeekStartMs）一致。 */
   weekStart: Date;
   prevTodayStart: Date;
   prevWeekStart: Date;
@@ -73,7 +76,8 @@ const DAY_MS = 86_400_000;
  * 以「上海墙钟」推导会员详情统计所需的自然周期边界。
  *
  * 与改造前各服务内联的 `Date.UTC(...) - 8h` 写法结果一致，但统一走 shared 工具，
- * 避免两个统计服务各维护一份时区换算。周起始保持周日口径（未做语义变更）。
+ * 避免两个统计服务各维护一份时区换算。周起始统一走 getShanghaiWeekStartMs
+ * （周一为周起始），与 Pulse 首页 / 营收明细的「本周」保持一致。
  */
 export function buildMembershipStatsDateRanges(
   now: Date = new Date(),
@@ -86,7 +90,7 @@ export function buildMembershipStatsDateRanges(
 
   const monthIndex = getShanghaiMonthIndex(monthStartMs);
   const quarterIndex = Math.floor(getShanghaiMonthIndex(quarterStartMs) / 3);
-  const weekStartMs = todayStartMs - getShanghaiWeekday(todayStartMs) * DAY_MS;
+  const weekStartMs = getShanghaiWeekStartMs(nowMs);
 
   return {
     todayStart: new Date(todayStartMs),
@@ -198,44 +202,80 @@ export async function loadRechargePeriodSums(
   };
 }
 
-/** 会员主表按等级汇总：数量 + 在途余额（金额单位：分）。 */
-export interface CustomerTierRollupRow {
-  tier: string;
+/** 会员按 C 端当前等级汇总：数量 + 在途余额（金额单位：分）。 */
+export interface ClubMemberLevelRollupRow {
+  /** C 端当前等级：regular / gold / platinum / diamond */
+  level: string;
   count: number;
   balanceFen: number;
 }
 
-interface CustomerTierRow {
-  tier: string;
-  tier_count: RawInteger;
-  tier_balance: RawInteger;
+interface ClubMemberLevelRow {
+  level: string;
+  level_count: RawInteger;
+  level_balance: RawInteger;
 }
 
 /**
- * 会员数与各等级余额一次 GROUP BY 取回。
+ * 按 C 端「当前等级」口径分组汇总会员数与在途余额。
  *
- * `deleted_at IS NULL` 与商家端会员列表口径保持一致，命中
- * `(store_id, tier, updated_at) WHERE deleted_at IS NULL` 部分索引。
+ * 等级判定与 ClubMemberLevelsService.findCurrentLevelConfig 同源：
+ * - 累计充值 <= 0 → regular（普通会员）；
+ * - 否则按生效等级倒序取第一个累计充值达标的等级；
+ * - 全部未命中时回落首个生效等级。
+ * 累计充值取 `marketing_recharges` 中 `type = 'recharge'` 的本金合计（与 C 端会员快照一致）。
+ *
+ * 不再读 `marketing_customers.tier`：该列是商家端三档消费等级（regular / gold / diamond），
+ * 与 C 端展示等级（按累计充值 + 等级门槛计算的 regular / gold / platinum / diamond）
+ * 不是同一口径；直接沿用旧列会让「黄金会员」长期为 0、铂金/钻石分布错位。
+ *
+ * `deleted_at IS NULL` 与商家端会员列表、会员列表「按会员数量」排序口径保持一致。
  */
-export async function loadCustomerTierRollup(
+export async function loadClubMemberLevelRollup(
   prisma: PrismaService,
   storeId: number,
-): Promise<CustomerTierRollupRow[]> {
-  const rows = await prisma.$queryRaw<CustomerTierRow[]>`
+  levelSettings: readonly MarketingMemberLevelConfigValue[],
+): Promise<ClubMemberLevelRollupRow[]> {
+  const activeLevels = listActiveLevelSettings(levelSettings);
+  const reversedLevels = [...activeLevels].reverse();
+  const fallbackLevel = activeLevels[0]?.id ?? 'gold';
+  // 按 C 端配置顺序倒序生成 WHEN 分支：与 JS 侧 resolveCurrentClubLevel 的
+  // 「倒序取第一个达标等级」保持完全一致（包括自定义 / 停用等级后的不规则门槛）。
+  const levelRules = reversedLevels.map(
+    (level) =>
+      Prisma.sql`WHEN COALESCE(rc.total_amount, 0) >= ${level.spendThreshold * 100}::bigint THEN ${level.id}::text`,
+  );
+  const levelCaseSql =
+    levelRules.length > 0
+      ? Prisma.sql`CASE
+          WHEN COALESCE(rc.total_amount, 0) <= 0 THEN 'regular'::text
+          ${Prisma.join(levelRules, '\n          ')}
+          ELSE ${fallbackLevel}::text
+        END`
+      : Prisma.sql`'regular'::text`;
+
+  const rows = await prisma.$queryRaw<ClubMemberLevelRow[]>`
     SELECT
-      tier::text AS tier,
-      COUNT(*) AS tier_count,
-      COALESCE(SUM(balance), 0) AS tier_balance
-    FROM marketing_customers
-    WHERE store_id = ${storeId}
-      AND deleted_at IS NULL
-    GROUP BY tier
+      ${levelCaseSql} AS level,
+      COUNT(*) AS level_count,
+      COALESCE(SUM(c.balance), 0) AS level_balance
+    FROM marketing_customers c
+    LEFT JOIN (
+      SELECT customer_id, COALESCE(SUM(amount), 0) AS total_amount
+      FROM marketing_recharges
+      WHERE store_id = ${storeId}
+        AND type = 'recharge'
+      GROUP BY customer_id
+    ) rc ON rc.customer_id = c.id
+    WHERE c.store_id = ${storeId}
+      AND c.deleted_at IS NULL
+    GROUP BY 1
   `;
 
   return rows.map((row) => ({
-    tier: row.tier,
-    count: toInteger(row.tier_count),
-    balanceFen: toInteger(row.tier_balance),
+    level: row.level,
+    count: toInteger(row.level_count),
+    balanceFen: toInteger(row.level_balance),
   }));
 }
 

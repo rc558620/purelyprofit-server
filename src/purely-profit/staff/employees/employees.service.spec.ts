@@ -147,6 +147,7 @@ describe('EmployeesService', () => {
 
   const platformMembershipAccessService = {
     ensureEmployeeQuotaAvailable: jest.fn(),
+    getSubAccountBenefitSnapshot: jest.fn(),
   };
 
   const storeSubAccountService = {
@@ -197,6 +198,9 @@ describe('EmployeesService', () => {
       canViewSubAccountModule: true,
       canResign: true,
     });
+    platformMembershipAccessService.getSubAccountBenefitSnapshot.mockResolvedValue(
+      { enabled: true, quota: 10, eligible: true, rawQuota: 10 },
+    );
 
     prismaService.$transaction.mockImplementation(
       (callback: (tx: typeof prismaService) => unknown) =>
@@ -2411,6 +2415,7 @@ describe('EmployeesService', () => {
         storeId: 2,
         slotIndex: 1,
         isAssigned: false,
+        status: 'active',
       },
       data: {
         role: 'cashier',
@@ -2448,6 +2453,28 @@ describe('EmployeesService', () => {
       createdAt: createdAt.getTime(),
       updatedAt: updatedAt.getTime(),
     });
+  });
+
+  it('updateSubAccount 在门店未启用子账号能力时拒绝配置', async () => {
+    employeesAccessService.findManageableEmployeeOrThrow.mockResolvedValue({
+      id: 12,
+      storeId: 2,
+      linkedStaffId: null,
+    } as never);
+    platformMembershipAccessService.getSubAccountBenefitSnapshot.mockResolvedValue(
+      { enabled: false, quota: 0, eligible: false, rawQuota: 0 },
+    );
+
+    await expect(
+      service.updateSubAccount(user, 12, {
+        role: 'cashier',
+        loginAccount: 'cashier_01',
+        password: 'test123456',
+      }),
+    ).rejects.toThrow(
+      new BadRequestException('当前门店未启用子账号能力，无法配置子账号'),
+    );
+    expect(prismaService.storeSubAccount.findFirst).not.toHaveBeenCalled();
   });
 
   it('updateSubAccount 会阻止子账号直接管理员工子账号', async () => {

@@ -60,28 +60,23 @@ export class PulseAdminMemberSubAccountQuotaRoleSummaryDto {
 
 /** 调整子账号额度 */
 export class PulseAdminMemberSubAccountQuotaDto extends PulseAdminMemberIdentityFieldsDto {
-  @ApiProperty({ example: 2, description: '目标子账号额度，范围 0~10' })
+  @ApiPropertyOptional({ example: 2, description: '目标子账号额度，范围 0~10' })
+  // quota 未传时回退兼容字段 subAccountQuota；两者都传时仍分别校验，避免同时传字段绕过范围校验
   @ValidateIf(
     (dto: PulseAdminMemberSubAccountQuotaDto) =>
-      dto.subAccountQuota === undefined,
+      dto.quota !== undefined || dto.subAccountQuota === undefined,
   )
-  @Transform(({ value, obj }) => {
-    const raw = value ?? obj?.subAccountQuota;
-    return toOptionalInt(raw);
-  })
+  @Transform(({ value }) => toOptionalInt(value))
   @IsInt({ message: '子账号额度必须是整数' })
   @Min(0, { message: '子账号额度不能小于 0' })
   @Max(10, { message: '子账号额度不能超过 10' })
-  quota!: number;
+  quota?: number;
 
   @ApiPropertyOptional({
     example: 2,
     description: '兼容旧请求的子账号额度字段，范围 0~10',
   })
   @IsOptional()
-  @ValidateIf(
-    (dto: PulseAdminMemberSubAccountQuotaDto) => dto.quota === undefined,
-  )
   @Transform(({ value }) => toOptionalInt(value))
   @IsInt({ message: '子账号额度必须是整数' })
   @Min(0, { message: '子账号额度不能小于 0' })

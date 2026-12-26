@@ -163,8 +163,11 @@ export async function upsertDealRow(
 }
 
 /**
- * 作废成交分量但**保留行**：只清 `dealLockedAt` 与子账号两列，
- * 护住同行的 `renewalPriceOverride`（运营议定的续费价）。
+ * 作废成交分量但**保留行**：清 `dealLockedAt` 与子账号加价 / 数量，
+ * 只护住同行的 `renewalPriceOverride`（运营议定的续费价）。
+ *
+ * 子账号加价是成交时谈定的，重置即视为撤销该次成交口径（回到纯配置价续费），
+ * 运营如需保留需重新补录。
  */
 export async function revokeDealRowsKeepingOverride(
   executor: PrismaExecutor,
@@ -218,16 +221,56 @@ export async function clearSubAccountColumns(
   return result.count;
 }
 
-/** 只动子账号两列，不碰成交总额 */
+/**
+ * 只动子账号两列，不碰成交总额。
+ *
+ * 门店该档位还没有快照行时（例如重置后无覆盖价的行被删除、或从未成交）也要能保存：
+ * 新建一条 `dealLockedAt = null` 的占位行承载子账号加价，不产生虚假成交记录。
+ */
 export async function updateSubAccountColumns(
   executor: PrismaExecutor,
   params: SubAccountSnapshotWriteParams,
 ): Promise<number> {
   const { storeId, planId, subAccountAmount, subAccountCount } = params;
 
+  const saved = await executor.storeMembershipLockedPrice.upsert({
+    where: { storeId_planId: { storeId, planId } },
+    create: {
+      storeId,
+      planId,
+      price: 0,
+      subAccountAmount,
+      subAccountCount,
+      source: 'admin',
+    },
+    update: { subAccountAmount, subAccountCount },
+    select: { id: true },
+  });
+
+  return saved ? 1 : 0;
+}
+
+/**
+ * 同步子账号数量（真实成交快照 + 重置后仍保留子账号加价的占位行）。
+ *
+ * 纯承载续费价覆盖的占位行保持不动，避免把子账号数量写到无关档位。
+ */
+export async function updateRealDealSubAccountCount(
+  executor: PrismaExecutor,
+  storeId: number,
+  subAccountCount: number,
+): Promise<number> {
   const result = await executor.storeMembershipLockedPrice.updateMany({
-    where: { storeId, planId },
-    data: { subAccountAmount, subAccountCount },
+    where: {
+      storeId,
+      planId: { in: [...SUB_ACCOUNT_PRICING_PLAN_IDS] },
+      OR: [
+        { dealLockedAt: { not: null } },
+        { subAccountAmount: { not: null } },
+        { subAccountCount: { not: null } },
+      ],
+    },
+    data: { subAccountCount },
   });
 
   return result.count;
@@ -261,6 +304,9 @@ async function findPendingBackfillStoreIds(
       storeId: { in: scopedStoreIds },
       planId: { in: [...SUB_ACCOUNT_PRICING_PLAN_IDS] },
       subAccountAmount: null,
+      // 仅为承载续费价覆盖而建的占位行（dealLockedAt 为空）不算成交快照，
+      // 不能据此判定「谈好的成交里漏了子账号加价」
+      dealLockedAt: { not: null },
     },
     select: { storeId: true },
     distinct: ['storeId'],

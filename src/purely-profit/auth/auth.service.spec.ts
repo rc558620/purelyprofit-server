@@ -47,6 +47,7 @@ import { AuthLoginFailGuardService } from './auth-login-fail-guard.service';
 import { AuthPromoRecordService } from './auth-promo-record.service';
 import { AuthWechatLoginService } from './auth-wechat-login.service';
 import { PlatformMembershipAccessService } from '../member/platform-membership/platform-membership-access.service';
+import { MembershipDowngradeService } from '../member/platform-membership/membership-downgrade.service';
 import { StoreInviteCodeService } from '../stores/store-invite-code.service';
 import { StoreBusinessCapabilityService } from '../stores/store-business-capability.service';
 
@@ -225,6 +226,10 @@ describe('AuthService', () => {
         {
           provide: PlatformMembershipAccessService,
           useValue: platformMembershipAccessService,
+        },
+        {
+          provide: MembershipDowngradeService,
+          useValue: { getDowngradeState: jest.fn() },
         },
         {
           provide: CacheInvalidatorService,

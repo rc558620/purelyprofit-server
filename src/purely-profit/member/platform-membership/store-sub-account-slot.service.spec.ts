@@ -15,6 +15,8 @@ describe('StoreSubAccountSlotService', () => {
     };
     storeSubAccount: {
       upsert: jest.Mock;
+      findUnique: jest.Mock;
+      findFirst: jest.Mock;
     };
     $transaction: jest.Mock;
   };
@@ -37,6 +39,8 @@ describe('StoreSubAccountSlotService', () => {
       },
       storeSubAccount: {
         upsert: jest.fn(),
+        findUnique: jest.fn(),
+        findFirst: jest.fn(),
       },
       $transaction: jest.fn(),
     };
@@ -106,6 +110,7 @@ describe('StoreSubAccountSlotService', () => {
         storeSubAccountQuotaAudit: {
           create: jest.fn().mockResolvedValue(undefined),
         },
+        $executeRaw: jest.fn().mockResolvedValue(undefined),
       };
       const summary = {
         quota: 2,
@@ -145,16 +150,15 @@ describe('StoreSubAccountSlotService', () => {
           pulseSubAccountQuota: 2,
         },
       });
-      expect(tx.storeSubAccount.updateMany).toHaveBeenCalledWith({
-        where: {
-          storeId: 1,
-          slotIndex: { in: [1] },
-        },
-        data: {
-          status: StoreSubAccountStatus.active,
-          canAccessHome: true,
-        },
-      });
+      // 原额度内已有槽位保持原状态，不能被强制重置为 active / canAccessHome
+      expect(tx.storeSubAccount.updateMany).toHaveBeenCalledTimes(1);
+      expect(tx.storeSubAccount.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            slotIndex: { in: [1] },
+          }),
+        }),
+      );
       expect(tx.storeSubAccount.createMany).toHaveBeenCalledTimes(1);
       expect(tx.storeSubAccount.createMany).toHaveBeenCalledWith({
         data: [
@@ -213,6 +217,7 @@ describe('StoreSubAccountSlotService', () => {
         storeSubAccountQuotaAudit: {
           create: jest.fn().mockResolvedValue(undefined),
         },
+        $executeRaw: jest.fn().mockResolvedValue(undefined),
       };
       membershipAccessService.ensureSubAccountConfigurable.mockResolvedValue(
         undefined,
@@ -262,6 +267,7 @@ describe('StoreSubAccountSlotService', () => {
         storeSubAccountQuotaAudit: {
           create: jest.fn().mockResolvedValue(undefined),
         },
+        $executeRaw: jest.fn().mockResolvedValue(undefined),
       };
       membershipAccessService.ensureSubAccountConfigurable.mockResolvedValue(
         undefined,
@@ -283,6 +289,87 @@ describe('StoreSubAccountSlotService', () => {
       expect(
         storeSubAccountLoginService.revokeEmployeeLoginAccounts,
       ).not.toHaveBeenCalled();
+    });
+
+    it('配额未变化时不做任何槽位写入与审计', async () => {
+      const tx = {
+        storeMembershipProfile: { upsert: jest.fn() },
+        storeSubAccount: {
+          findMany: jest.fn(),
+          createMany: jest.fn(),
+          updateMany: jest.fn(),
+        },
+        storeSubAccountQuotaAudit: { create: jest.fn() },
+        $executeRaw: jest.fn().mockResolvedValue(undefined),
+      };
+      membershipAccessService.ensureSubAccountConfigurable.mockResolvedValue(
+        undefined,
+      );
+      membershipAccessService.getSubAccountBenefitSnapshot.mockResolvedValue({
+        rawQuota: 5,
+      });
+      prismaService.$transaction.mockImplementation((callback) => callback(tx));
+      storeSubAccountReadService.getStoreSubAccountSummary.mockResolvedValue({
+        quota: 5,
+        usedCount: 0,
+        availableCount: 5,
+        roleSummary: [],
+        slots: [],
+      });
+
+      await service.updateQuota(1, 5, 99);
+
+      expect(tx.storeMembershipProfile.upsert).not.toHaveBeenCalled();
+      expect(tx.storeSubAccount.findMany).not.toHaveBeenCalled();
+      expect(tx.storeSubAccountQuotaAudit.create).not.toHaveBeenCalled();
+    });
+
+    it('配额扩张只重启新增额度范围的槽位，不重置原额度内槽位', async () => {
+      const tx = {
+        storeMembershipProfile: {
+          upsert: jest.fn().mockResolvedValue(undefined),
+        },
+        storeSubAccount: {
+          findMany: jest.fn().mockResolvedValue([
+            { slotIndex: 1, employeeId: 100 },
+            { slotIndex: 2, employeeId: null },
+            { slotIndex: 3, employeeId: null },
+          ]),
+          createMany: jest.fn().mockResolvedValue(undefined),
+          updateMany: jest.fn().mockResolvedValue(undefined),
+        },
+        storeSubAccountQuotaAudit: {
+          create: jest.fn().mockResolvedValue(undefined),
+        },
+        $executeRaw: jest.fn().mockResolvedValue(undefined),
+      };
+      membershipAccessService.ensureSubAccountConfigurable.mockResolvedValue(
+        undefined,
+      );
+      membershipAccessService.getSubAccountBenefitSnapshot.mockResolvedValue({
+        rawQuota: 2,
+      });
+      prismaService.$transaction.mockImplementation((callback) => callback(tx));
+      storeSubAccountReadService.getStoreSubAccountSummary.mockResolvedValue({
+        quota: 3,
+        usedCount: 1,
+        availableCount: 2,
+        roleSummary: [],
+        slots: [],
+      });
+
+      await service.updateQuota(1, 3, 99);
+
+      expect(tx.storeSubAccount.createMany).not.toHaveBeenCalled();
+      expect(tx.storeSubAccount.updateMany).toHaveBeenCalledTimes(1);
+      expect(tx.storeSubAccount.updateMany).toHaveBeenCalledWith({
+        where: { storeId: 1, slotIndex: { in: [3] } },
+        data: {
+          status: StoreSubAccountStatus.active,
+          canAccessHome: true,
+          canUseHandover: true,
+        },
+      });
     });
   });
 
@@ -306,6 +393,8 @@ describe('StoreSubAccountSlotService', () => {
         rawQuota: 2,
       });
       prismaService.storeSubAccount.upsert.mockResolvedValue(undefined);
+      prismaService.storeSubAccount.findUnique.mockResolvedValue(null);
+      prismaService.storeSubAccount.findFirst.mockResolvedValue(null);
       storeSubAccountReadService.getStoreSubAccountSummary.mockResolvedValue(
         summary,
       );
@@ -319,7 +408,12 @@ describe('StoreSubAccountSlotService', () => {
           storeSubAccount: {
             upsert: (...args: unknown[]) =>
               prismaService.storeSubAccount.upsert(...args),
+            findUnique: (...args: unknown[]) =>
+              prismaService.storeSubAccount.findUnique(...args),
+            findFirst: (...args: unknown[]) =>
+              prismaService.storeSubAccount.findFirst(...args),
           },
+          $executeRaw: jest.fn().mockResolvedValue(undefined),
         }),
       );
     });
@@ -422,6 +516,38 @@ describe('StoreSubAccountSlotService', () => {
       ).rejects.toThrow(
         new BadRequestException('子账号槽位超出当前已配置额度'),
       );
+    });
+    it('槽位换人时吊销原员工登录凭证', async () => {
+      prismaService.storeSubAccount.findUnique.mockResolvedValue({
+        employeeId: 200,
+      });
+      prismaService.employee.findFirst.mockResolvedValue({ id: 100 });
+
+      await service.updateSlot(storeId, {
+        slotIndex: 1,
+        role: StoreSubAccountRole.cashier,
+        employeeId: 100,
+      });
+
+      expect(
+        storeSubAccountLoginService.revokeEmployeeLoginAccounts,
+      ).toHaveBeenCalledWith(storeId, [200], expect.anything());
+    });
+
+    it('同一员工不能同时占用两个槽位', async () => {
+      prismaService.storeSubAccount.findFirst.mockResolvedValue({
+        slotIndex: 2,
+      });
+      prismaService.employee.findFirst.mockResolvedValue({ id: 100 });
+
+      await expect(
+        service.updateSlot(storeId, {
+          slotIndex: 1,
+          role: StoreSubAccountRole.cashier,
+          employeeId: 100,
+        }),
+      ).rejects.toThrow(new BadRequestException('该员工已分配至子账号槽位 2'));
+      expect(prismaService.storeSubAccount.upsert).not.toHaveBeenCalled();
     });
   });
 });

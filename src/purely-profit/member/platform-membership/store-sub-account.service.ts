@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import {
   EmployeeStatus,
+  Prisma,
   StoreSubAccountRole,
   StoreSubAccountStatus,
 } from '@prisma/client';
@@ -30,6 +31,38 @@ export class StoreSubAccountService {
       storeId,
       quota,
       operatorUserId,
+      reason,
+    );
+  }
+
+  /** 在调用方事务内调整配额（与会员等级/续费激活同事务）。 */
+  async updateQuotaInTransaction(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    quota: number,
+    operatorUserId: number,
+    reason?: string,
+  ): Promise<void> {
+    return this.storeSubAccountSlotService.updateQuotaInTransaction(
+      tx,
+      storeId,
+      quota,
+      operatorUserId,
+      reason,
+    );
+  }
+
+  /** 按成交价快照补齐子账号配额（只增不减；续费激活事务内调用）。 */
+  async provisionQuotaFromDealSnapshot(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    quota: number,
+    reason: string,
+  ): Promise<boolean> {
+    return this.storeSubAccountSlotService.provisionQuotaFromDealSnapshot(
+      tx,
+      storeId,
+      quota,
       reason,
     );
   }

@@ -1,6 +1,11 @@
 import type { PulseMemberListItemDto } from './dto/pulse-membership-admin-members.response.dto';
 import { formatAdminMemberFenDisplay } from './membership-admin-money.utils';
 import {
+  resolveMembershipExpiry,
+  resolveMembershipLevel,
+} from '../../purely-profit/member/platform-membership/membership-expiry.utils';
+import { normalizeSubAccountQuota } from '../../purely-profit/member/platform-membership/platform-membership-access.shared';
+import {
   resolveAdminMemberStatus,
   resolveMemberOnline,
 } from './membership-admin-member-presence.utils';
@@ -48,6 +53,28 @@ export function buildPulseAdminMemberListItem(
   const phone = resolveAdminMemberPhone(store);
   const currentPlanId = profile?.currentPlanId ?? null;
   const totalRecharged = orderSummary?.totalRecharged ?? 0;
+  // 到期时间按唯一真相源推导（覆盖缺 expiresAt 的历史 AGES 档案）
+  const membershipExpiry = profile
+    ? (resolveMembershipExpiry({
+        currentPlanId: profile.currentPlanId ?? null,
+        startsAt: profile.startsAt ?? null,
+        expiresAt: profile.expiresAt ?? null,
+      }).expiresAt?.getTime() ?? null)
+    : null;
+  // 子账号资格与配额按实时档位口径，与详情页权益快照一致（到期后不再算可配置）
+  const runtimeLevel = profile
+    ? resolveMembershipLevel({
+        currentPlanId: profile.currentPlanId ?? null,
+        startsAt: profile.startsAt ?? null,
+        expiresAt: profile.expiresAt ?? null,
+      })
+    : 'free';
+  const subAccountEligible =
+    runtimeLevel === 'yearly' || runtimeLevel === 'lifetime';
+  const subAccountQuota = normalizeSubAccountQuota(
+    profile?.pulseSubAccountQuota ?? 0,
+    subAccountEligible,
+  );
 
   return {
     id: String(store.id),
@@ -69,11 +96,10 @@ export function buildPulseAdminMemberListItem(
       orderSummary?.lastPaidAt ??
       store.updatedAt.getTime(),
     isOnline: resolveMemberOnline(store.owner.lastActiveAt),
-    subAccountEligible:
-      currentPlanId === 'yearly' || currentPlanId === 'lifetime',
-    subAccountQuota: profile?.pulseSubAccountQuota ?? 0,
-    subAccountCapabilityEnabled: (profile?.pulseSubAccountQuota ?? 0) > 0,
-    membershipExpiry: profile?.expiresAt?.getTime() ?? null,
+    subAccountEligible,
+    subAccountQuota,
+    subAccountCapabilityEnabled: subAccountQuota > 0,
+    membershipExpiry,
     renewalPriceAdjusted,
   } satisfies PulseMemberListItemDto;
 }

@@ -123,7 +123,7 @@ describe('PulseMembershipAdminMembershipMutationService.resolveWritablePlanId', 
  * 子账号槽位，「续费价含子账号」与「实际能用子账号」就会脱节。
  */
 describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLevel 的子账号配额同步', () => {
-  const storeSubAccountService = { updateQuota: jest.fn() };
+  const storeSubAccountService = { updateQuotaInTransaction: jest.fn() };
   const prismaService = {
     storeMembershipProfile: { upsert: jest.fn() },
     storeMembershipOrder: { create: jest.fn() },
@@ -138,7 +138,10 @@ describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLeve
     invalidateAdminMemberDerived: jest.fn(),
   };
   const quotaService = { grantByPlan: jest.fn(), clear: jest.fn() };
-  const lockedPriceService = { upsertDealPrice: jest.fn() };
+  const lockedPriceService = {
+    upsertDealPrice: jest.fn(),
+    syncSubAccountCount: jest.fn(),
+  };
   const platformMembershipService = {
     getPlanConfig: jest.fn().mockResolvedValue({
       id: 'yearly',
@@ -201,11 +204,19 @@ describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLeve
       subAccountAmountDisplay: '100',
     });
 
-    expect(storeSubAccountService.updateQuota).toHaveBeenCalledWith(
+    expect(
+      storeSubAccountService.updateQuotaInTransaction,
+    ).toHaveBeenCalledWith(
+      prismaService,
       18,
       2,
       1,
       '设置会员等级时同步开通子账号',
+    );
+    expect(lockedPriceService.syncSubAccountCount).toHaveBeenCalledWith(
+      18,
+      2,
+      prismaService,
     );
   });
 
@@ -216,7 +227,9 @@ describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLeve
       priceDisplay: '398',
     });
 
-    expect(storeSubAccountService.updateQuota).not.toHaveBeenCalled();
+    expect(
+      storeSubAccountService.updateQuotaInTransaction,
+    ).not.toHaveBeenCalled();
   });
 
   it('月度档位：开不了子账号，即便带了数量也不设置配额', async () => {
@@ -227,7 +240,9 @@ describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLeve
       subAccountCount: 2,
     });
 
-    expect(storeSubAccountService.updateQuota).not.toHaveBeenCalled();
+    expect(
+      storeSubAccountService.updateQuotaInTransaction,
+    ).not.toHaveBeenCalled();
   });
 });
 
@@ -259,7 +274,7 @@ describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLeve
     },
   } as const;
 
-  const storeSubAccountService = { updateQuota: jest.fn() };
+  const storeSubAccountService = { updateQuotaInTransaction: jest.fn() };
   const prismaService = {
     storeMembershipProfile: { upsert: jest.fn() },
     storeMembershipOrder: { create: jest.fn() },
@@ -274,7 +289,10 @@ describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLeve
     invalidateAdminMemberDerived: jest.fn(),
   };
   const quotaService = { grantByPlan: jest.fn(), clear: jest.fn() };
-  const lockedPriceService = { upsertDealPrice: jest.fn() };
+  const lockedPriceService = {
+    upsertDealPrice: jest.fn(),
+    syncSubAccountCount: jest.fn(),
+  };
   const platformMembershipService = { getPlanConfig: jest.fn() };
 
   const createService = () =>
@@ -504,7 +522,7 @@ describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLeve
  * ② 忽略期数——年度 × 2 只送 300，而弹窗与时长都按 730 天 / 600 位承诺。
  */
 describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLevel 的新客额度赠送', () => {
-  const storeSubAccountService = { updateQuota: jest.fn() };
+  const storeSubAccountService = { updateQuotaInTransaction: jest.fn() };
   const prismaService = {
     storeMembershipProfile: { upsert: jest.fn() },
     storeMembershipOrder: { create: jest.fn() },
@@ -519,7 +537,10 @@ describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLeve
     invalidateAdminMemberDerived: jest.fn(),
   };
   const quotaService = { grantByPlan: jest.fn(), clear: jest.fn() };
-  const lockedPriceService = { upsertDealPrice: jest.fn() };
+  const lockedPriceService = {
+    upsertDealPrice: jest.fn(),
+    syncSubAccountCount: jest.fn(),
+  };
   const platformMembershipService = { getPlanConfig: jest.fn() };
 
   const createService = () =>

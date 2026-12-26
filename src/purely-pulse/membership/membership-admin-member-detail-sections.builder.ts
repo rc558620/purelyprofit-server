@@ -156,6 +156,7 @@ function buildLockedPriceItem(
     renewalPriceDisplay: buildLockedPriceRenewalDisplay(item, planPrices),
     source: item.source,
     lockedAt: item.lockedAt.getTime(),
+    isDealLocked: item.isDealLocked,
   };
 }
 

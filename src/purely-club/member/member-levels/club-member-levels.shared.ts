@@ -119,6 +119,69 @@ export function calculateProgressPct(
   ).toNumber();
 }
 
+/* ──────────────── 当前等级判定（纯函数，C 端与 Pulse 运营统计共用） ──────────────── */
+
+/**
+ * 生效等级配置（按库内配置顺序）。
+ *
+ * 停用等级不参与当前等级判定；gold（充值即享等级）恒生效。
+ */
+export function listActiveLevelSettings(
+  levelSettings: readonly MarketingMemberLevelConfigValue[],
+): MarketingMemberLevelConfigValue[] {
+  return levelSettings.filter(
+    (levelSetting) => levelSetting.enabled || levelSetting.id === 'gold',
+  );
+}
+
+/**
+ * 从生效等级列表中按配置顺序倒序取第一个门槛达标的项。
+ *
+ * 累计充值为 0（或负数）时视为未达标，保证未充值会员不会因「充值即享」的
+ * 0 元门槛被判成黄金会员。
+ */
+export function pickMatchedClubLevelConfig<
+  T extends { requiredConsume: number },
+>(totalConsume: number, activeLevels: readonly T[]): T | undefined {
+  if (totalConsume <= 0) {
+    return undefined;
+  }
+
+  return [...activeLevels]
+    .reverse()
+    .find((level) => totalConsume >= level.requiredConsume);
+}
+
+/**
+ * 按 C 端口径解析会员当前等级（累计充值口径）。
+ *
+ * 与 ClubMemberLevelsService.findCurrentLevelConfig 同源：
+ * - 累计充值 `totalConsume` <= 0 → regular（普通会员，不享受等级折扣）；
+ * - 否则按配置顺序倒序取第一个门槛达标的等级（门槛单位为元）；
+ * - 全部未命中时回落首个生效等级。
+ *
+ * Pulse 会员运营统计（等级分布）必须走同一函数，避免与 C 端展示等级漂移。
+ */
+export function resolveCurrentClubLevel(
+  totalConsume: number,
+  levelSettings: readonly MarketingMemberLevelConfigValue[],
+): ClubMemberHeldLevelValue {
+  const activeLevels = listActiveLevelSettings(levelSettings);
+  if (totalConsume <= 0) {
+    return 'regular';
+  }
+
+  const matched = pickMatchedClubLevelConfig(
+    totalConsume,
+    activeLevels.map((levelSetting) => ({
+      level: levelSetting.id,
+      requiredConsume: levelSetting.spendThreshold,
+    })),
+  );
+
+  return matched?.level ?? activeLevels[0]?.id ?? 'gold';
+}
+
 /* ──────────────── 等级配置归一化（纯函数，供 service 读写共用） ──────────────── */
 
 /**

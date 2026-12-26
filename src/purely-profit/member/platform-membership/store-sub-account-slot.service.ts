@@ -14,6 +14,9 @@ import {
   TX_TIMEOUT_MEDIUM,
 } from '../../../prisma/prisma.service';
 import { PlatformMembershipAccessService } from './platform-membership-access.service';
+import { SUB_ACCOUNT_QUOTA_MAX } from './platform-membership-access.shared';
+import { acquireStoreSubAccountWriteLock } from './store-sub-account-lock.shared';
+import { syncSubAccountSlotsToQuota } from './store-sub-account-slot-sync.shared';
 import { StoreSubAccountLoginService } from './store-sub-account-login.service';
 import { StoreSubAccountReadService } from './store-sub-account-read.service';
 import type {
@@ -42,39 +45,116 @@ export class StoreSubAccountSlotService {
       storeId,
       quota,
     );
-    // 额度快照与变更写入放在同一事务内读取，避免并发下审计记录写入的是过期 oldQuota
+    // 服务端需在事务内持有门店级 advisory lock 后再读快照：否则并发配额调整
+    // 会读到同一份 oldQuota，审计失真且槽位同步互相覆盖。
     await this.prisma.$transaction(async (tx) => {
-      const current =
-        await this.membershipAccessService.getSubAccountBenefitSnapshot(
-          storeId,
-          tx,
-        );
-
-      await tx.storeMembershipProfile.upsert({
-        where: { storeId },
-        create: {
-          storeId,
-          pulseSubAccountQuota: quota,
-          totalPoints: 0,
-          availablePoints: 0,
-        },
-        update: {
-          pulseSubAccountQuota: quota,
-        },
-      });
-      await this.syncSlotsToQuota(tx, storeId, quota);
-      await tx.storeSubAccountQuotaAudit.create({
-        data: {
-          storeId,
-          oldQuota: current.rawQuota,
-          newQuota: quota,
-          operatorUserId,
-          reason: reason?.trim() || null,
-        },
-      });
+      await acquireStoreSubAccountWriteLock(tx, storeId);
+      await this.applyQuotaChange(tx, storeId, quota, operatorUserId, reason);
     });
 
     return this.storeSubAccountReadService.getStoreSubAccountSummary(storeId);
+  }
+
+  /** 在调用方事务内调整配额（设置会员等级与配额原子落库）。 */
+  async updateQuotaInTransaction(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    quota: number,
+    operatorUserId: number,
+    reason?: string,
+  ): Promise<void> {
+    await acquireStoreSubAccountWriteLock(tx, storeId);
+    await this.membershipAccessService.ensureSubAccountConfigurable(
+      storeId,
+      quota,
+      tx,
+    );
+    await this.applyQuotaChange(tx, storeId, quota, operatorUserId, reason);
+  }
+
+  /**
+   * 按成交价快照补齐子账号配额（只增不减）。
+   *
+   * 历史/异常数据可能出现「快照记了子账号数量与加价、但 pulseSubAccountQuota
+   * 为空」；续费生效时按快照数量补开配额与槽位，保证收了加价就真能用子账号。
+   */
+  async provisionQuotaFromDealSnapshot(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    quota: number,
+    reason: string,
+  ): Promise<boolean> {
+    const normalized = Math.trunc(quota);
+    if (!Number.isFinite(normalized) || normalized <= 0) {
+      return false;
+    }
+
+    const nextQuota = Math.min(normalized, SUB_ACCOUNT_QUOTA_MAX);
+    await acquireStoreSubAccountWriteLock(tx, storeId);
+    const current =
+      await this.membershipAccessService.getSubAccountBenefitSnapshot(
+        storeId,
+        tx,
+      );
+    if (!current.eligible || current.rawQuota >= nextQuota) {
+      return false;
+    }
+
+    await this.applyQuotaChange(tx, storeId, nextQuota, null, reason);
+    return true;
+  }
+
+  private async applyQuotaChange(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    quota: number,
+    operatorUserId: number | null,
+    reason?: string,
+  ): Promise<boolean> {
+    const current =
+      await this.membershipAccessService.getSubAccountBenefitSnapshot(
+        storeId,
+        tx,
+      );
+    // 配额没变化时不做任何槽位/审计写入：避免同值保存重置槽位状态、污染审计
+    if (current.rawQuota === quota) {
+      return false;
+    }
+
+    await tx.storeMembershipProfile.upsert({
+      where: { storeId },
+      create: {
+        storeId,
+        pulseSubAccountQuota: quota,
+        totalPoints: 0,
+        availablePoints: 0,
+      },
+      update: {
+        pulseSubAccountQuota: quota,
+      },
+    });
+    await syncSubAccountSlotsToQuota({
+      tx,
+      storeId,
+      previousQuota: current.rawQuota,
+      quota,
+      revokeEmployeeLoginAccounts: (targetStoreId, employeeIds, executor) =>
+        this.storeSubAccountLoginService.revokeEmployeeLoginAccounts(
+          targetStoreId,
+          employeeIds,
+          executor,
+        ),
+    });
+    await tx.storeSubAccountQuotaAudit.create({
+      data: {
+        storeId,
+        oldQuota: current.rawQuota,
+        newQuota: quota,
+        operatorUserId,
+        reason: reason?.trim() || null,
+      },
+    });
+    return true;
   }
 
   async updateSlot(
@@ -87,6 +167,7 @@ export class StoreSubAccountSlotService {
     // 已创建完成，于是出现超出配额、仍可登录的幽灵子账号。
     await this.prisma.$transaction(
       async (tx) => {
+        await acquireStoreSubAccountWriteLock(tx, storeId);
         // 事务内重读额度快照（走 tx 连接），确保读到的是提交后的最新额度
         const entitlement =
           await this.membershipAccessService.getSubAccountBenefitSnapshot(
@@ -103,11 +184,35 @@ export class StoreSubAccountSlotService {
           throw new BadRequestException('子账号槽位超出当前已配置额度');
         }
 
+        const existingSlot = await tx.storeSubAccount.findUnique({
+          where: {
+            storeId_slotIndex: { storeId, slotIndex: input.slotIndex },
+          },
+          select: { employeeId: true },
+        });
+
         const employee = await this.resolveAssignedEmployee(
           tx,
           storeId,
           input.employeeId,
         );
+
+        if (employee && employee.id !== existingSlot?.employeeId) {
+          const occupied = await tx.storeSubAccount.findFirst({
+            where: {
+              storeId,
+              employeeId: employee.id,
+              isAssigned: true,
+              slotIndex: { not: input.slotIndex },
+            },
+            select: { slotIndex: true },
+          });
+          if (occupied) {
+            throw new BadRequestException(
+              `该员工已分配至子账号槽位 ${occupied.slotIndex}`,
+            );
+          }
+        }
 
         if (
           !employee &&
@@ -171,110 +276,25 @@ export class StoreSubAccountSlotService {
             canUseHandover,
           },
         });
+
+        // 槽位被清空或换人：原员工失去子账号席位，必须吊销其登录凭证。
+        // 否则机主（StaffRole.manager）等账号会残留可登录状态，绕过子账号席位回收。
+        const previousEmployeeId = existingSlot?.employeeId ?? null;
+        if (
+          previousEmployeeId !== null &&
+          previousEmployeeId !== (employee?.id ?? null)
+        ) {
+          await this.storeSubAccountLoginService.revokeEmployeeLoginAccounts(
+            storeId,
+            [previousEmployeeId],
+            tx,
+          );
+        }
       },
       { timeout: TX_TIMEOUT_MEDIUM },
     );
 
     return this.storeSubAccountReadService.getStoreSubAccountSummary(storeId);
-  }
-
-  private async syncSlotsToQuota(
-    tx: Prisma.TransactionClient,
-    storeId: number,
-    quota: number,
-  ): Promise<void> {
-    const existingSlots = await tx.storeSubAccount.findMany({
-      where: { storeId },
-      select: {
-        slotIndex: true,
-        employeeId: true,
-      },
-      orderBy: [{ slotIndex: 'asc' }],
-    });
-    const existingSlotIndexes = new Set(
-      existingSlots.map((slot) => slot.slotIndex),
-    );
-
-    // 收集需要更新（已有 slot）和需要创建（新 slot）的索引列表
-    const slotIndexesToUpdate: number[] = [];
-    const slotIndexesToCreate: number[] = [];
-    for (let slotIndex = 1; slotIndex <= quota; slotIndex += 1) {
-      if (existingSlotIndexes.has(slotIndex)) {
-        slotIndexesToUpdate.push(slotIndex);
-      } else {
-        slotIndexesToCreate.push(slotIndex);
-      }
-    }
-
-    // 批量激活已有 slot（updateMany by storeId + slotIndex IN），替代逐条 update
-    if (slotIndexesToUpdate.length > 0) {
-      await tx.storeSubAccount.updateMany({
-        where: {
-          storeId,
-          slotIndex: { in: slotIndexesToUpdate },
-        },
-        data: {
-          status: StoreSubAccountStatus.active,
-          canAccessHome: true,
-        },
-      });
-    }
-
-    // 批量创建缺失 slot（createMany），替代逐条 create
-    if (slotIndexesToCreate.length > 0) {
-      await tx.storeSubAccount.createMany({
-        data: slotIndexesToCreate.map((slotIndex) => ({
-          storeId,
-          slotIndex,
-          role: StoreSubAccountRole.cashier,
-          status: StoreSubAccountStatus.active,
-          isAssigned: false,
-          canAccessHome: true,
-          canUseHandover: true,
-        })),
-      });
-    }
-
-    if (existingSlotIndexes.size <= quota) {
-      return;
-    }
-
-    // 先摘出待关闭槽位已分配的员工：下面的 updateMany 会把 employeeId 置空，
-    // 之后再也回溯不到需要吊销登录凭证的账号。
-    const closedEmployeeIds = [
-      ...new Set(
-        existingSlots
-          .filter((slot) => slot.slotIndex > quota)
-          .map((slot) => slot.employeeId)
-          .filter((id): id is number => id != null),
-      ),
-    ];
-
-    await tx.storeSubAccount.updateMany({
-      where: {
-        storeId,
-        slotIndex: { gt: quota },
-      },
-      data: {
-        status: StoreSubAccountStatus.disabled,
-        employeeId: null,
-        isAssigned: false,
-        assignedAt: null,
-        canAccessHome: false,
-        canUseHandover: false,
-      },
-    });
-
-    // 关闭子账号能力时必须一并吊销登录凭证，否则旧子账号持原账号密码仍能登录
-    // purelyProfit（员工 Staff 行还是 active）。解绑后员工档案保留，重新分配
-    // 槽位即等于全新子账号。
-    if (closedEmployeeIds.length > 0) {
-      await this.storeSubAccountLoginService.revokeEmployeeLoginAccounts(
-        storeId,
-        closedEmployeeIds,
-        tx,
-      );
-    }
   }
 
   private async resolveAssignedEmployee(

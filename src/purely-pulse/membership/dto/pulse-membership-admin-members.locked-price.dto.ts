@@ -94,4 +94,12 @@ export class PulseAdminMemberLockedPriceDto {
   })
   @IsInt()
   lockedAt: number;
+
+  @ApiProperty({
+    example: true,
+    description:
+      '是否来自真实成交。false 表示成交分量已重置（或仅为承载续费价 / 子账号加价），' +
+      '展示时应隐藏成交价与来源，仅展示子账号加价配置',
+  })
+  isDealLocked: boolean;
 }

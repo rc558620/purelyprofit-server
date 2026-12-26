@@ -75,6 +75,13 @@ export interface LockedPriceSnapshot {
   renewalPriceOverride: number | null;
   source: LockedPriceSource;
   lockedAt: Date;
+  /**
+   * 是否来自真实成交。
+   *
+   * false 表示该行已被重置过成交分量（或只为承载续费价 / 子账号加价而建），
+   * 仅子账号加价仍有配置，展示时应隐藏成交价与来源。
+   */
+  isDealLocked: boolean;
 }
 
 /**

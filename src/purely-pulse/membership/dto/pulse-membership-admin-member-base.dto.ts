@@ -111,7 +111,7 @@ export class PulseMemberBaseDto {
   @ApiPropertyOptional({
     example: 1747209600000,
     description:
-      '会员到期时间戳（ms），永久会员为 null（对齐前端 membershipExpiry）',
+      '会员到期时间戳（ms），按套餐有效天数推导（永久会员为配置的 730 天到期时间，对齐前端 membershipExpiry）',
   })
   @IsOptional()
   @IsInt()

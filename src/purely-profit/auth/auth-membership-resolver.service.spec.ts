@@ -33,6 +33,10 @@ describe('AuthMembershipResolverService', () => {
     repairLegacyOwnerMembership: jest.fn(),
   };
 
+  const membershipDowngradeService = {
+    getDowngradeState: jest.fn(),
+  };
+
   const createService = (): AuthMembershipResolverService =>
     new AuthMembershipResolverService(
       prisma as never,
@@ -40,6 +44,7 @@ describe('AuthMembershipResolverService', () => {
       accessControlService as never,
       membershipQueryService as never,
       legacyOwnerRepairService as never,
+      membershipDowngradeService as never,
     );
 
   beforeEach(() => {
@@ -132,5 +137,103 @@ describe('AuthMembershipResolverService', () => {
     ).toHaveBeenCalledTimes(1);
     expect(membershipQueryService.findMembershipRows).toHaveBeenCalledTimes(1);
     expect(accessControlService.buildMembershipContext).not.toHaveBeenCalled();
+  });
+
+  it('子账号所在门店会员到期时请求级鉴权直接拒绝旧 token', async () => {
+    const service = createService();
+    membershipQueryService.findMembershipRows.mockResolvedValue([
+      {
+        id: 31,
+        storeId: 9,
+        userId: 1,
+        role: 'staff',
+        permissions: [],
+        isActive: true,
+        linkedEmployeeId: 12,
+        subAccountId: 6,
+        subAccountRole: 'cashier',
+        subAccountStatus: 'active',
+        subAccountAssigned: true,
+        subAccountCanAccessHome: true,
+        subAccountCanUseHandover: true,
+      },
+    ]);
+    accessControlService.buildMembershipContext.mockReturnValue({
+      staffId: 31,
+      storeId: 9,
+      role: 'staff',
+      permissions: [],
+      isActive: true,
+      subjectType: 'sub_account',
+      linkedEmployeeId: 12,
+      subAccountId: 6,
+      subAccountRole: 'cashier',
+      subAccountStatus: 'active',
+      subAccountAssigned: true,
+      canAccessHome: true,
+      canUseHandover: true,
+    } satisfies AuthenticatedMembership);
+    membershipDowngradeService.getDowngradeState.mockResolvedValue({
+      isExpired: true,
+      level: 'free',
+    });
+
+    await expect(
+      service.resolveAuthenticatedMembership(
+        { sub: 1, phone: '13800138000', sessionVersion: 0 },
+        'staff@example.com',
+      ),
+    ).rejects.toMatchObject({
+      response: { statusCode: 403, code: 'MEMBERSHIP_EXPIRED' },
+    });
+  });
+
+  it('门店降级到月度后子账号请求被拒绝', async () => {
+    const service = createService();
+    membershipQueryService.findMembershipRows.mockResolvedValue([
+      {
+        id: 31,
+        storeId: 9,
+        userId: 1,
+        role: 'staff',
+        permissions: [],
+        isActive: true,
+        linkedEmployeeId: 12,
+        subAccountId: 6,
+        subAccountRole: 'cashier',
+        subAccountStatus: 'active',
+        subAccountAssigned: true,
+        subAccountCanAccessHome: true,
+        subAccountCanUseHandover: true,
+      },
+    ]);
+    accessControlService.buildMembershipContext.mockReturnValue({
+      staffId: 31,
+      storeId: 9,
+      role: 'staff',
+      permissions: [],
+      isActive: true,
+      subjectType: 'sub_account',
+      linkedEmployeeId: 12,
+      subAccountId: 6,
+      subAccountRole: 'cashier',
+      subAccountStatus: 'active',
+      subAccountAssigned: true,
+      canAccessHome: true,
+      canUseHandover: true,
+    } satisfies AuthenticatedMembership);
+    membershipDowngradeService.getDowngradeState.mockResolvedValue({
+      isExpired: false,
+      level: 'monthly',
+    });
+
+    await expect(
+      service.resolveAuthenticatedMembership(
+        { sub: 1, phone: '13800138000', sessionVersion: 0 },
+        'staff@example.com',
+      ),
+    ).rejects.toMatchObject({
+      response: { statusCode: 403, code: 'SUB_ACCOUNT_PLAN_INELIGIBLE' },
+    });
   });
 });

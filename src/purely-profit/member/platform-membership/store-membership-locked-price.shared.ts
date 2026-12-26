@@ -79,23 +79,35 @@ export function collectDealPriceSnapshots(
 }
 
 /**
- * 快照行 → 管理端展示条目；只保留**确实成交过**的行。
+ * 快照行 → 管理端展示条目。
  *
- * 仅为承载续费价覆盖而建的占位行（`dealLockedAt` 为空）会被剔除——
- * 它的 `price` 只是建行时抄的配置价，当成成交价展示会误导运营。
+ * 收录两类行：
+ * - 真实成交过的行（`dealLockedAt` 非空）；
+ * - 虽已重置成交分量、但仍有子账号加价配置的行（否则运营无法在详情里看到并修改加价）。
+ *
+ * 仅承载续费价覆盖、没有任何子账号配置的占位行仍会被剔除。
  */
 export function toLockedPriceSnapshots(
   rows: readonly LockedPriceAuditRow[],
 ): LockedPriceSnapshot[] {
-  return rows.filter(hasRealDeal).map((row) => ({
-    planId: row.planId,
-    price: row.price,
-    subAccountAmount: row.subAccountAmount,
-    subAccountCount: row.subAccountCount,
-    renewalPriceOverride: row.renewalPriceOverride,
-    source: row.source,
-    lockedAt: row.lockedAt,
-  }));
+  return rows
+    .filter((row) => {
+      const isDeal = hasRealDeal(row);
+      const hasSubAccountConfig =
+        typeof row.subAccountAmount === 'number' ||
+        typeof row.subAccountCount === 'number';
+      return isDeal || hasSubAccountConfig;
+    })
+    .map((row) => ({
+      planId: row.planId,
+      price: row.price,
+      subAccountAmount: row.subAccountAmount,
+      subAccountCount: row.subAccountCount,
+      renewalPriceOverride: row.renewalPriceOverride,
+      source: row.source,
+      lockedAt: row.lockedAt,
+      isDealLocked: hasRealDeal(row),
+    }));
 }
 
 /**

@@ -217,15 +217,26 @@ export class StoreSubAccountLoginService {
       return;
     }
 
-    // 查找同门店中 email 相同但已禁用的 Staff（前员工离职后残留），复用而非新建
-    const disabledStaffWithEmail = await db.staff.findFirst({
+    // 吊销后重新分配：先按 userId 找回被禁用的 Staff（userId 全局唯一，
+    // 换 loginAccount 时按新 email 找不到旧行会撞 userId 唯一键），再按 email 兜底
+    const disabledStaffByUser = await db.staff.findFirst({
       where: {
         storeId,
-        email: nextStaffEmail,
+        userId: user.id,
         isActive: false,
       },
       select: { id: true, userId: true },
     });
+    const disabledStaffWithEmail =
+      disabledStaffByUser ??
+      (await db.staff.findFirst({
+        where: {
+          storeId,
+          email: nextStaffEmail,
+          isActive: false,
+        },
+        select: { id: true, userId: true },
+      }));
 
     if (disabledStaffWithEmail) {
       // 先清除旧 Employee 对该 Staff 的关联（如已离职员工残留的 linkedStaffId）
@@ -238,8 +249,11 @@ export class StoreSubAccountLoginService {
         where: { id: disabledStaffWithEmail.id },
         data: {
           userId: user.id,
+          email: nextStaffEmail,
           name: employee.name ?? `员工${employee.id}`,
           phone: employee.phone,
+          role: StaffRole.staff,
+          permissions: [],
           status: StaffStatus.active,
           isSeatActive: true,
           isActive: true,

@@ -12,6 +12,7 @@ import {
   findLockedPriceAuditRows,
   findStoresEverRenewalPriceAdjusted,
   findStoresPendingSubAccountBackfill,
+  updateRealDealSubAccountCount,
 } from './store-membership-locked-price.query';
 import {
   collectDealPriceSnapshots,
@@ -187,6 +188,20 @@ export class StoreMembershipLockedPriceService {
    */
   clearSubAccountAmounts(storeId: number): Promise<number> {
     return clearStoreSubAccountAmounts(this.logger, this.prisma, storeId);
+  }
+
+  /**
+   * 同步门店真实成交快照中的子账号数量。
+   *
+   * 子账号配额调整后调用：续费卡与详情快照优先展示快照数量，
+   * 不同步会出现「实际额度 5 个、快照仍写含 10 个」的矛盾。
+   */
+  syncSubAccountCount(
+    storeId: number,
+    subAccountCount: number,
+    executor: PrismaExecutor = this.prisma,
+  ): Promise<number> {
+    return updateRealDealSubAccountCount(executor, storeId, subAccountCount);
   }
 
   /**

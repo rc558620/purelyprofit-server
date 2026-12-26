@@ -22,8 +22,10 @@ import {
   formatAmount,
   formatDiscountLabel,
   formatDiscountShortText,
+  listActiveLevelSettings,
   normalizeMemberLevels,
   normalizeRate,
+  pickMatchedClubLevelConfig,
   type ClubMemberLevelResolution,
 } from './club-member-levels.shared';
 
@@ -249,11 +251,7 @@ export class ClubMemberLevelsService {
   private toActiveConfigDtos(
     levelSettings: MarketingMemberLevelConfigValue[],
   ): ClubMemberLevelConfigDto[] {
-    const effectiveLevels = levelSettings.filter(
-      (levelSetting) => levelSetting.enabled || levelSetting.id === 'gold',
-    );
-
-    return effectiveLevels.map((levelSetting) =>
+    return listActiveLevelSettings(levelSettings).map((levelSetting) =>
       this.toConfigDto(levelSetting),
     );
   }
@@ -302,9 +300,7 @@ export class ClubMemberLevelsService {
       return this.buildRegularLevelConfig();
     }
 
-    const matched = [...configs]
-      .reverse()
-      .find((config) => totalConsume >= config.requiredConsume);
+    const matched = pickMatchedClubLevelConfig(totalConsume, configs);
 
     if (matched) {
       return matched;

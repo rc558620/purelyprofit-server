@@ -1,6 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsInt, ValidateNested } from 'class-validator';
+import { IsInt, IsString, ValidateNested } from 'class-validator';
 
 /**
  * purelyClub C 端会员等级分布
@@ -33,9 +33,25 @@ export class PulseAdminMemberClubStatsDto {
   @IsInt()
   pendingBalanceFen: number;
 
+  @ApiProperty({
+    example: '12880.58',
+    description:
+      '顾客在途余额展示值（元，后端格式化；对齐前端 pendingBalanceDisplay）',
+  })
+  @IsString()
+  pendingBalanceDisplay: string;
+
   @ApiProperty({ example: 2267000, description: '会员充值总金额（分）' })
   @IsInt()
   totalRechargeFen: number;
+
+  @ApiProperty({
+    example: '22670',
+    description:
+      '会员充值总金额展示值（元，后端格式化；对齐前端 totalRechargeDisplay）',
+  })
+  @IsString()
+  totalRechargeDisplay: string;
 
   @ApiProperty({ example: 32, description: '会员用户总数' })
   @IsInt()
@@ -49,21 +65,61 @@ export class PulseAdminMemberClubStatsDto {
   @IsInt()
   todayRechargeFen: number;
 
+  @ApiProperty({
+    example: '388',
+    description:
+      '今日储值金额展示值（元，后端格式化；对齐前端 todayRechargeDisplay）',
+  })
+  @IsString()
+  todayRechargeDisplay: string;
+
   @ApiProperty({ example: 326500, description: '本月储值金额（分）' })
   @IsInt()
   monthRechargeFen: number;
+
+  @ApiProperty({
+    example: '3265',
+    description:
+      '本月储值金额展示值（元，后端格式化；对齐前端 monthRechargeDisplay）',
+  })
+  @IsString()
+  monthRechargeDisplay: string;
 
   @ApiProperty({ example: 892000, description: '本季储值金额（分）' })
   @IsInt()
   quarterRechargeFen: number;
 
+  @ApiProperty({
+    example: '8920',
+    description:
+      '本季储值金额展示值（元，后端格式化；对齐前端 quarterRechargeDisplay）',
+  })
+  @IsString()
+  quarterRechargeDisplay: string;
+
   @ApiProperty({ example: 1842000, description: '本年储值金额（分）' })
   @IsInt()
   yearRechargeFen: number;
 
+  @ApiProperty({
+    example: '18420',
+    description:
+      '本年储值金额展示值（元，后端格式化；对齐前端 yearRechargeDisplay）',
+  })
+  @IsString()
+  yearRechargeDisplay: string;
+
   @ApiProperty({ example: 1250000, description: '去年储值金额（分）' })
   @IsInt()
   lastYearRechargeFen: number;
+
+  @ApiProperty({
+    example: '12500',
+    description:
+      '去年储值金额展示值（元，后端格式化；对齐前端 lastYearRechargeDisplay）',
+  })
+  @IsString()
+  lastYearRechargeDisplay: string;
 
   @ApiProperty({
     type: PulseAdminMemberClubLevelBreakdownDto,

@@ -22,6 +22,7 @@ describe('PulseMembershipAdminSubAccountMutationService', () => {
 
   const lockedPriceService = {
     clearSubAccountAmounts: jest.fn(),
+    syncSubAccountCount: jest.fn(),
     resetLockedPrices: jest.fn(),
     updateSubAccountSnapshot: jest.fn(),
     // 只改加价（不传数量）时用来读回原数量，避免被 updateMany 抹成 NULL
@@ -149,6 +150,7 @@ describe('PulseMembershipAdminSubAccountMutationService', () => {
       undefined,
     );
     expect(lockedPriceService.clearSubAccountAmounts).toHaveBeenCalledWith(18);
+    expect(lockedPriceService.syncSubAccountCount).not.toHaveBeenCalled();
     expect(
       mutationStateService.invalidateAdminMemberDerived,
     ).toHaveBeenCalledWith(18);
@@ -174,6 +176,7 @@ describe('PulseMembershipAdminSubAccountMutationService', () => {
       undefined,
     );
     expect(lockedPriceService.clearSubAccountAmounts).not.toHaveBeenCalled();
+    expect(lockedPriceService.syncSubAccountCount).toHaveBeenCalledWith(18, 2);
     expect(
       mutationStateService.invalidateAdminMemberDerived,
     ).toHaveBeenCalledWith(18);

@@ -42,6 +42,11 @@ export function resolveVisibleRenewalPlanIds(params: {
   const { subAccountFeatureOwned, level } = params;
 
   if (!subAccountFeatureOwned) {
+    // 永久会员只是名称叫「永久」，实际就是配置的 730 天订阅：
+    // 未开通子账号功能时续费页也必须能看到并续费永久档位，与年度会员能看到年度卡保持一致
+    if (level === 'lifetime') {
+      return [...DEFAULT_RENEWAL_PLAN_IDS, 'lifetime'];
+    }
     return [...DEFAULT_RENEWAL_PLAN_IDS];
   }
 

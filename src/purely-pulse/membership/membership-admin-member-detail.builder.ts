@@ -8,6 +8,7 @@ import {
   buildSubAccountQuotaHistoryItems,
 } from './membership-admin-member-detail-sections.builder';
 import { formatAdminMemberFenDisplay } from './membership-admin-money.utils';
+import { resolveMembershipExpiry } from '../../purely-profit/member/platform-membership/membership-expiry.utils';
 import {
   resolveAdminMemberStatus,
   resolveMemberOnline,
@@ -137,7 +138,13 @@ function resolveDetailContext(
       profile?.currentPlanId ?? null,
       profile?.expiresAt ?? null,
     ),
-    membershipExpiry: profile?.expiresAt?.getTime() ?? null,
+    membershipExpiry: profile
+      ? (resolveMembershipExpiry({
+          currentPlanId: profile.currentPlanId,
+          startsAt: profile.startsAt ?? null,
+          expiresAt: profile.expiresAt,
+        }).expiresAt?.getTime() ?? null)
+      : null,
     lastActiveAt: resolveDetailLastActiveAt(store, rechargeOrders),
     totalRecharged: input.paidOrderTotals.totalRecharged,
   };
@@ -205,7 +212,8 @@ function buildDetailMembershipFields(
     totalRecharged,
     totalRechargedDisplay: formatAdminMemberFenDisplay(totalRecharged),
     invitedCount: promoCount,
-    remark: banReason ?? `${store.name} 的平台会员档案`,
+    // 没填备注就不下发，避免前端把系统拼的默认文案当成运营备注展示
+    ...(banReason ? { remark: banReason } : {}),
     membershipExpiry,
     isOnline: resolveMemberOnline(store.owner.lastActiveAt),
   };

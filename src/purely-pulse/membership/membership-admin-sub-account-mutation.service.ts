@@ -42,6 +42,9 @@ export class PulseMembershipAdminSubAccountMutationService {
     //    或是配额从 0 重新开通后，历史议价全部失效。
     if (dto.quota <= 0) {
       await this.lockedPriceService.clearSubAccountAmounts(memberId);
+    } else {
+      // 配额调整后同步成交快照的展示数量，避免续费卡 / 详情快照继续展示旧数量
+      await this.lockedPriceService.syncSubAccountCount(memberId, dto.quota);
     }
 
     await this.mutationStateService.invalidateAdminMemberDerived(memberId);
