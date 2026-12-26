@@ -41,3 +41,15 @@ export interface JoinRoomResult {
 export interface JoinStoreRoomResult extends JoinRoomResult {
   storeId: number;
 }
+
+/**
+ * 退房入参：传入本 socket 已加入的 room 名称（通常取订阅 ack 返回的 room）。
+ * 退房只会收缩当前 socket 自身的房籍，不会赋予任何新权限。
+ */
+export interface LeaveRoomPayload {
+  room: string;
+}
+
+export interface LeaveRoomResult {
+  room: string;
+}

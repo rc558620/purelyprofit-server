@@ -13,6 +13,7 @@ import {
   clubScanOrderingError,
 } from './club-scan-ordering.errors';
 import { ScanOrderingRealtimeService } from './scan-ordering-realtime.service';
+import { SocketRoomStoreTracker } from './scan-ordering-socket-store-tracker';
 import { ScanOrderingSocketAuthService } from './scan-ordering-socket-auth.service';
 import type {
   JoinOrderPayload,
@@ -21,6 +22,8 @@ import type {
   JoinStorePayload,
   JoinStoreRoomResult,
   JoinVoucherOrderPayload,
+  LeaveRoomPayload,
+  LeaveRoomResult,
 } from './scan-ordering-socket.types';
 
 /** 在线态心跳刷新间隔（毫秒）：早于在线态 TTL，保证长连接期间门店持续视为在线 */
@@ -43,6 +46,9 @@ export class ScanOrderingSubscriptionService {
   private readonly logger = new Logger(ScanOrderingSubscriptionService.name);
   /** 本实例上已订阅空间门店房间的连接（用于周期性刷新 Redis 在线态 TTL） */
   private readonly spaceStoreConnections = new Map<string, number>();
+  /** 按 socket+room 去重的门店引用追踪：退房或断连时精确释放分片引用 */
+  private readonly storeTracker = new SocketRoomStoreTracker();
+  private readonly socketDisconnectRegistered = new Set<string>();
   private presenceHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -67,7 +73,7 @@ export class ScanOrderingSubscriptionService {
         clubUserId: identity.userId,
         deletedAt: null,
       },
-      select: { id: true },
+      select: { id: true, storeId: true },
     });
     if (!order)
       throw new UnauthorizedException(
@@ -77,7 +83,7 @@ export class ScanOrderingSubscriptionService {
         ),
       );
     const room = this.realtimeService.orderRoom(order.id);
-    await this.joinRoom(client, 'subscribe.order', room);
+    await this.joinRoom(client, 'subscribe.order', room, order.storeId);
     return { room };
   }
 
@@ -96,7 +102,7 @@ export class ScanOrderingSubscriptionService {
         clubUserId: identity.userId,
         deletedAt: null,
       },
-      select: { id: true },
+      select: { id: true, storeId: true },
     });
     if (!session)
       throw new UnauthorizedException(
@@ -106,7 +112,7 @@ export class ScanOrderingSubscriptionService {
         ),
       );
     const room = this.realtimeService.sessionRoom(session.id);
-    await this.joinRoom(client, 'subscribe.session', room);
+    await this.joinRoom(client, 'subscribe.session', room, session.storeId);
     return { room };
   }
 
@@ -126,7 +132,7 @@ export class ScanOrderingSubscriptionService {
         orderNo: payload.orderNo,
         userId: identity.userId,
       },
-      select: { orderNo: true },
+      select: { orderNo: true, storeId: true },
     });
     if (!order)
       throw new UnauthorizedException(
@@ -136,7 +142,7 @@ export class ScanOrderingSubscriptionService {
         ),
       );
     const room = this.realtimeService.voucherOrderRoom(payload.orderNo);
-    await this.joinRoom(client, 'subscribe.voucher-order', room);
+    await this.joinRoom(client, 'subscribe.voucher-order', room, order.storeId);
     return { room };
   }
 
@@ -165,7 +171,12 @@ export class ScanOrderingSubscriptionService {
       forbiddenMessage: '无权订阅该门店团购券订单',
     });
     const room = this.realtimeService.voucherOrderStoreRoom(payload.storeId);
-    await this.joinRoom(client, 'subscribe.voucher-store', room);
+    await this.joinRoom(
+      client,
+      'subscribe.voucher-store',
+      room,
+      payload.storeId,
+    );
     return { room, storeId: payload.storeId };
   }
 
@@ -181,7 +192,7 @@ export class ScanOrderingSubscriptionService {
       forbiddenMessage: '无权订阅该门店',
     });
     const room = this.realtimeService.storeRoom(payload.storeId);
-    await this.joinRoom(client, 'subscribe.store', room);
+    await this.joinRoom(client, 'subscribe.store', room, payload.storeId);
     return { room, storeId: payload.storeId };
   }
 
@@ -197,7 +208,12 @@ export class ScanOrderingSubscriptionService {
       forbiddenMessage: '无权订阅该门店',
     });
     const room = this.realtimeService.selfOrderingStoreRoom(payload.storeId);
-    await this.joinRoom(client, 'subscribe.self-ordering-store', room);
+    await this.joinRoom(
+      client,
+      'subscribe.self-ordering-store',
+      room,
+      payload.storeId,
+    );
     return { room, storeId: payload.storeId };
   }
 
@@ -213,26 +229,50 @@ export class ScanOrderingSubscriptionService {
       forbiddenMessage: '无权订阅该门店空间状态',
     });
     const room = this.realtimeService.spaceStoreRoom(payload.storeId);
-    await this.joinRoom(client, 'subscribe.space-store', room);
+    await this.joinRoom(client, 'subscribe.space-store', room, payload.storeId);
     // 记录门店在线订阅态（分钟任务据此跳过无人在线门店的计算）；
-    // 断开连接时清理，TTL 兜底进程异常退出，周期心跳续期长连接
+    // 断开连接时由统一 disconnect 清理释放，TTL 兜底进程异常退出
     this.spaceStoreConnections.set(client.id, payload.storeId);
+    this.ensureSocketDisconnectCleanup(client);
     this.ensurePresenceHeartbeat();
     await this.realtimeService.trackSpaceStorePresence(
       payload.storeId,
       client.id,
     );
-    if (typeof client.once === 'function') {
-      client.once('disconnect', () => {
-        this.spaceStoreConnections.delete(client.id);
-        this.stopPresenceHeartbeatIfIdle();
-        void this.realtimeService.clearSpaceStorePresence(
-          payload.storeId,
-          client.id,
-        );
-      });
-    }
     return { room, storeId: payload.storeId };
+  }
+
+  /**
+   * 退房（纯收缩操作）：离开本 socket 指定房间并同步释放分片引用/空间在线态。
+   * 不做入房权限校验（权限可能已收回，仍必须允许离开房间），也不影响其它 socket 或其它房间。
+   */
+  async leaveRoom(
+    client: Socket,
+    payload: LeaveRoomPayload,
+  ): Promise<LeaveRoomResult> {
+    const room = typeof payload?.room === 'string' ? payload.room.trim() : '';
+    if (!room) return { room: '' };
+
+    await client.leave(room);
+    const releasedStoreId = this.storeTracker.remove(client.id, room);
+    if (releasedStoreId !== undefined) {
+      this.realtimeService.releaseStoreShardSubscription(releasedStoreId);
+    }
+
+    const spaceStoreId = this.spaceStoreConnections.get(client.id);
+    // 与 buildSpaceStoreRoom 命名一致：space-store:{storeId}
+    if (spaceStoreId !== undefined && room === `space-store:${spaceStoreId}`) {
+      this.spaceStoreConnections.delete(client.id);
+      this.stopPresenceHeartbeatIfIdle();
+      void this.realtimeService.clearSpaceStorePresence(
+        spaceStoreId,
+        client.id,
+      );
+    }
+    this.logger.debug(
+      `unsubscribe.room left: socketId=${client.id}, room=${room}`,
+    );
+    return { room };
   }
 
   /** 启动在线态心跳：只在本实例存在空间门店订阅时运行，避免空转定时器 */
@@ -290,12 +330,66 @@ export class ScanOrderingSubscriptionService {
     }
   }
 
+  /**
+   * 统一入房：已知 storeId 时先确保分片订阅生效（先 SUBSCRIBE 后 ack），
+   * 再 client.join 并登记本机门店引用，退房或断连时精确释放。
+   */
   private async joinRoom(
     client: Socket,
     event: string,
     room: string,
+    storeId?: number,
   ): Promise<void> {
-    await client.join(room);
+    const validStoreId = storeId && storeId > 0 ? storeId : undefined;
+    if (!validStoreId) {
+      await client.join(room);
+      this.logger.debug(`${event} joined: socketId=${client.id}, room=${room}`);
+      return;
+    }
+
+    // tracker.add 同步完成，先占位再 await，天然避免并发重复订阅重复 acquire
+    const isFirstForRoom = this.storeTracker.add(client.id, room, validStoreId);
+    this.ensureSocketDisconnectCleanup(client);
+    if (isFirstForRoom) {
+      try {
+        await this.realtimeService.acquireStoreShardSubscription(validStoreId);
+      } catch (error) {
+        this.storeTracker.remove(client.id, room);
+        throw error;
+      }
+    }
+    try {
+      await client.join(room);
+    } catch (error) {
+      const released = this.storeTracker.remove(client.id, room);
+      if (released !== undefined && isFirstForRoom) {
+        this.realtimeService.releaseStoreShardSubscription(released);
+      }
+      throw error;
+    }
     this.logger.debug(`${event} joined: socketId=${client.id}, room=${room}`);
+  }
+
+  /** 每个 socket 仅注册 1 个 disconnect 监听，避免多房间订阅累积监听器告警 */
+  private ensureSocketDisconnectCleanup(client: Socket): void {
+    if (this.socketDisconnectRegistered.has(client.id)) return;
+    if (typeof client.once !== 'function') return;
+    this.socketDisconnectRegistered.add(client.id);
+    client.once('disconnect', () => {
+      this.cleanupSocketSubscriptions(client.id);
+    });
+  }
+
+  private cleanupSocketSubscriptions(socketId: string): void {
+    this.socketDisconnectRegistered.delete(socketId);
+    for (const storeId of this.storeTracker.removeAll(socketId)) {
+      this.realtimeService.releaseStoreShardSubscription(storeId);
+    }
+    const spaceStoreId = this.spaceStoreConnections.get(socketId);
+    if (spaceStoreId !== undefined) {
+      this.spaceStoreConnections.delete(socketId);
+      this.stopPresenceHeartbeatIfIdle();
+      void this.realtimeService.clearSpaceStorePresence(spaceStoreId, socketId);
+    }
   }
 }

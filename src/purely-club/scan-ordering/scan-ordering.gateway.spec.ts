@@ -86,6 +86,8 @@ describe('ScanOrderingGateway', () => {
     orderRoom: jest.fn((id: number) => `order:${id}`),
     sessionRoom: jest.fn((id: number) => `session:${id}`),
     storeRoom: jest.fn((id: number) => `store:${id}`),
+    acquireStoreShardSubscription: jest.fn().mockResolvedValue(undefined),
+    releaseStoreShardSubscription: jest.fn(),
   };
 
   const redisService = {
@@ -282,7 +284,7 @@ describe('ScanOrderingGateway', () => {
           clubUserId: 1001,
           deletedAt: null,
         },
-        select: { id: true },
+        select: { id: true, storeId: true },
       });
       expect(client.join).not.toHaveBeenCalled();
     });
@@ -335,7 +337,7 @@ describe('ScanOrderingGateway', () => {
           clubUserId: 1001,
           deletedAt: null,
         },
-        select: { id: true },
+        select: { id: true, storeId: true },
       });
       expect(client.join).not.toHaveBeenCalled();
     });

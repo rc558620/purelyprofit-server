@@ -26,6 +26,8 @@ import type {
   JoinStorePayload,
   JoinStoreRoomResult,
   JoinVoucherOrderPayload,
+  LeaveRoomPayload,
+  LeaveRoomResult,
   SocketIdentity,
 } from './scan-ordering-socket.types';
 
@@ -120,6 +122,15 @@ export class ScanOrderingGateway
     @MessageBody() payload: JoinStorePayload,
   ): Promise<JoinStoreRoomResult> {
     return this.subscriptionService.subscribeVoucherStore(client, payload);
+  }
+
+  /** 退房（纯增量可选消息）：只离开当前 socket 自身房间，兼容未发送该消息的旧客户端 */
+  @SubscribeMessage('unsubscribe.room')
+  leaveRoom(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: LeaveRoomPayload,
+  ): Promise<LeaveRoomResult> {
+    return this.subscriptionService.leaveRoom(client, payload);
   }
 
   @SubscribeMessage('subscribe.store')

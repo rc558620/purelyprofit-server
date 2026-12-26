@@ -18,6 +18,7 @@
  * 参数：--stores=10 --package-per-store=10 --normal-per-store=20 --db-query=5 --redis-rtt=2 --samples=3
  */
 
+import { ConfigService } from '@nestjs/config';
 import { SpaceBillingMode, SpaceSessionStatus } from '@prisma/client';
 import { SpaceSessionLivePreviewPublisherService } from '../src/purely-profit/operations/spaces/space-session-live-preview-publisher.service';
 import { SpaceSessionPreviewService } from '../src/purely-profit/operations/spaces/space-session-preview.service';
@@ -284,6 +285,7 @@ const createFakeRealtime = (redis: FakeRedis): Record<string, unknown> => ({
     return Array.from(storeIds);
   },
   publishSpaceSessionLivePreview: (): void => undefined,
+  publishSpaceSessionLivePreviewBatch: (): void => undefined,
 });
 
 const createLock = (): Record<string, unknown> => ({
@@ -372,6 +374,7 @@ const main = async (): Promise<void> => {
           redis as never,
           createLock() as never,
           createFakeRealtime(redis) as never,
+          { get: () => true } as unknown as ConfigService,
         );
         await publisher.publishActiveSessionLivePreviews(NOW, {
           budgetMs: 25_000,
