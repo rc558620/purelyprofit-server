@@ -13,8 +13,9 @@ import type { PulseAdminMemberPageFilters } from './membership-admin-member-page
  * ⚠️ 状态与等级表达式必须与 TS 侧同口径，改动任一侧都要同步：
  * - 状态：`resolveAdminMemberStatus` + `isPulseMemberActive` → `resolveMembershipLevel`；
  * - 等级：`toPulseMemberLevel`；
- * - 到期推导的套餐天数直接取 `resolveDerivedPlanValidDays`（读取 DB 套餐配置的内存镜像），
- *   不在 SQL 里硬编码；历史 AGES（yearly + 无 expiresAt）按 730 天推导。
+ * - 到期推导的套餐天数直接取 `resolveDerivedPlanValidDays`（历史 AGES 的 yearly
+ *   固定 730 天、其余读取 DB 套餐配置的内存镜像），不在 SQL 里硬编码；
+ *   历史 AGES（yearly + 无 expiresAt）按 730 天推导。
  */
 
 const DAY_MS = 86_400_000;
@@ -27,7 +28,7 @@ const DAY_MS = 86_400_000;
  * 2. 无 `expiresAt` 但有 `startsAt`：按套餐有效天数推导到期时间后仍未过期
  *    （历史 AGES 按 730 天推导）。
  * 其余情况（无 plan / 无 expiresAt 且无 startsAt / 推导已过期）一律 free ——
- * 不再存在「永不过期」分支，AGES 只是名称为永久，实际与其他档位同样到期。
+ * 不再存在「永不过期」分支，AGES 只是历史名称为永久，实际与其他档位同样到期。
  */
 function buildActiveProfileCondition(now: Date): Prisma.Sql {
   const derivedByPlan: Prisma.Sql[] = (

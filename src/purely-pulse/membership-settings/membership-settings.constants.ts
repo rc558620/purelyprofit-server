@@ -27,11 +27,12 @@ export const DEFAULT_MEMBERSHIP_PLAN_SETTINGS: Record<
     price: 39800,
     originalPrice: 99800,
     durationMonths: 12,
-    validDays: null,
+    // 与商家端套餐默认配置、20260912120000 迁移一致：年度会员有效期按自然年 365 天
+    validDays: 365,
   },
   lifetime: {
     planId: 'lifetime',
-    planName: '永久会员',
+    planName: 'AGES会员',
     price: 39800,
     originalPrice: null,
     durationMonths: null,

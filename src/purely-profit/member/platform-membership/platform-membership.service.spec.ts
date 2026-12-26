@@ -249,7 +249,7 @@ describe('PlatformMembershipService', () => {
     expect(result.profile.memberInfo).toMatchObject({
       isActive: true,
       planId: 'yearly',
-      displayPlanName: 'ages会员',
+      displayPlanName: 'AGES会员',
       expiredAt: nextDisplayExpiry.getTime(),
       totalPoints: bonusPoints,
       availablePoints: bonusPoints,
@@ -578,7 +578,7 @@ describe('PlatformMembershipService', () => {
       },
       {
         id: 'lifetime',
-        name: '永久会员',
+        name: 'AGES会员',
         price: 39800,
         originalPrice: null,
         durationMonths: null,
@@ -832,7 +832,7 @@ describe('PlatformMembershipService', () => {
     });
   });
 
-  it('getCenter 对 ages会员按 730 天期限返回到期时间和剩余天数', async () => {
+  it('getCenter 对历史 AGES 会员按 730 天期限返回到期时间和剩余天数', async () => {
     const fixedNow = new Date('2026-05-22T00:00:00.000Z').getTime();
     const membershipStartAt = new Date('2026-05-01T00:00:00.000Z');
     const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(fixedNow);
@@ -856,7 +856,7 @@ describe('PlatformMembershipService', () => {
           isActive: true,
           isExpired: false,
           planId: 'yearly',
-          displayPlanName: 'ages会员',
+          displayPlanName: 'AGES会员',
           expiredAt: membershipStartAt.getTime() + 730 * 24 * 60 * 60 * 1000,
           inviteCode: 'TEST1234',
           totalPoints: 1880,

@@ -1,5 +1,6 @@
 import type { PlatformMembershipPlanId } from './dto/platform-membership-query.dto';
 import type { MembershipRuntimeLevel } from './platform-membership-access.service';
+import { LIFETIME_PLAN_DISPLAY_NAME } from './platform-membership.constants';
 
 /**
  * 会员续费套餐规则（有子账号功能的门店只能续费原档位）。
@@ -27,8 +28,11 @@ export const SUB_ACCOUNT_BLOCKED_PLAN_IDS: readonly PlatformMembershipPlanId[] =
 export const SUB_ACCOUNT_PLAN_BLOCKED_MESSAGE =
   '当前账号已开通子账号功能，仅支持续费年度会员 / 永久会员';
 
-/** 永久会员档位在续费页的展示名（平台侧文案统一为 AGES 会员） */
-export const LIFETIME_RENEWAL_PLAN_DISPLAY_NAME = 'AGES会员';
+/**
+ * 永久会员档位在商家端（purelyProfit）的展示名。
+ * 已与运营后台（purelyPulse）统一为「AGES会员」。
+ */
+export const LIFETIME_RENEWAL_PLAN_DISPLAY_NAME = LIFETIME_PLAN_DISPLAY_NAME;
 
 /** 解析续费页可见（且可下单）的套餐档位 */
 export function resolveVisibleRenewalPlanIds(params: {

@@ -33,7 +33,7 @@ const formatYuan = (fen: number): string =>
 
 /** 月 / 季不可改价的原因文案：直接展示给运营，避免「改了没反应」的困惑 */
 const SUB_ACCOUNT_PLAN_LOCKED_REASON =
-  '该门店含子账号权益，门店端只展示年 / 永久档位，月 / 季改价不会生效';
+  '该门店含子账号权益，门店端只展示年 / AGES会员档位，月 / 季改价不会生效';
 
 /**
  * 管理端「调整续费价格」。
@@ -211,7 +211,7 @@ export class PulseMembershipAdminRenewalPriceService {
       subAccountAmount,
     });
 
-    // 含子账号权益的门店，门店端只给年 / 永久档：月 / 季的价格永远不会展示、
+    // 含子账号权益的门店，门店端只给年 / AGES会员档：月 / 季的价格永远不会展示、
     // 也永远收不到，允许编辑只会让运营改出一个「改了没反应」的价格
     const editable = !hasSubAccount || isSubAccountPricingPlan(plan.id);
 

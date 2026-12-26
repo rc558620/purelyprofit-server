@@ -20,8 +20,9 @@ export type PlanConfigResolver = (
 /**
  * 解析目标档位的到期时间：优先采用调用方显式传入的时间，否则按档位默认值推算。
  *
- * - 免费会员永远 null（无到期）
- * - 永久会员取套餐 `validDays`（配置了才按有效期，否则 null）
+ * - 免费会员永远 null（唯一无到期的档位）
+ * - AGES会员按套餐 `validDays`（默认 730 天）写入真实到期时间；缺配置时返回 null，
+ *   后续由 `resolveMembershipExpiry` 按同一配置推导，不会被当作「永不过期」
  * - 其他付费档位必须显式传时间，否则视为参数非法
  */
 export async function resolveAdminMembershipExpiry(
@@ -81,7 +82,7 @@ export async function assertMultiPeriodExpiry(
   }
 
   const plan = await getPlanConfig(planId);
-  // 年度 / 永久用自然日 validDays，月 / 季回落到 durationMonths × 30
+  // 年度 / AGES会员用自然日 validDays，月 / 季回落到 durationMonths × 30
   const singlePeriodDays = plan.validDays ?? (plan.durationMonths ?? 0) * 30;
   if (singlePeriodDays <= 0) {
     return;

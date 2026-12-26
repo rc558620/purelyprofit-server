@@ -17,6 +17,7 @@ import { calcPreviewResult } from '../../purely-profit/member/platform-membershi
 import { PlatformMembershipService } from '../../purely-profit/member/platform-membership/platform-membership.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { PulseMembershipOrderPreviewDto } from './dto/pulse-membership-orders.request.dto';
+import { resolvePulsePlanDisplayName } from './membership.constants';
 import type {
   PulseMembershipOrderDetailResponseDto,
   PulseMembershipOrderPayStatusResponseDto,
@@ -193,7 +194,7 @@ export class PulseMembershipOrdersService {
     return {
       id: String(order.id),
       planId: order.planId as (typeof PLATFORM_MEMBERSHIP_PLAN_IDS)[number],
-      planName: order.planName,
+      planName: resolvePulsePlanDisplayName(order.planId, order.planName),
       originalAmount: order.originalAmount,
       amount: order.amount,
       pointsUsed: order.pointsUsed,

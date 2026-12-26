@@ -141,7 +141,7 @@ export class PulseAdminMemberMembershipDto extends PulseAdminMemberSubAccountDea
     description:
       '本次设置的期数（弹窗的 × 1 / × 2 / × 3 / × 6 / × 12）。' +
       '追加时长与新客额度都按它叠加：年度 × 2 = 730 天、300 × 2 = 600 位新客。' +
-      '不传按 1 期处理；永久会员固定 1 期',
+      '不传按 1 期处理；AGES会员按整档 730 天一次写入，固定 1 期',
   })
   @IsOptional()
   @Transform(({ value }) => toOptionalInt(value))
@@ -219,10 +219,10 @@ export class PulseAdminMemberSubAccountAmountBackfillDto extends PulseAdminMembe
   @ApiProperty({
     enum: SUB_ACCOUNT_PRICING_PLAN_IDS,
     description:
-      '目标档位：哪张成交记录要补录。仅年度 / 永久 —— 月 / 季开不了子账号，无需补录',
+      '目标档位：哪张成交记录要补录。仅年度 / AGES会员 —— 月 / 季开不了子账号，无需补录',
   })
   @IsIn([...SUB_ACCOUNT_PRICING_PLAN_IDS], {
-    message: '仅年度 / 永久档位支持补录子账号加价',
+    message: '仅年度 / AGES会员档位支持补录子账号加价',
   })
   planId: PulseMembershipPlanId;
 

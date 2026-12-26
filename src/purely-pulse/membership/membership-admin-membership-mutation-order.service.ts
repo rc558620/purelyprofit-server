@@ -44,7 +44,7 @@ export class PulseMembershipAdminMembershipMutationOrderService {
    * - 未勾选（赠送）：渠道 gift，金额落 0。营收统计已排除 gift，
    *   因此既不增加营收也不虚增成交笔数，但记录里仍留痕并标注「赠送」。
    *
-   * 订单的 planId 取**所选档位**而非最终落盘档位：永久会员选月度但不降档时，
+   * 订单的 planId 取**所选档位**而非最终落盘档位：AGES会员选月度但不降档时，
    * 收的是月卡的钱，营收就该是月卡的钱。
    *
    * 没有微信支付单号，paymentOrderId 留空（该列可空且唯一约束允许多个 NULL）。
@@ -145,7 +145,7 @@ export class PulseMembershipAdminMembershipMutationOrderService {
     }
 
     // 价格解析不出（缺失 / 非法）时不落成交价快照；子账号分量的写入口径
-    // （仅年 / 永久档位、数量 0 不写）见 `buildDealPriceSnapshot`
+    // （仅年 / AGES会员档位、数量 0 不写）见 `buildDealPriceSnapshot`
     const snapshot = buildDealPriceSnapshot({
       planId,
       priceDisplay,

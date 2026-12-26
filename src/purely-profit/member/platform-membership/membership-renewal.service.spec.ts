@@ -456,6 +456,26 @@ describe('MembershipRenewalService.listRenewalPlans', () => {
     });
   });
 
+  it('未开通子账号功能的永久会员到期后：仍保留永久卡（不因实时档位回落为 free 而消失）', async () => {
+    accessService.getSubAccountBenefitSnapshot.mockResolvedValue(
+      subAccountSnapshot({
+        level: 'free',
+        quota: 0,
+        rawQuota: 0,
+        previousLevel: 'lifetime',
+      }),
+    );
+
+    const plans = await createService().listRenewalPlans(18);
+
+    expect(plans.map((plan) => plan.id)).toEqual([
+      'monthly',
+      'quarterly',
+      'yearly',
+      'lifetime',
+    ]);
+  });
+
   it('从未开通子账号功能的到期门店：仍返回月 / 季 / 年三档（不误伤）', async () => {
     accessService.getSubAccountBenefitSnapshot.mockResolvedValue(
       subAccountSnapshot({

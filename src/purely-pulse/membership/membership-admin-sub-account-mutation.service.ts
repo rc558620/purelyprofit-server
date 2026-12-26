@@ -63,7 +63,7 @@ export class PulseMembershipAdminSubAccountMutationService {
     // 月 / 季会员开不了子账号，对这两档补录没有意义，直接拒绝
     if (!isSubAccountPricingPlan(dto.planId)) {
       throw new BadRequestException(
-        '仅年度 / 永久会员支持子账号，月度 / 季度档位无需补录子账号加价',
+        '仅年度 / AGES会员支持子账号，月度 / 季度档位无需补录子账号加价',
       );
     }
 

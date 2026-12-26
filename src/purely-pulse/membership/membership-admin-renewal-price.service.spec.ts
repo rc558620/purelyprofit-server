@@ -38,7 +38,7 @@ const PLAN_SETTINGS = [
   },
   {
     planId: 'lifetime',
-    planName: '永久会员',
+    planName: 'AGES会员',
     price: 59800,
     originalPrice: null,
     durationMonths: null,
@@ -157,7 +157,7 @@ describe('PulseMembershipAdminRenewalPriceService', () => {
       );
     });
 
-    it('含子账号：月 / 季不可编辑并给出原因，年 / 永久仍可编辑', async () => {
+    it('含子账号：月 / 季不可编辑并给出原因，年 / AGES会员仍可编辑', async () => {
       stubContext({
         subAccountFeatureOwned: true,
         lockedPriceOverrides: new Map([['yearly', 45800]]),

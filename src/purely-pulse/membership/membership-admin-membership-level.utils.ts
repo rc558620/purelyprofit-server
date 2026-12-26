@@ -46,7 +46,7 @@ export function assertFreeDowngradeConfirmed(
     return;
   }
 
-  // 统一委托 resolveMembershipLevel，覆盖永久会员 / 历史 AGES / 按 startsAt 推导到期
+  // 统一委托 resolveMembershipLevel，覆盖AGES会员 / 历史 AGES / 按 startsAt 推导到期
   const isCurrentlyActive = isMembershipProfileActive({
     currentPlanId: profile.currentPlanId,
     startsAt: profile.startsAt ?? null,
@@ -103,7 +103,7 @@ export function resolveWritablePlanId(params: {
     return null;
   }
 
-  // 统一委托 resolveMembershipLevel，避免永久会员 / 历史 AGES / 推导到期被当成已过期
+  // 统一委托 resolveMembershipLevel，避免AGES会员 / 历史 AGES / 推导到期被当成已过期
   const isCurrentlyActive = isMembershipProfileActive({
     currentPlanId: profile.currentPlanId,
     startsAt: profile.startsAt ?? null,
@@ -127,7 +127,7 @@ export function resolveWritablePlanId(params: {
 /**
  * 新客额度的赠送期数：与追加时长同一口径，一期 = 一个完整档位周期。
  *
- * - 永久会员没有「期」的概念（弹窗也不给期数选项），固定 1 期
+ * - AGES会员按整档有效期（730 天）一次写入、弹窗不提供多期叠加，固定 1 期
  * - 免费会员走清零分支，同样固定 1 期（值不会用到）
  * - 不传 / 非正整数 / 超过弹窗可选上限（12）一律按 1 期，避免异常值放大赠送
  */
@@ -151,13 +151,13 @@ export function resolveQuotaPeriodCount(
  *
  * 设为免费会清空 `currentPlanId`，续费页由此无法判断「原本买的是哪一档」
  * （`resolveStoredMembershipLevel` 回落成 'free'），曾开通子账号功能的门店
- * 会被错判成年度档、丢掉 AGES(永久) 的续费入口，所以降级时必须先把原档位转存下来。
+ * 会被错判成年度档、丢掉 AGES会员 的续费入口，所以降级时必须先把原档位转存下来。
  *
  * 重新设置付费档位时返回 `null`：此时 `currentPlanId` 本身就是续费依据。
  *
  * 取 `resolveStoredMembershipLevel` 的结果（忽略到期判定），因此
  * 「已到期的年度会员」降级后原档位仍是年度，与续费保护的既有口径一致；
- * 历史永久会员（`yearly` + 无到期时间）也会被正确识别成 lifetime。
+ * 历史AGES会员（`yearly` + 无到期时间）也会被正确识别成 lifetime。
  */
 export function resolveNextPreviousPlanId(params: {
   profile: PulseAdminMembershipProfileRecord;

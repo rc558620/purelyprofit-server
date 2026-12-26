@@ -11,8 +11,8 @@ export interface StoreRenewalPricingContext {
   /** 当前生效档位（后端按当前时间实时计算）；会员到期后回落为 'free' */
   level: MembershipRuntimeLevel;
   /**
-   * 待续费档位：曾开通子账号功能时取**会员档案里保留的原档位**（到期不回落），
-   * 否则与 `level` 相同。续费页据此决定只展示哪一档。
+   * 待续费档位：取**会员档案里保留的原档位**（到期不回落为 free），
+   * 用于判定续费页是否保留永久档位，以及已开通子账号时锁定只展示原档位。
    */
   renewalLevel: MembershipRuntimeLevel;
   /** 是否已开通子账号功能（实时能力口径：归一化后的子账号配额 > 0） */

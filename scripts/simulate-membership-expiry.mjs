@@ -106,11 +106,13 @@ if (planArg !== undefined && !VALID_PLANS.includes(planArg)) {
 }
 
 if (
-  actions[0] !== 'status'
-  && !Number.isInteger(storeId)
-  && phoneArg === undefined
+  actions[0] !== 'status' &&
+  !Number.isInteger(storeId) &&
+  phoneArg === undefined
 ) {
-  throw new Error(`--${actions[0]} 必须指定 --store <门店ID> 或 --phone <老板手机号>`);
+  throw new Error(
+    `--${actions[0]} 必须指定 --store <门店ID> 或 --phone <老板手机号>`,
+  );
 }
 
 if (!Number.isFinite(days) || days <= 0) {
@@ -151,8 +153,8 @@ const resolveStoreIdByPhone = async (phone) => {
 
   if (owner?.store && owner.store.deletedAt === null) {
     console.log(
-      `📱 手机号 ${trimmed} → 门店 ${owner.store.id}「${owner.store.name}」`
-        + `（老板账号 ${owner.email}）`,
+      `📱 手机号 ${trimmed} → 门店 ${owner.store.id}「${owner.store.name}」` +
+        `（老板账号 ${owner.email}）`,
     );
     return owner.store.id;
   }
@@ -174,50 +176,66 @@ const resolveStoreIdByPhone = async (phone) => {
   }
 
   throw new Error(
-    `手机号 ${trimmed} 未匹配到门店：老板账号已尝试 ${ownerEmails.join(' / ')}，`
-      + '也未命中在册子账号手机号。',
+    `手机号 ${trimmed} 未匹配到门店：老板账号已尝试 ${ownerEmails.join(' / ')}，` +
+      '也未命中在册子账号手机号。',
   );
 };
 
 /**
- * 复刻后端 MembershipDowngradeService.isExpired 的判定：
- * 曾经开通过（current_plan_id 非空）且当前已过期。
+ * 复刻后端 membership-expiry.utils 的到期判定（含历史 AGES 与永久会员 730 天口径）：
+ * 曾经开通过（current_plan_id 非空）且当前已过期才进入降级态。
  *
  * ⚠️ 脚本必须与后端保持一致，否则会出现「脚本说已过期、接口却放行」的困惑。
  */
+const DERIVED_VALID_DAYS = {
+  monthly: 30,
+  quarterly: 90,
+  // 历史 AGES 落库为 yearly + 无 expiresAt，按 730 天而不是年度会员的 365 天推导
+  yearly: 730,
+  // 永久会员默认有效期 730 天，同样会真实到期
+  lifetime: 730,
+};
+
 const resolveDowngradeState = (profile, now) => {
   const planId = profile?.current_plan_id ?? null;
   const expiresAt = profile?.expires_at ?? null;
   const startsAt = profile?.starts_at ?? null;
-
-  // 历史永久会员：yearly + 无到期时间（需有 startsAt 防脏数据）
-  const isLifetime =
-    (planId === 'yearly' && expiresAt === null && startsAt !== null) ||
-    (planId === 'lifetime' && expiresAt === null);
-
-  if (isLifetime) {
-    return { isExpired: false, level: 'lifetime', remainingDays: 0 };
-  }
-
-  const isActive = expiresAt !== null && expiresAt.getTime() > now;
-
-  if (isActive) {
-    return {
-      isExpired: false,
-      level: planId,
-      remainingDays: Math.ceil((expiresAt.getTime() - now) / DAY_MS),
-    };
-  }
 
   // 从未开通：不是过期，免费账号不受到期限制
   if (planId === null) {
     return { isExpired: false, level: 'free', remainingDays: 0 };
   }
 
+  // 与 resolveMembershipExpiry 同口径：显式 expiresAt 优先，缺失时按 startsAt + 套餐天数推导；
+  // 两者都没有属于脏数据（source=none），按不降级处理、但也不算有效会员
+  let resolvedExpiry = expiresAt;
+  if (resolvedExpiry === null && startsAt !== null) {
+    const validDays = DERIVED_VALID_DAYS[planId] ?? 0;
+    if (validDays > 0) {
+      resolvedExpiry = new Date(startsAt.getTime() + validDays * DAY_MS);
+    }
+  }
+
+  if (resolvedExpiry === null) {
+    return { isExpired: false, level: 'free', remainingDays: 0 };
+  }
+
+  if (resolvedExpiry.getTime() > now) {
+    // 历史 AGES（yearly + 无 expiresAt + 有 startsAt）按 lifetime 档下发能力
+    const isLegacyAges =
+      planId === 'yearly' && expiresAt === null && startsAt !== null;
+    return {
+      isExpired: false,
+      level: isLegacyAges ? 'lifetime' : planId,
+      remainingDays: Math.ceil((resolvedExpiry.getTime() - now) / DAY_MS),
+    };
+  }
+
   return { isExpired: true, level: 'free', remainingDays: 0 };
 };
 
-const formatDate = (value) => (value ? value.toISOString().replace('T', ' ').slice(0, 19) : '—');
+const formatDate = (value) =>
+  value ? value.toISOString().replace('T', ' ').slice(0, 19) : '—';
 
 const printStatus = async () => {
   const now = Date.now();
@@ -234,7 +252,9 @@ const printStatus = async () => {
   });
 
   if (profiles.length === 0) {
-    console.log('未找到会员档案。若门店确实未开通过会员，这属于正常情况（无档案 = 免费账号）。');
+    console.log(
+      '未找到会员档案。若门店确实未开通过会员，这属于正常情况（无档案 = 免费账号）。',
+    );
     return;
   }
 
@@ -258,12 +278,16 @@ const printStatus = async () => {
 
   console.table(rows);
 
-  const expiredCount = rows.filter((row) => row.已过期降级.startsWith('是')).length;
+  const expiredCount = rows.filter((row) =>
+    row.已过期降级.startsWith('是'),
+  ).length;
   console.log(
     `\n共 ${rows.length} 个门店，其中 ${expiredCount} 个处于「到期降级」态` +
       '（C 端停新单 / 追加点单禁用 / 手动录单日限 5 单 / 空间同时开台 ≤ 1）。',
   );
-  console.log('「从未开通」的门店显示 套餐=— 且 已过期降级=否，不受任何到期限制。\n');
+  console.log(
+    '「从未开通」的门店显示 套餐=— 且 已过期降级=否，不受任何到期限制。\n',
+  );
 };
 
 /** 直接写 SQL；时间点在 Node 侧算好再传入，避免库端 interval 拼接的类型推断问题 */
@@ -351,9 +375,13 @@ const applyAction = async (action) => {
 
   console.log('────────────────────────────────────────────────────────');
   console.log('清除该门店的会员降级态缓存（改库不会自动失效，需手动清）：');
-  console.log('  redis-cli --scan --pattern "profit:platform-membership:downgrade-state:store:'
-    + `${storeId}" | xargs -r redis-cli del`);
-  console.log('（走 App 内续费下单会自动失效；直接改库则需手动清，否则最多延迟 60 秒生效）');
+  console.log(
+    '  redis-cli --scan --pattern "profit:platform-membership:downgrade-state:store:' +
+      `${storeId}" | xargs -r redis-cli del`,
+  );
+  console.log(
+    '（走 App 内续费下单会自动失效；直接改库则需手动清，否则最多延迟 60 秒生效）',
+  );
   console.log('────────────────────────────────────────────────────────');
   console.log('接下来请手动验证（前端有缓存，务必刷新）：');
   console.log('  1. 刷新 purelyProfit（B 端）：首页横幅 / 追加点单 / 空间开台');
@@ -362,8 +390,12 @@ const applyAction = async (action) => {
   console.log('     · 新建会话后加购 → 应弹「暂时无法下单」引导弹窗');
   console.log('');
   console.log('清空手动录单计数（Redis，便于反复测试），执行：');
-  console.log(`  redis-cli --scan --pattern "membership:manual-entry-quota:${storeId}:*" | xargs -r redis-cli del`);
-  console.log('（或用 --status 查看当前计数所在自然日；key 按上海时区自然日分片）');
+  console.log(
+    `  redis-cli --scan --pattern "membership:manual-entry-quota:${storeId}:*" | xargs -r redis-cli del`,
+  );
+  console.log(
+    '（或用 --status 查看当前计数所在自然日；key 按上海时区自然日分片）',
+  );
   console.log('────────────────────────────────────────────────────────\n');
 };
 
@@ -436,7 +468,9 @@ async function main() {
 
 main()
   .catch((error) => {
-    console.error(`\n❌ ${error instanceof Error ? error.message : String(error)}\n`);
+    console.error(
+      `\n❌ ${error instanceof Error ? error.message : String(error)}\n`,
+    );
     process.exitCode = 1;
   })
   .finally(async () => {

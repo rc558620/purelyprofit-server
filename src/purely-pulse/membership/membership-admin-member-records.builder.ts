@@ -6,6 +6,7 @@ import {
   resolveAdminMemberDisplayName,
   resolveAdminMemberPhone,
 } from './membership-admin-query.helper';
+import { resolvePulsePlanDisplayName } from './membership.constants';
 import type { MemberRecordRow } from './membership-admin-member-records.types';
 
 /**
@@ -73,7 +74,7 @@ export async function buildMemberRecordItems(
       memberId: String(row.storeId),
       memberName: store ? resolveAdminMemberDisplayName(store) : '',
       memberPhone: store ? resolveAdminMemberPhone(store) : '',
-      planName,
+      planName: resolvePulsePlanDisplayName(row.planId, planName),
       amountDisplay: row.amountDisplay,
       pointsAwarded: row.pointsAwarded,
       channel: row.channel,

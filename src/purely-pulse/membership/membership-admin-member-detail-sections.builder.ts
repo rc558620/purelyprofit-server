@@ -6,7 +6,10 @@ import {
   formatAdminMemberFenDisplay,
   formatAdminMemberFenDisplayOrNull,
 } from './membership-admin-money.utils';
-import { PURCHASE_BONUS_POINTS } from './membership.constants';
+import {
+  PURCHASE_BONUS_POINTS,
+  resolvePulsePlanDisplayName,
+} from './membership.constants';
 import type {
   PulseAdminMembershipOrderRecord,
   PulseAdminRenewalPriceAdjustRecord,
@@ -55,7 +58,7 @@ export function buildRechargeHistoryItems(
 ): PulseRechargeRecordDto[] {
   return rechargeOrders.map((order) => ({
     id: String(order.id),
-    planName: order.planName,
+    planName: resolvePulsePlanDisplayName(order.planId, order.planName),
     amount: Money.fromDbCents(order.amount).toDbCents(),
     amountDisplay: formatAdminMemberFenDisplay(order.amount),
     pointsAwarded: PURCHASE_BONUS_POINTS[order.planId] ?? 0,
@@ -70,7 +73,7 @@ export function buildAdminGrantHistoryItems(
 ): PulseRechargeRecordDto[] {
   return adminGrantOrders.map((order) => ({
     id: String(order.id),
-    planName: order.planName,
+    planName: resolvePulsePlanDisplayName(order.planId, order.planName),
     amount: Money.fromDbCents(order.amount).toDbCents(),
     amountDisplay:
       order.paymentChannel === 'gift'
@@ -95,7 +98,7 @@ export function buildRenewalPriceAdjustHistoryItems(
   return renewalPriceAdjustments.map((audit) => ({
     id: String(audit.id),
     planId: audit.planId,
-    planName: audit.planName,
+    planName: resolvePulsePlanDisplayName(audit.planId, audit.planName),
     // 缺列（旧数据 / mock 残行）时值为 undefined，必须保持 null 而不是 NaN
     oldPriceDisplay: formatAdminMemberFenDisplayOrNull(audit.oldPrice),
     newPriceDisplay: formatAdminMemberFenDisplayOrNull(audit.newPrice),
@@ -165,7 +168,7 @@ function buildLockedPriceItem(
  * 「有议定价」时下发，供管理端快照展示「加价 ¥100 = ¥498」。
  *
  * ⚠️ 必须走 resolveRenewalPriceFen 而不是手抄公式：子账号加价只对
- * 年 / 永久档位生效，月 / 季带上它就会显示一个客户永远付不到的价格。
+ * 年 / AGES会员档位生效，月 / 季带上它就会显示一个客户永远付不到的价格。
  */
 function buildLockedPriceRenewalDisplay(
   item: LockedPriceSnapshot,

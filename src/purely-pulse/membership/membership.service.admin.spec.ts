@@ -1148,7 +1148,7 @@ describe('PulseMembershipService admin', () => {
         storeId: 18,
         currentPlanId: null,
         // 降级为免费时把原档位转存下来：currentPlanId 被清空后，续费页只能靠它
-        // 判断原档位，否则永久会员会丢掉 AGES 续费入口
+        // 判断原档位，否则AGES会员会丢掉 AGES 续费入口
         previousPlanId: 'quarterly',
         // 降级为免费也保留 startsAt，标记档案已被显式管理，防止订单重建逻辑恢复付费会员
         startsAt: expect.any(Date),
@@ -1266,7 +1266,7 @@ describe('PulseMembershipService admin', () => {
     context.prismaService.storePartner.findFirst.mockResolvedValue(null);
     context.platformMembershipService.getPlanConfig.mockResolvedValue({
       id: 'lifetime',
-      name: '永久会员',
+      name: 'AGES会员',
       price: 39800,
       originalPrice: null,
       durationMonths: null,

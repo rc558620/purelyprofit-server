@@ -59,7 +59,7 @@ describe('PulseMembershipSettingsService', () => {
     },
     {
       planId: 'lifetime',
-      planName: '永久会员',
+      planName: 'AGES会员',
       price: 39800,
       validDays: 730,
       updatedAt: new Date('2026-05-21T00:00:03.000Z'),
@@ -130,7 +130,7 @@ describe('PulseMembershipSettingsService', () => {
           default:
             return {
               planId: 'lifetime',
-              planName: '永久会员',
+              planName: 'AGES会员',
               price: 39800,
               validDays: 730,
               updatedAt: new Date('2026-05-21T00:00:03.000Z'),
@@ -154,6 +154,36 @@ describe('PulseMembershipSettingsService', () => {
     expect(prismaService.membershipPlanSetting.upsert).not.toHaveBeenCalledWith(
       expect.objectContaining({
         where: { planId: 'monthly' },
+      }),
+    );
+  });
+
+  it('补齐缺失套餐时年度会员默认有效期与商家端一致（365 天）', async () => {
+    prismaService.membershipPlanSetting.findMany
+      .mockResolvedValueOnce([allPlanSettings[0]])
+      .mockResolvedValueOnce(allPlanSettings);
+    prismaService.membershipPlanSetting.upsert.mockImplementation(
+      ({
+        where,
+        create,
+      }: {
+        where: { planId: string };
+        create: Record<string, unknown>;
+      }) => ({
+        planId: where.planId,
+        planName: typeof create.planName === 'string' ? create.planName : '',
+        price: Number(create.price ?? 0),
+        validDays: (create.validDays as number | null | undefined) ?? null,
+        updatedAt: new Date('2026-05-21T00:00:00.000Z'),
+      }),
+    );
+
+    await service.getSettings(developerUser);
+
+    expect(prismaService.membershipPlanSetting.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { planId: 'yearly' },
+        create: expect.objectContaining({ validDays: 365 }),
       }),
     );
   });
@@ -220,10 +250,10 @@ describe('PulseMembershipSettingsService', () => {
     });
   });
 
-  it('updateLifetime 会更新永久会员价格和有效期', async () => {
+  it('updateLifetime 会更新AGES会员价格和有效期', async () => {
     prismaService.membershipPlanSetting.upsert.mockResolvedValue({
       planId: 'lifetime',
-      planName: '永久会员',
+      planName: 'AGES会员',
       price: 58800,
       validDays: 7200,
       updatedAt: new Date('2026-05-22T08:00:00.000Z'),
@@ -236,7 +266,7 @@ describe('PulseMembershipSettingsService', () => {
       }),
     ).resolves.toEqual({
       planId: 'lifetime',
-      planName: '永久会员',
+      planName: 'AGES会员',
       price: 58800,
       priceDisplay: '588',
       validDays: 7200,
@@ -247,7 +277,7 @@ describe('PulseMembershipSettingsService', () => {
   it('updateLifetime 支持只更新价格不改有效期', async () => {
     prismaService.membershipPlanSetting.upsert.mockResolvedValue({
       planId: 'lifetime',
-      planName: '永久会员',
+      planName: 'AGES会员',
       price: 49800,
       validDays: 730,
       updatedAt: new Date('2026-05-22T08:00:00.000Z'),
@@ -259,7 +289,7 @@ describe('PulseMembershipSettingsService', () => {
       }),
     ).resolves.toEqual({
       planId: 'lifetime',
-      planName: '永久会员',
+      planName: 'AGES会员',
       price: 49800,
       priceDisplay: '498',
       validDays: 730,

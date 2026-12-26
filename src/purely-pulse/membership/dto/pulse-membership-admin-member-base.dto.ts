@@ -60,7 +60,7 @@ export class PulseMemberBaseDto {
     enum: PULSE_MEMBER_LEVEL_VALUES,
     example: 'annual',
     description:
-      '会员等级：free=免费 / monthly=月卡 / quarterly=季卡 / annual=年卡 / lifetime=永久',
+      '会员等级：free=免费 / monthly=月卡 / quarterly=季卡 / annual=年卡 / lifetime=AGES会员',
   })
   @IsIn(PULSE_MEMBER_LEVEL_VALUES)
   level: PulseMemberLevelValue;
@@ -111,7 +111,7 @@ export class PulseMemberBaseDto {
   @ApiPropertyOptional({
     example: 1747209600000,
     description:
-      '会员到期时间戳（ms），按套餐有效天数推导（永久会员为配置的 730 天到期时间，对齐前端 membershipExpiry）',
+      '会员到期时间戳（ms），按套餐有效天数推导（AGES会员为配置的 730 天到期时间，对齐前端 membershipExpiry）',
   })
   @IsOptional()
   @IsInt()

@@ -263,10 +263,9 @@ export class StoreMembershipLockedPriceService {
 
     return {
       level: bonusSnapshot.level,
-      // 到期后 bonusSnapshot.level 会回落成 'free'，续费保护必须用档案里的原档位
-      renewalLevel: bonusSnapshot.featureOwned
-        ? bonusSnapshot.previousLevel
-        : bonusSnapshot.level,
+      // 待续费档位取档案里保留的原档位（到期不回落）：未开通子账号时它只用于
+      // 判断是否保留永久卡，开通子账号时用于锁定只展示当前档位，两者同一口径
+      renewalLevel: bonusSnapshot.previousLevel,
       subAccountEnabled: bonusSnapshot.enabled,
       subAccountFeatureOwned: bonusSnapshot.featureOwned,
       // 到期后配额被归零（能力已收回），但续费卡仍需说明「包含 x 个子账号」，

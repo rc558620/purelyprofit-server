@@ -1,9 +1,11 @@
 import type { PlatformMembershipProfileResponseDto } from './dto/platform-membership-response.dto';
 import {
+  isLegacyLifetimeProfile,
   isMembershipDowngraded,
   isMembershipProfileActive,
   resolveMembershipExpiry,
 } from './membership-expiry.utils';
+import { LIFETIME_PLAN_DISPLAY_NAME } from './platform-membership.constants';
 import { buildMembershipCapabilitiesSnapshot } from './platform-membership-access.shared';
 import type {
   StoreMembershipProfileRecord,
@@ -44,15 +46,17 @@ export function buildMembershipInfo(
 ): PlatformMembershipProfileResponseDto['memberInfo'] {
   const expiredAt =
     resolveMembershipExpiry(profile).expiresAt?.getTime() ?? null;
-  const isLegacyLifetimeMembership =
-    profile.currentPlanId === 'yearly' && profile.expiresAt === null;
+  const isLegacyLifetimeMembership = isLegacyLifetimeProfile(profile);
   const isActive = isMembershipProfileActive(profile);
 
   return {
     isActive,
     isExpired: isMembershipDowngraded(profile),
     planId: isActive ? profile.currentPlanId : null,
-    ...(isLegacyLifetimeMembership ? { displayPlanName: 'ages会员' } : {}),
+    // 历史 AGES 档展示名统一为「AGES会员」
+    ...(isLegacyLifetimeMembership
+      ? { displayPlanName: LIFETIME_PLAN_DISPLAY_NAME }
+      : {}),
     expiredAt,
     inviteCode,
     totalPoints: profile.totalPoints,

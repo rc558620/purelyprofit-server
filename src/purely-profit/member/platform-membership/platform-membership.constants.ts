@@ -129,6 +129,14 @@ export const PLAN_LEVEL_RANK: Record<PlatformMembershipPlanId, number> = {
   lifetime: 4,
 };
 
+/**
+ * 永久会员（lifetime）在展示层的统一名称。
+ *
+ * 商家端 purelyProfit 与运营后台 purelyPulse 统一展示「AGES会员」；
+ * 历史称谓「永久会员」仅作为数据库 / 历史快照里的旧值兼容，不再直接透出。
+ */
+export const LIFETIME_PLAN_DISPLAY_NAME = 'AGES会员';
+
 export const PLATFORM_MEMBERSHIP_PLAN_ORDER: PlatformMembershipPlanId[] = [
   'monthly',
   'quarterly',
@@ -170,7 +178,7 @@ export const DEFAULT_MEMBERSHIP_PLAN_SETTINGS: Record<
   },
   lifetime: {
     planId: 'lifetime',
-    planName: '永久会员',
+    planName: LIFETIME_PLAN_DISPLAY_NAME,
     price: 39800,
     originalPrice: null,
     durationMonths: null,

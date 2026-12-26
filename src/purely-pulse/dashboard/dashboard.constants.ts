@@ -62,7 +62,7 @@ export const ONLINE_TREND_HOURS = 10;
 export const REVENUE_MONTHLY_LABEL = '月卡会员';
 export const REVENUE_QUARTERLY_LABEL = '季度会员';
 export const REVENUE_YEARLY_LABEL = '年卡会员';
-export const REVENUE_LIFETIME_LABEL = '永久会员';
+export const REVENUE_LIFETIME_LABEL = 'AGES会员';
 export const REVENUE_FALLBACK_LABEL = '其他充值';
 
 export const REVENUE_TYPE_LABELS = [

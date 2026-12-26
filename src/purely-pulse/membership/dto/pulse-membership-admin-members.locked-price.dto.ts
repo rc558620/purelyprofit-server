@@ -57,7 +57,7 @@ export class PulseAdminMemberLockedPriceDto {
     description:
       '该档位议定的基础价（元，已格式化，入库原值）。null 表示未议定。' +
       '实际定价基数为 max(当前配置价, 议定价)，因此它低于配置价时不再生效；' +
-      '年 / 永久档位的子账号加价仍然叠加',
+      '年 / AGES会员档位的子账号加价仍然叠加',
     nullable: true,
   })
   @IsOptional()

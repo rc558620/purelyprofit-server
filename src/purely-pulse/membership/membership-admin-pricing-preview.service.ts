@@ -78,7 +78,7 @@ export class PulseMembershipAdminPricingPreviewService {
 
     // 子账号加价：本次输入优先；没填就沿用已录入的值，
     // 这样运营一打开弹窗就能看到「这家店现在的真实续费价」。
-    // 只对年 / 永久档位生效：月 / 季开不了子账号，忽略输入与快照残留
+    // 只对年 / AGES会员档位生效：月 / 季开不了子账号，忽略输入与快照残留
     const subAccountAmount = isSubAccountPricingPlan(targetPlanId)
       ? (resolveAmountFen(params.subAccountAmountDisplay) ??
         snapshots.subAccountAmounts.get(targetPlanId) ??

@@ -143,7 +143,7 @@ export async function createPulseMembershipServiceTestingContext(): Promise<Puls
     },
     {
       planId: 'lifetime',
-      planName: '永久会员',
+      planName: 'AGES会员',
       price: 59800,
       originalPrice: null,
       durationMonths: null,

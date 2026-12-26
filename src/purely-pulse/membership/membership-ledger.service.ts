@@ -91,8 +91,8 @@ export class PulseMembershipLedgerService {
           where: { store: adminWhere },
           _sum: { totalPoints: true, availablePoints: true },
         }),
-        // 与 resolveMembershipLevel 同口径：覆盖永久会员 / 历史 AGES / 推导到期，
-        // 不能只按 expiresAt 实列判断，否则真永久会员会被误报为「无活跃会员」
+        // 与 resolveMembershipLevel 同口径：覆盖AGES会员（730 天） / 历史 AGES / 推导到期，
+        // 不能只按 expiresAt 实列判断，否则未显式写入 expiresAt 的AGES会员会被误报为「无活跃会员」
         this.prisma.storeMembershipProfile.findMany({
           where: { store: adminWhere },
           select: {

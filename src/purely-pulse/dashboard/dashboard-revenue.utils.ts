@@ -44,7 +44,7 @@ export function mapRevenuePlanLabel(
   if (planId === 'yearly' || planId === 'annual') {
     return REVENUE_YEARLY_LABEL;
   }
-  if (planId === 'lifetime') {
+  if (planId === 'lifetime' || planId === 'ages' || planId === 'permanent') {
     return REVENUE_LIFETIME_LABEL;
   }
   if (planName?.includes('月')) {
@@ -56,7 +56,11 @@ export function mapRevenuePlanLabel(
   if (planName?.includes('年')) {
     return REVENUE_YEARLY_LABEL;
   }
-  if (planName?.includes('永久') || planName?.includes('终身')) {
+  if (
+    planName?.includes('永久') ||
+    planName?.includes('终身') ||
+    planName?.toUpperCase().includes('AGES')
+  ) {
     return REVENUE_LIFETIME_LABEL;
   }
 

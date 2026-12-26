@@ -3,6 +3,7 @@ import type { PlatformMembershipPlanId } from './dto/platform-membership-query.d
 import { createHash } from 'node:crypto';
 import {
   DEFAULT_MEMBERSHIP_PLAN_SETTINGS,
+  LIFETIME_PLAN_DISPLAY_NAME,
   PLAN_LEVEL_RANK,
   PLAN_RECOMMEND_CONFIG,
   PLATFORM_MEMBERSHIP_PLAN_ORDER,
@@ -140,6 +141,9 @@ export function toPlanConfig(
 ): MembershipPlanConfig {
   const planId = setting.planId as PlatformMembershipPlanId;
   const recommendConfig = PLAN_RECOMMEND_CONFIG[planId];
+  // 历史 DB 行可能仍存着「永久会员」；展示层统一输出 AGES会员，避免旧名称透出
+  const planName =
+    planId === 'lifetime' ? LIFETIME_PLAN_DISPLAY_NAME : setting.planName;
 
   if (setting.durationMonths !== null && setting.durationMonths > 0) {
     // 无划线价配置时回落到实付价，此时差额为 0、不产生角标
@@ -148,7 +152,7 @@ export function toPlanConfig(
 
     return {
       id: planId,
-      name: setting.planName,
+      name: planName,
       price: setting.price,
       originalPrice,
       durationMonths: setting.durationMonths,
@@ -164,7 +168,7 @@ export function toPlanConfig(
 
     return {
       id: planId,
-      name: setting.planName,
+      name: planName,
       price: setting.price,
       originalPrice: setting.originalPrice,
       durationMonths: setting.durationMonths,

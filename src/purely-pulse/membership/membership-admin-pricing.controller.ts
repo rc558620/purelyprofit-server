@@ -68,7 +68,7 @@ export class PulseMembershipAdminPricingController {
   @ApiOperation({ summary: 'Pulse 读取会员各档位续费价现状' })
   @ApiOkResponse({
     description:
-      '供「调整续费价格」弹窗使用：返回月 / 季 / 年 / 永久四个档位当前的配置价、' +
+      '供「调整续费价格」弹窗使用：返回月 / 季 / 年 / AGES会员四个档位当前的配置价、' +
       '是否已覆盖、子账号加价与最终续费价。金额一律由后端算好并以展示字符串下发。',
     type: PulseAdminRenewalPriceResponseDto,
   })

@@ -32,7 +32,7 @@ const PLAN_SETTINGS = [
   },
   {
     planId: 'lifetime',
-    planName: '永久会员',
+    planName: 'AGES会员',
     price: 59800,
     originalPrice: null,
     durationMonths: null,
@@ -231,7 +231,7 @@ describe('PulseMembershipAdminPricingPreviewService', () => {
     expect(result.renewalPriceDisplay).toBe('398');
   });
 
-  it('永久档位同样按「配置价 + 子账号加价」', async () => {
+  it('AGES会员档位同样按「配置价 + 子账号加价」', async () => {
     stubSnapshots({
       subAccountAmounts: new Map([['lifetime', 10000]]),
     });

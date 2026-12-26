@@ -16,6 +16,7 @@ import { resolveEffectivePlanId } from './membership-plan-resolver';
 import {
   buildPlanExpiryAt,
   ensureMembershipPlanDurationsFresh,
+  isLegacyLifetimeProfile,
   resolveMembershipExpiry,
 } from './membership-expiry.utils';
 import { StoreSubAccountService } from './store-sub-account.service';
@@ -251,8 +252,7 @@ export class PlatformMembershipActivationService {
     // 后写入的会把先写入的扣减整体覆盖（丢更新），最终余额比实际多。
     const pointsDelta = bonusPoints - params.actualPointsUsed;
 
-    const isLegacyLifetimeMembership =
-      profile.currentPlanId === 'yearly' && profile.expiresAt === null;
+    const isLegacyLifetimeMembership = isLegacyLifetimeProfile(profile);
     const currentExpiryMs =
       resolveMembershipExpiry(profile).expiresAt?.getTime() ?? 0;
     const baseMs =

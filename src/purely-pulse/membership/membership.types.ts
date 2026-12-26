@@ -36,11 +36,11 @@ export interface PulseAdminMembershipProfileRecord {
   /**
    * 降级到免费时保留的原档位（此时 `currentPlanId` 已清空）。
    *
-   * 续费必须按原档位续（AGES 续 AGES），缺少本字段会让永久会员被设为免费后
+   * 续费必须按原档位续（AGES 续 AGES），缺少本字段会让AGES会员被设为免费后
    * 回落成 'free'，续费页只剩年度卡。
    */
   previousPlanId?: PulseMembershipPlanId | null;
-  /** 档案首次写入时间；非空表示档案已被显式管理，用于兼容历史永久会员判定 */
+  /** 档案首次写入时间；非空表示档案已被显式管理，用于兼容历史AGES会员判定 */
   startsAt?: Date | null;
   expiresAt: Date | null;
   totalPoints: number;
@@ -197,7 +197,7 @@ export interface PulseAdminMembershipMutationInput {
    * 本次设置的「期数」（管理端弹窗的 × 1 / × 2 / × 3 / × 6 / × 12）。
    *
    * 时长与新客额度都按它叠加：年度 × 2 = 730 天、300 × 2 = 600 位新客。
-   * 永久会员没有「期」的概念，固定 1 期；不传 / 非法值按 1 期处理。
+   * AGES会员按整档 730 天一次写入、不提供多期叠加，固定 1 期；不传 / 非法值按 1 期处理。
    */
   multiplier?: number;
   /**

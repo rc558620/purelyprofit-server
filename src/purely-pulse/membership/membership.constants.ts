@@ -1,4 +1,5 @@
 import { PLATFORM_MEMBERSHIP_PLAN_IDS } from '../../purely-profit/member/platform-membership/dto/platform-membership-query.dto';
+import { LIFETIME_PLAN_DISPLAY_NAME } from '../../purely-profit/member/platform-membership/platform-membership.constants';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -28,3 +29,25 @@ export const PURCHASE_BONUS_POINTS: Record<
   yearly: 1500,
   lifetime: 0,
 };
+
+/**
+ * 运营后台（purelyPulse）的档位展示名：lifetime 统一展示「AGES会员」。
+ *
+ * 历史订单 / 日志快照里可能仍存着「永久会员」「ages会员」等旧称，读取时统一归一，
+ * 避免旧名称在会员详情、记录列表里透出。
+ */
+export function resolvePulsePlanDisplayName(
+  planId: string | null | undefined,
+  planName?: string | null,
+): string {
+  const trimmedName = typeof planName === 'string' ? planName.trim() : '';
+  if (
+    planId === 'lifetime' ||
+    trimmedName.includes('永久') ||
+    trimmedName.toUpperCase().includes('AGES')
+  ) {
+    return LIFETIME_PLAN_DISPLAY_NAME;
+  }
+
+  return trimmedName;
+}

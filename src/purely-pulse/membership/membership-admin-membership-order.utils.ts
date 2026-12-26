@@ -56,7 +56,7 @@ export function resolveAdminMembershipOrderAmount(params: {
 /**
  * 构建管理端「设置会员等级」的成交价快照参数（不含事务执行器）。
  *
- * 仅对年 / 永久档位写入子账号分量；未录入字段 / 数量为 0 都不写，避免污染快照。
+ * 仅对年 / AGES会员档位写入子账号分量；未录入字段 / 数量为 0 都不写，避免污染快照。
  * 价格解析不出（缺失 / 非法）时返回 null，表示本次不落成交价快照。
  */
 export function buildDealPriceSnapshot(params: {
@@ -77,7 +77,7 @@ export function buildDealPriceSnapshot(params: {
     return null;
   }
 
-  // 子账号分量只对年 / 永久档位有意义：月 / 季开不了子账号，
+  // 子账号分量只对年 / AGES会员档位有意义：月 / 季开不了子账号，
   // 即便请求里带了这两个字段也不得写入，避免污染快照
   const subAccountAllowed = isSubAccountPricingPlan(params.planId);
   const snapshot: {

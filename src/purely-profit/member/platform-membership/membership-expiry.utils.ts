@@ -24,10 +24,10 @@ export type MembershipDowngradeProfile = MembershipExpiryProfile &
 /**
  * 到期时间的来源。
  *
- * 必须区分来源而不是只给一个 `Date | null`：
- * 「永不过期」与「算不出到期时间」都表现为 `null`，但前者要放行、
- * 后者是脏数据要告警，混在一起就会把数据缺失当成永不过期（或反过来
- * 当成已到期），两种误判方向都曾真实发生过。
+ * 所有档位（含永久会员 / 历史 AGES）都按同一口径推导到期时间，不存在「永不过期」：
+ * - `explicit`：档案显式写入了 `expiresAt`——正常路径；
+ * - `derived`：`expiresAt` 缺失，按 `startsAt + 套餐有效天数` 推导（永久 / 历史 AGES 为 730 天）；
+ * - `none`：算不出到期时间（`expiresAt` 与 `startsAt` 都没有）——脏数据，按无法证明有效处理。
  */
 export type MembershipExpirySource =
   /** 档案显式写入了 `expiresAt`——正常路径 */
@@ -194,9 +194,10 @@ export function resolvePlanValidDays(
 }
 
 /**
- * 到期推导使用的天数：历史 AGES 固定 730 天，其余按套餐配置。
+ * 到期推导使用的天数。
  *
- * 历史 AGES 落库为 `yearly + expiresAt=null`，不能套用 `yearly` 的 365 天。
+ * `yearly` 且缺失 `expiresAt` 的档案按历史 AGES 处理，固定 730 天
+ * （不能套用年度会员自己的 365 天）；其余档位按套餐配置，永久会员默认 730 天。
  */
 export function resolveDerivedPlanValidDays(
   planId: PlatformMembershipPlanId | null,
@@ -254,7 +255,7 @@ export function resolveMembershipExpiry(
   // ⚠️ 推导必须有 `startsAt` 这一事实锚点。用 `Date.now()` 当基准会让算出的
   // 到期时间恒在未来，等价于「永不过期」，且每次调用结果都不同（不可缓存、
   // 不可复现）——曾因此让 `yearly + 无 startsAt + 无 expiresAt` 的残缺档案
-  // 变成静默的永久会员。推不出来就诚实地返回 `none`。
+  // 静默变成长期有效的会员。推不出来就诚实地返回 `none`。
   if (!source.startsAt) {
     return { expiresAt: null, source: 'none' };
   }

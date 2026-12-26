@@ -9,6 +9,7 @@ import {
   DEFAULT_MEMBERSHIP_PLAN_SETTINGS,
   MEMBERSHIP_SETTING_PLAN_ORDER,
 } from './membership-settings.constants';
+import { LIFETIME_PLAN_DISPLAY_NAME } from '../../purely-profit/member/platform-membership/platform-membership.constants';
 import {
   applyMembershipPlanDurations,
   ensureMembershipPlanDurationsFresh,
@@ -111,7 +112,11 @@ export class PulseMembershipSettingsProfileService {
   ): MembershipPlanSettingItemDto {
     return {
       planId: setting.planId,
-      planName: setting.planName,
+      // 历史 DB 行可能仍存着旧名称「永久会员」，展示层统一输出 AGES会员
+      planName:
+        setting.planId === 'lifetime'
+          ? LIFETIME_PLAN_DISPLAY_NAME
+          : setting.planName,
       price: setting.price,
       priceDisplay: String(setting.price / 100),
       validDays: setting.validDays,

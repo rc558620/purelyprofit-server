@@ -8,7 +8,7 @@ import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.
  * 管理端设置会员等级的档位落盘规则：「只升不降」。
  *
  * 这是为了防止一个死局：开了子账号的门店一旦被降到月度 / 季度，续费页会因为
- * `resolveVisibleRenewalPlanIds` 只下发年度 / 永久卡，而按月度下单又会被
+ * `resolveVisibleRenewalPlanIds` 只下发年度 / AGES会员卡，而按月度下单又会被
  * `assertRenewalPlanAllowed` 以 409 拒绝——客户既升不上去，也续不了当期。
  * 因此所选档位低于当前档位时默认只追加时长、保持档位，真要降档必须显式确认。
  */
@@ -518,7 +518,7 @@ describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLeve
  * 新客额度赠送口径：按**所选档位** × **期数**叠加。
  *
  * 两处历史 bug 的回归防线：
- * ① 按落地档位（nextPlanId）发放——永久会员选月度会被「只升不降」抬回永久，送成 300；
+ * ① 按落地档位（nextPlanId）发放——AGES会员选月度会被「只升不降」抬回AGES会员，送成 300；
  * ② 忽略期数——年度 × 2 只送 300，而弹窗与时长都按 730 天 / 600 位承诺。
  */
 describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLevel 的新客额度赠送', () => {
@@ -711,7 +711,7 @@ describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLeve
     );
   });
 
-  it('永久会员没有「期」的概念：即便传了期数也按 1 期赠送', async () => {
+  it('AGES会员按整档一次写入：即便传了期数也按 1 期赠送', async () => {
     await run({
       level: 'lifetime',
       membershipExpiry: '2099-12-31T00:00:00.000Z',
@@ -726,7 +726,7 @@ describe('PulseMembershipAdminMembershipMutationService.applyAdminMembershipLeve
     );
   });
 
-  it('被「只升不降」抬回原档：仍按所选档位赠送（永久会员选月度 = 50 位而非 300）', async () => {
+  it('被「只升不降」抬回原档：仍按所选档位赠送（AGES会员选月度 = 50 位而非 300）', async () => {
     stubProfile({
       currentPlanId: 'lifetime',
       expiresAt: new Date(Date.now() + 100 * 24 * 60 * 60 * 1000),

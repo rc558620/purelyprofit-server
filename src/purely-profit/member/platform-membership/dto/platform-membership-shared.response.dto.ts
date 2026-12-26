@@ -137,8 +137,9 @@ export class PlatformMembershipInfoDto {
   planId: (typeof PLATFORM_MEMBERSHIP_PLAN_IDS)[number] | 'developer' | null;
 
   @ApiPropertyOptional({
-    example: 'ages会员',
-    description: '面向前端展示的套餐名称，无特殊展示需求时为空',
+    example: 'AGES会员',
+    description:
+      '面向前端展示的套餐名称（lifetime 档统一返回 AGES会员），无特殊展示需求时为空',
   })
   @IsOptional()
   @IsString({ message: '展示套餐名称必须是字符串' })

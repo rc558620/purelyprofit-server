@@ -95,7 +95,7 @@ export class PulseMembershipAdminMembershipMutationService {
     // 追加多期时复核时长：时长由前端算好传入，额度却按 multiplier 叠加，
     // 两者一旦脱钩，直调接口可以「multiplier: 12 + 1 天」白拿 12 期新客额度
     if (nextExpiry !== null && targetPlanId !== null) {
-      // 与商家端同口径：永久会员 / 历史 AGES / 缺 expiresAt 时按推导到期时间起算
+      // 与商家端同口径：AGES会员 / 历史 AGES / 缺 expiresAt 时按推导到期时间起算
       const currentExpiry = resolveMembershipExpiry({
         currentPlanId: current.profile.currentPlanId,
         startsAt: current.profile.startsAt ?? null,
@@ -140,7 +140,7 @@ export class PulseMembershipAdminMembershipMutationService {
             storeId: memberId,
             currentPlanId: nextPlanId,
             // 降级为免费时转存原档位：currentPlanId 被清空后，续费页只能靠它
-            // 判断「原本买的是哪一档」，否则永久会员会丢掉 AGES 续费入口
+            // 判断「原本买的是哪一档」，否则AGES会员会丢掉 AGES 续费入口
             previousPlanId: nextPreviousPlanId,
             // startsAt 始终落盘：即使降级为免费也保留，表示档案已被显式管理，
             // 避免 /center 的订单重建逻辑（normalizeMembershipProfileFromPaidOrders）
@@ -160,8 +160,8 @@ export class PulseMembershipAdminMembershipMutationService {
 
         // 新用户额度：设置档位即按档位赠送（叠加）；降级为免费会员则清零。
         // ① 按**所选档位** targetPlanId 发放，与确认弹窗展示的「新用户额度 N 位新客」一致；
-        //    不能用 nextPlanId——「只升不降」把档位抬回原档时（如永久会员选月度、未确认降档），
-        //    nextPlanId 仍是永久，会按 300 位发放，而弹窗承诺的是月度的 50 位。
+        //    不能用 nextPlanId——「只升不降」把档位抬回原档时（如AGES会员选月度、未确认降档），
+        //    nextPlanId 仍是AGES会员，会按 300 位发放，而弹窗承诺的是月度的 50 位。
         // ② 按**期数**叠加：与追加时长同一口径，年度 × 2 加 730 天就该送 300 × 2 = 600 位。
         if (targetLevel === 'free') {
           // 清零是幂等的（写死 0），放在事务外也不会重复扣，但留在事务内
@@ -231,11 +231,11 @@ export class PulseMembershipAdminMembershipMutationService {
       // 订单一律按**所选档位**（targetPlanId）记账，「计入收入」不再受档位是否被抬回影响。
       //
       // 被「只升不降」抬回高档位时，档案仍是原档位、只是按所选档位追加时长，
-      // 但运营手上收到的就是所选档位的钱（永久会员选月度 = 收了一笔月卡的钱），
+      // 但运营手上收到的就是所选档位的钱（AGES会员选月度 = 收了一笔月卡的钱），
       // 因此这笔账同样可以计入营收，金额取所选档位的成交价 / 配置价。
       //
       // 若按 nextPlanId（被抬回的高档位）计，会变成「加 30 天却记成卖了一套
-      // 永久会员、营收 +398」——多出来的钱运营根本没收到。
+      // AGES会员、营收 +398」——多出来的钱运营根本没收到。
       const countAsIncome = dto.countAsIncome === true;
 
       // 落单失败不得回滚已完成的档位变更：档案、额度、子账号都已写库，

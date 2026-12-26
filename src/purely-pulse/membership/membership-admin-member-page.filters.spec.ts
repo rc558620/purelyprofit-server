@@ -12,7 +12,7 @@ import { resetMembershipPlanDurationsForTest } from '../../purely-profit/member/
  *
  * 这里不跑真实数据库，只固定「哪条口径进了 SQL」：
  * 状态表达式必须覆盖实列到期 / 推导到期（月 30 / 季 90 / 历史 AGES 730 / lifetime 730），
- * 且不再存在永不终期分支；到期推导的套餐天数取自 `resolveDerivedPlanValidDays`。
+ * 且不再存在永不过期分支；到期推导的套餐天数取自 `resolveDerivedPlanValidDays`。
  */
 /** 把 Prisma.sql 片段渲染成文本 + 参数，便于断言。 */
 const renderSql = (value: unknown): { text: string; values: unknown[] } => {

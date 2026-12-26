@@ -36,13 +36,13 @@ export class UpdateYearlyMembershipSettingDto extends UpdateMembershipPriceDto {
 export class UpdateLifetimeMembershipSettingDto extends UpdateMembershipPriceDto {
   @ApiProperty({
     example: 730,
-    description: '永久会员有效期天数，单位天',
+    description: 'AGES会员有效期天数，单位天',
     required: false,
   })
   @IsOptional()
   @Type(() => Number)
-  @IsInt({ message: '永久会员有效期必须是整数' })
-  @Min(1, { message: '永久会员有效期必须大于 0' })
+  @IsInt({ message: 'AGES会员有效期必须是整数' })
+  @Min(1, { message: 'AGES会员有效期必须大于 0' })
   validDays?: number;
 }
 
@@ -73,7 +73,7 @@ export class MembershipPlanSettingItemDto {
 
   @ApiProperty({
     example: 30,
-    description: '套餐有效天数，非永久会员时为空',
+    description: '套餐有效天数，非AGES会员时为空',
     nullable: true,
   })
   validDays: number | null;

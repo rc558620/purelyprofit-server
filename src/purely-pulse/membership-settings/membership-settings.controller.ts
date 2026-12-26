@@ -30,7 +30,7 @@ export class PulseMembershipSettingsController {
   @Get()
   @ApiOperation({ summary: '获取 Pulse 会员套餐配置' })
   @ApiOkResponse({
-    description: '返回月度、季度、年度、永久会员的当前配置',
+    description: '返回月度、季度、年度、AGES会员的当前配置',
     type: MembershipSettingsResponseDto,
   })
   getSettings(
@@ -79,9 +79,9 @@ export class PulseMembershipSettingsController {
   }
 
   @Patch('lifetime')
-  @ApiOperation({ summary: '更新永久会员价格与有效期' })
+  @ApiOperation({ summary: '更新AGES会员价格与有效期' })
   @ApiOkResponse({
-    description: '更新成功并返回最新永久会员配置',
+    description: '更新成功并返回最新AGES会员配置',
     type: MembershipPlanSettingItemDto,
   })
   updateLifetime(
