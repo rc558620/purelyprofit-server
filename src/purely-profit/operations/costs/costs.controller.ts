@@ -42,6 +42,7 @@ import {
   CostReportResponseDto,
   CostStatsResponseDto,
 } from './dto/costs-response.dto';
+import { runStreamingCsvReply } from '../../../shared/stream-export.utils';
 
 @ApiTags('Costs')
 @ApiBearerAuth()
@@ -91,13 +92,15 @@ export class CostsController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: CostReportQueryDto,
     @Res({ passthrough: true }) reply: { raw: ServerResponse },
-  ): Promise<CostReportResponseDto | typeof reply> {
+  ): Promise<CostReportResponseDto | void> {
     if (query.format === 'csv') {
       // 与 business-analysis B1 修复一致：强制置 export 走套餐门控，
       // 避免无 reportExportEnabled 权限的账号借 format=csv 绕过导出校验。
       query.export = true;
-      await this.costsService.streamReportCsv(reply.raw, user, query);
-      return reply;
+      await runStreamingCsvReply(reply, (raw) =>
+        this.costsService.streamReportCsv(raw, user, query),
+      );
+      return;
     }
     return this.costsService.getReport(user, query);
   }

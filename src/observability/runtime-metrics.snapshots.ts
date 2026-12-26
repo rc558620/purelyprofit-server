@@ -1,3 +1,7 @@
+import {
+  EVENT_LOOP_DELAY_RESOLUTION_MS,
+  readEventLoopMetrics,
+} from './event-loop-metrics';
 import { getHealthChecks } from './health-checks.state';
 import type { MetricsSnapshot } from './metrics-snapshot.protocol';
 import type { HealthSnapshot } from './observability.protocol';
@@ -26,6 +30,7 @@ function getProcessSnapshot(): HealthSnapshot['process'] {
   const memoryUsage = process.memoryUsage();
   const cpuUsage = process.cpuUsage(PROCESS_CPU_STARTED);
   const cpuUsedMs = (cpuUsage.user + cpuUsage.system) / 1000;
+  const eventLoop = readEventLoopMetrics();
 
   return {
     pid: process.pid,
@@ -39,6 +44,10 @@ function getProcessSnapshot(): HealthSnapshot['process'] {
     heapUsedMb: roundMetric(memoryUsage.heapUsed / 1024 / 1024),
     heapTotalMb: roundMetric(memoryUsage.heapTotal / 1024 / 1024),
     externalMb: roundMetric(memoryUsage.external / 1024 / 1024),
+    eventLoopDelayP95Ms: eventLoop.eventLoopDelayP95Ms,
+    eventLoopDelayMaxMs: eventLoop.eventLoopDelayMaxMs,
+    eventLoopDelayResolutionMs: EVENT_LOOP_DELAY_RESOLUTION_MS,
+    eventLoopUtilizationPercent: eventLoop.eventLoopUtilizationPercent,
   };
 }
 

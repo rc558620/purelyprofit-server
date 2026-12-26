@@ -125,7 +125,7 @@ async function main() {
         email: ownerEmail,
         password: hashedPassword,
         name: `老板${i + 1}`,
-        phone: ownerPhone,
+        wechatPhone: ownerPhone,
       },
       select: { id: true },
     });

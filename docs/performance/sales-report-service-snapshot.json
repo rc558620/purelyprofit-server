@@ -1,0 +1,130 @@
+{
+  "generatedAt": "2026-12-26T13:43:53.014Z",
+  "node": "v26.13.0",
+  "cases": [
+    {
+      "name": "1000-orders",
+      "orderCount": 1000,
+      "actualService": {
+        "medianMs": 8.400902,
+        "minMs": 6.16939,
+        "maxMs": 12.101155,
+        "medianCpuMs": 19.38,
+        "medianRssDeltaBytes": 0,
+        "medianHeapUsedDeltaBytes": 0
+      },
+      "legacyReference": {
+        "medianMs": 10.720414,
+        "minMs": 8.394415,
+        "maxMs": 16.858311,
+        "medianCpuMs": 18.475,
+        "medianRssDeltaBytes": 0,
+        "medianHeapUsedDeltaBytes": 0
+      },
+      "reductionPercent": 21.636403220995007,
+      "digestActual": "7e3de3c5428f794f",
+      "digestLegacy": "7e3de3c5428f794f",
+      "outputConsistent": true,
+      "memory": {
+        "actualRssDeltaBytes": 0,
+        "legacyRssDeltaBytes": 4096
+      },
+      "csvRenderMs": 14.286245,
+      "csvDigest": "f4e1a86cb825da97",
+      "csvBytes": 121473
+    },
+    {
+      "name": "5000-orders",
+      "orderCount": 5000,
+      "actualService": {
+        "medianMs": 26.047971,
+        "minMs": 21.599707,
+        "maxMs": 29.099347,
+        "medianCpuMs": 28.042,
+        "medianRssDeltaBytes": 0,
+        "medianHeapUsedDeltaBytes": 0
+      },
+      "legacyReference": {
+        "medianMs": 39.114911,
+        "minMs": 31.758587,
+        "maxMs": 46.316384,
+        "medianCpuMs": 40.819,
+        "medianRssDeltaBytes": 0,
+        "medianHeapUsedDeltaBytes": 0
+      },
+      "reductionPercent": 33.40654411817529,
+      "digestActual": "63bbd0b7af1238dc",
+      "digestLegacy": "63bbd0b7af1238dc",
+      "outputConsistent": true,
+      "memory": {
+        "actualRssDeltaBytes": 0,
+        "legacyRssDeltaBytes": 0
+      },
+      "csvRenderMs": 43.987805,
+      "csvDigest": "713e51c51c5d487d",
+      "csvBytes": 606651
+    },
+    {
+      "name": "10000-orders",
+      "orderCount": 10000,
+      "actualService": {
+        "medianMs": 44.162964,
+        "minMs": 39.507516,
+        "maxMs": 45.351433,
+        "medianCpuMs": 44.676,
+        "medianRssDeltaBytes": 0,
+        "medianHeapUsedDeltaBytes": 0
+      },
+      "legacyReference": {
+        "medianMs": 63.996027,
+        "minMs": 62.418454,
+        "maxMs": 71.222023,
+        "medianCpuMs": 67.25,
+        "medianRssDeltaBytes": 0,
+        "medianHeapUsedDeltaBytes": 0
+      },
+      "reductionPercent": 30.991084805936463,
+      "digestActual": "b18ca89c32ab0eb0",
+      "digestLegacy": "b18ca89c32ab0eb0",
+      "outputConsistent": true,
+      "memory": {
+        "actualRssDeltaBytes": 0,
+        "legacyRssDeltaBytes": 0
+      },
+      "csvRenderMs": 82.120759,
+      "csvDigest": "d78513b3bed63df5",
+      "csvBytes": 1214350
+    },
+    {
+      "name": "30000-orders",
+      "orderCount": 30000,
+      "actualService": {
+        "medianMs": 146.459266,
+        "minMs": 118.15204,
+        "maxMs": 163.021335,
+        "medianCpuMs": 145.326,
+        "medianRssDeltaBytes": 0,
+        "medianHeapUsedDeltaBytes": 0
+      },
+      "legacyReference": {
+        "medianMs": 201.498975,
+        "minMs": 195.745181,
+        "maxMs": 273.867624,
+        "medianCpuMs": 205.31,
+        "medianRssDeltaBytes": 0,
+        "medianHeapUsedDeltaBytes": 0
+      },
+      "reductionPercent": 27.31513100749023,
+      "digestActual": "67bdc45fb3250b77",
+      "digestLegacy": "67bdc45fb3250b77",
+      "outputConsistent": true,
+      "memory": {
+        "actualRssDeltaBytes": 94208,
+        "legacyRssDeltaBytes": 1392640
+      },
+      "csvRenderMs": 389.362927,
+      "csvDigest": "da407667bf8d0181",
+      "csvBytes": 3647014
+    }
+  ]
+}

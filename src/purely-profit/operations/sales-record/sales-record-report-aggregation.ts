@@ -13,6 +13,7 @@ import type { SalesDailyRowDto } from './dto/sales-record-response.dto';
 import {
   isSelfOrderDeductionRow,
   listVisibleSaleOrderItems,
+  type SalesRecordItemRow,
 } from './sales-record-item-aggregation';
 import { resolveReportProductName } from './sales-record-display-name.utils';
 import type { SalesRecordOrderAmounts } from './sales-record.domain';
@@ -27,6 +28,9 @@ export interface SalesReportAggregationRow {
   quantity: number;
   revenue: number;
 }
+
+/** 可见行最小形态：列表接口传 `{ item }`，金额域复用返回的 `SalesRecordItemRow` 也可直接传入 */
+type VisibleOrderItem = Pick<SalesRecordItemRow, 'item'>;
 
 function formatReportMonthDay(timestamp: number): string {
   return formatShanghaiDayLabel(timestamp);
@@ -48,16 +52,6 @@ function buildReportRowId(
   return `${dayStart}-${item.productId ?? `manual_${displayName}`}`;
 }
 
-function getReportRowDayStart(rowId: string): number {
-  // rowId 格式为 "${dayStart}-${...}"，dayStart 是毫秒时间戳（纯数字），
-  // 取第一个连字符之前的部分即可安全解析。
-  const separatorIndex = rowId.indexOf('-');
-  if (separatorIndex === -1) {
-    return 0;
-  }
-  return Number(rowId.slice(0, separatorIndex));
-}
-
 /**
  * 团购券订单台位费行的金额折损系数（0 < scale ≤ 1）。
  *
@@ -66,13 +60,13 @@ function getReportRowDayStart(rowId: string): number {
  * 出现「商品明细营业额合计 > 总营业额」的自相矛盾。
  */
 function resolveTableFeeRevenueScale(
-  order: SalesReportOrder,
   amounts: SalesRecordOrderAmounts | undefined,
+  visibleItems: ReadonlyArray<VisibleOrderItem>,
 ): number {
   const breakdown = amounts?.grouponVoucherBreakdown;
   if (!breakdown) return 1;
 
-  const rawTableFee = listVisibleSaleOrderItems(order).reduce(
+  const rawTableFee = visibleItems.reduce(
     (sum, { item }) =>
       TABLE_FEE_NAME_RE.test(item.productName)
         ? sum.add(Money.fromDbCents(item.salePrice).multiply(item.quantity))
@@ -87,28 +81,60 @@ function resolveTableFeeRevenueScale(
   return Math.min(1, adjusted.toDbCents() / rawTableFee.toDbCents());
 }
 
-export function aggregateReportRows(
-  orders: SalesReportOrder[],
-  amountsByOrderId: Map<number, SalesRecordOrderAmounts> = new Map(),
-): SalesDailyRowDto[] {
-  const rows = new Map<string, SalesReportAggregationRow>();
+/** 报表按天商品聚合累加器：支持订单逐笔喂入，便于报表/导出复用同一份可见行与金额 */
+export interface SalesReportRowsAccumulator {
+  addOrder(
+    order: SalesReportOrder,
+    amounts?: SalesRecordOrderAmounts,
+    visibleItems?: ReadonlyArray<VisibleOrderItem>,
+  ): void;
+  build(): SalesDailyRowDto[];
+}
 
-  for (const order of orders) {
+interface AggregationEntry {
+  row: SalesReportAggregationRow;
+  dayStart: number;
+  revenueCents: number;
+}
+
+export function createSalesReportRowsAccumulator(): SalesReportRowsAccumulator {
+  const rows = new Map<string, AggregationEntry>();
+  const dayMetaCache = new Map<
+    number,
+    { dateLabel: string; businessDate: string }
+  >();
+
+  const resolveDayMeta = (
+    dayStart: number,
+  ): { dateLabel: string; businessDate: string } => {
+    const cached = dayMetaCache.get(dayStart);
+    if (cached) return cached;
+    const meta = {
+      dateLabel: formatReportMonthDay(dayStart),
+      businessDate: formatShanghaiDateKey(dayStart),
+    };
+    dayMetaCache.set(dayStart, meta);
+    return meta;
+  };
+
+  const addOrder = (
+    order: SalesReportOrder,
+    amounts?: SalesRecordOrderAmounts,
+    visibleItemsInput?: ReadonlyArray<VisibleOrderItem>,
+  ): void => {
     // 已退款订单不计入（与汇总 / CSV 汇总 / 统计卡同口径）
-    if (order.refund) continue;
-    const tableFeeScale = resolveTableFeeRevenueScale(
-      order,
-      amountsByOrderId.get(Number(order.id)),
-    );
+    if (order.refund) return;
+    const visibleItems = visibleItemsInput ?? listVisibleSaleOrderItems(order);
+    const tableFeeScale = resolveTableFeeRevenueScale(amounts, visibleItems);
     const dayStart = getDayStart(order.date.getTime());
-    const dateLabel = formatReportMonthDay(dayStart);
+    const { dateLabel, businessDate } = resolveDayMeta(dayStart);
 
-    // 与列表 / CSV 导出同口径：listVisibleSaleOrderItems 已排除
-    // 预付款/续费抵扣行，并把自助下单已支付的原商品行收敛到唯一的抵扣行，
-    // 避免同一笔消费同时计入「商品行 + 抵扣行」导致件数与营业额重复。
-    for (const { item } of listVisibleSaleOrderItems(order)) {
+    // 与列表 / CSV 导出同口径：可见行已排除预付款/续费抵扣行，并把自助下单
+    // 已支付的原商品行收敛到唯一抵扣行，避免同一笔消费重复计入件数与营业额。
+    for (const { item } of visibleItems) {
+      const isSelfDeduction = isSelfOrderDeductionRow(item.productName);
       // 抵扣行保留完整名（「XX · 自助下单抵扣」），与 CSV 导出保持一致
-      const productName = isSelfOrderDeductionRow(item.productName)
+      const productName = isSelfDeduction
         ? item.productName
         : resolveReportProductName(order, item);
       const rowId = buildReportRowId(dayStart, item, productName);
@@ -116,61 +142,77 @@ export function aggregateReportRows(
       // 自助下单抵扣行落库为正数（占位冲减行），报表明细统一按负向冲减展示；
       // 历史/测试数据若已是负数也按绝对值归一，避免出现 +抵扣 导致明细与汇总不一致
       const rawRevenue = (
-        isSelfOrderDeductionRow(item.productName)
+        isSelfDeduction
           ? Money.fromDbCents(-Math.abs(Number(item.salePrice)))
           : Money.fromDbCents(item.salePrice)
       ).multiply(item.quantity);
-      // 团购券订单：台位费行按「券实际抵扣 + 超时」计收，与汇总同口径
-      const revenue = isTableFeeRow
-        ? rawRevenue.multiply(tableFeeScale).toOutputYuan()
-        : rawRevenue.toOutputYuan();
+      // 团购券订单：台位费行按「券实际抵扣 + 超时」计收，与汇总同口径；
+      // 行内累计统一用整数分，构建结果时再转元，避免逐行 Decimal 转换
+      const revenueCents =
+        isTableFeeRow && tableFeeScale !== 1
+          ? rawRevenue.multiply(tableFeeScale).toDbCents()
+          : rawRevenue.toDbCents();
+      // 抵扣行 / 台位费行不是真实销量，累加数量会虚高
+      const countedQuantity = isNonQuantitySalesRecordRow(
+        item.productName,
+        item.categoryName,
+      )
+        ? 0
+        : item.quantity;
       const existing = rows.get(rowId);
       if (existing) {
-        // 抵扣行 / 台位费行不是真实销量，累加数量会虚高
-        existing.quantity += isNonQuantitySalesRecordRow(
-          item.productName,
-          item.categoryName,
-        )
-          ? 0
-          : item.quantity;
-        existing.revenue = Money.fromInputYuan(existing.revenue)
-          .add(Money.fromInputYuan(revenue))
-          .toOutputYuan();
+        existing.row.quantity += countedQuantity;
+        existing.revenueCents += revenueCents;
         continue;
       }
       rows.set(rowId, {
-        id: rowId,
-        dateLabel,
-        businessDate: formatShanghaiDateKey(dayStart),
-        productName,
-        // 抵扣行 / 台位费行不是真实销量，需要展示但件数计 0
-        quantity: isNonQuantitySalesRecordRow(
-          item.productName,
-          item.categoryName,
-        )
-          ? 0
-          : item.quantity,
-        revenue,
+        row: {
+          id: rowId,
+          dateLabel,
+          businessDate,
+          productName,
+          quantity: countedQuantity,
+          revenue: 0,
+        },
+        dayStart,
+        revenueCents,
       });
     }
+  };
+
+  const build = (): SalesDailyRowDto[] =>
+    Array.from(rows.values())
+      .sort((left, right) => {
+        // 主要排序：日期降序（保持当前日期排序）
+        if (left.dayStart !== right.dayStart) {
+          return right.dayStart - left.dayStart;
+        }
+
+        // 次要排序：数量降序（同日期内卖得最多的在最顶部）
+        if (left.row.quantity !== right.row.quantity) {
+          return right.row.quantity - left.row.quantity;
+        }
+
+        if (left.row.id === right.row.id) {
+          return 0;
+        }
+        return left.row.id > right.row.id ? -1 : 1;
+      })
+      .map((entry) => {
+        entry.row.revenue = entry.revenueCents / 100;
+        return entry.row;
+      });
+
+  return { addOrder, build };
+}
+
+export function aggregateReportRows(
+  orders: SalesReportOrder[],
+  amountsByOrderId: Map<number, SalesRecordOrderAmounts> = new Map(),
+): SalesDailyRowDto[] {
+  const accumulator = createSalesReportRowsAccumulator();
+  for (const order of orders) {
+    accumulator.addOrder(order, amountsByOrderId.get(Number(order.id)));
   }
-
-  return Array.from(rows.values()).sort((left, right) => {
-    // 主要排序：日期降序（保持当前日期排序）
-    const leftDayStart = getReportRowDayStart(left.id);
-    const rightDayStart = getReportRowDayStart(right.id);
-    if (leftDayStart !== rightDayStart) {
-      return rightDayStart - leftDayStart;
-    }
-
-    // 次要排序：数量降序（同日期内卖得最多的在最顶部）
-    if (left.quantity !== right.quantity) {
-      return right.quantity - left.quantity;
-    }
-
-    if (left.id === right.id) {
-      return 0;
-    }
-    return left.id > right.id ? -1 : 1;
-  });
+  return accumulator.build();
 }

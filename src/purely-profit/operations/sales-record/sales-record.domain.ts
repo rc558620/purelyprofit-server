@@ -376,13 +376,32 @@ export function resolveSalesRecordAmounts(
   };
 }
 
-/** 便于 CSV / 报表调用：内部构建可见行并完成金额聚合。 */
-export function resolveSalesRecordAmountsFromOrder(
+/**
+ * 订单级金额 + 本次计算所用的可见行（报表聚合 / CSV 渲染复用同一份可见行，
+ * 避免同一订单被反复展开 items 与过滤抵扣行）。
+ */
+export interface SalesRecordOrderResolvedAmounts {
+  amounts: SalesRecordOrderAmounts;
+  visibleRows: SalesRecordItemRow[];
+}
+
+/** 构建可见行并完成金额聚合；返回值同时携带可见行供后续渲染/聚合复用。 */
+export function resolveSalesRecordAmountsWithRowsFromOrder(
   order: SalesReportOrder,
-): SalesRecordOrderAmounts {
+): SalesRecordOrderResolvedAmounts {
   const visibleRows = buildVisibleSalesRecordRows(order);
   const amountsSnapshot = SalesRecordAmountsDomain.aggregateFromPreparedItems(
     buildAmountsPreparedItems(visibleRows),
   );
-  return resolveSalesRecordAmounts(order, visibleRows, amountsSnapshot);
+  return {
+    amounts: resolveSalesRecordAmounts(order, visibleRows, amountsSnapshot),
+    visibleRows,
+  };
+}
+
+/** 便于 CSV / 报表调用：内部构建可见行并完成金额聚合。 */
+export function resolveSalesRecordAmountsFromOrder(
+  order: SalesReportOrder,
+): SalesRecordOrderAmounts {
+  return resolveSalesRecordAmountsWithRowsFromOrder(order).amounts;
 }

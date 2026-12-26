@@ -20,6 +20,7 @@ import {
   ListCommissionRecordsQueryDto,
   ListCommissionRecordsResponseDto,
 } from './dto/commission-record.dto';
+import { runStreamingCsvReply } from '../../../shared/stream-export.utils';
 
 @ApiTags('CommissionRecords')
 @ApiBearerAuth()
@@ -55,9 +56,10 @@ export class CommissionRecordsController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: ListCommissionRecordsQueryDto,
     @Res({ passthrough: true }) reply: { raw: ServerResponse },
-  ): Promise<typeof reply> {
-    await this.commissionRecordsService.streamExportCsv(reply.raw, user, query);
-    return reply;
+  ): Promise<void> {
+    await runStreamingCsvReply(reply, (raw) =>
+      this.commissionRecordsService.streamExportCsv(raw, user, query),
+    );
   }
 
   @Get('summary')

@@ -14,6 +14,7 @@ import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { GetBusinessAnalysisQueryDto } from './dto/business-analysis-query.dto';
 import { BusinessAnalysisResponseDto } from './dto/business-analysis-response.dto';
 import { BusinessAnalysisService } from './business-analysis.service';
+import { runStreamingCsvReply } from '../../../shared/stream-export.utils';
 
 @ApiTags('BusinessAnalysis')
 @ApiBearerAuth()
@@ -35,18 +36,16 @@ export class BusinessAnalysisController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: GetBusinessAnalysisQueryDto,
     @Res({ passthrough: true }) reply: { raw: ServerResponse },
-  ): Promise<BusinessAnalysisResponseDto | typeof reply> {
+  ): Promise<BusinessAnalysisResponseDto | void> {
     if (query.format === 'csv') {
       // 与 inventory 模块 D1 修复保持一致：CSV 导出强制走 export 权限门控，
       // 防止拥有 report:view 但套餐不支持导出的账号借 format=csv 绕过
       // reportExportEnabled 校验；同时该路径不命中缓存，导出的是实时数据（顺带解决缓存陈旧问题）。
       query.export = true;
-      await this.businessAnalysisService.streamReportCsv(
-        reply.raw,
-        user,
-        query,
+      await runStreamingCsvReply(reply, (raw) =>
+        this.businessAnalysisService.streamReportCsv(raw, user, query),
       );
-      return reply;
+      return;
     }
     return this.businessAnalysisService.getAnalysis(user, query);
   }

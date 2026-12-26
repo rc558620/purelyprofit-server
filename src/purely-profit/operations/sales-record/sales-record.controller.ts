@@ -42,6 +42,7 @@ import {
   SalesStatsResponseDto,
 } from './dto/sales-record.dto';
 import { SalesRecordService } from './sales-record.service';
+import { runStreamingCsvReply } from '../../../shared/stream-export.utils';
 
 @ApiTags('Sales')
 @ApiBearerAuth()
@@ -91,13 +92,15 @@ export class SalesRecordController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: SalesReportQueryDto,
     @Res({ passthrough: true }) reply: { raw: ServerResponse },
-  ): Promise<SalesReportResponseDto | typeof reply> {
+  ): Promise<SalesReportResponseDto | void> {
     if (query.format === 'csv') {
       // 与 business-analysis B1 修复一致：强制置 export 走套餐门控，
       // 避免无 reportExportEnabled 权限的账号借 format=csv 绕过导出校验。
       query.export = true;
-      await this.salesRecordService.streamReportCsv(reply.raw, user, query);
-      return reply;
+      await runStreamingCsvReply(reply, (raw) =>
+        this.salesRecordService.streamReportCsv(raw, user, query),
+      );
+      return;
     }
     return this.salesRecordService.getReport(user, query);
   }
@@ -187,13 +190,15 @@ export class SalesOrdersCompatController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: SalesReportQueryDto,
     @Res({ passthrough: true }) reply: { raw: ServerResponse },
-  ): Promise<SalesReportResponseDto | typeof reply> {
+  ): Promise<SalesReportResponseDto | void> {
     if (query.format === 'csv') {
       // 与 business-analysis B1 修复一致：强制置 export 走套餐门控，
       // 避免无 reportExportEnabled 权限的账号借 format=csv 绕过导出校验。
       query.export = true;
-      await this.salesRecordService.streamReportCsv(reply.raw, user, query);
-      return reply;
+      await runStreamingCsvReply(reply, (raw) =>
+        this.salesRecordService.streamReportCsv(raw, user, query),
+      );
+      return;
     }
     return this.salesRecordService.getReport(user, query);
   }

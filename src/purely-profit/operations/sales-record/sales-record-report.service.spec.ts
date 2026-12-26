@@ -7,6 +7,8 @@ import { PlatformMembershipAccessService } from '../../member/platform-membershi
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RefreshableCacheService } from '../../../redis/refreshable-cache.service';
 import { buildCsvRowFromOrder } from './sales-record-report-csv';
+import * as salesRecordDomain from './sales-record.domain';
+import * as salesRecordTempFile from './sales-record-report-temp-file';
 import { SalesRecordReportService } from './sales-record-report.service';
 import type { SaleOrderWithItems } from './sales-record.domain';
 
@@ -888,6 +890,27 @@ describe('SalesRecordReportService', () => {
       ],
     }) as unknown as SaleOrderWithItems;
 
+  /** 从 querySaleOrdersForCsv 下推的 Prisma where 条件提取 keyset 的上一批 id */
+  const getKeysetAfterId = (args: {
+    where?: {
+      AND?: Array<{
+        OR?: Array<{ date?: { lt?: Date }; id?: { lt?: number } }>;
+      }>;
+    };
+  }): number | undefined => {
+    const andParts = args.where?.AND;
+    if (!Array.isArray(andParts)) return undefined;
+    for (const part of andParts) {
+      if (!Array.isArray(part.OR)) continue;
+      for (const branch of part.OR) {
+        if (branch.id && typeof branch.id.lt === 'number') {
+          return branch.id.lt;
+        }
+      }
+    }
+    return undefined;
+  };
+
   const createReplyStub = (): {
     reply: ServerResponse;
     written: string[];
@@ -950,8 +973,15 @@ describe('SalesRecordReportService', () => {
     const TOTAL_ORDERS = 520;
     /** 按游标模拟 keyset 分页：游标之后还有多少条就返回多少条（最多一批） */
     prismaService.saleOrder.findMany.mockImplementation(
-      (args: { cursor?: { id: number }; take?: number }) => {
-        const startId = args.cursor?.id ?? 0;
+      (args: {
+        where?: {
+          AND?: Array<{
+            OR?: Array<{ date?: { lt?: Date }; id?: { lt?: number } }>;
+          }>;
+        };
+        take?: number;
+      }) => {
+        const startId = getKeysetAfterId(args) ?? 0;
         const remaining = TOTAL_ORDERS - startId;
         const size = Math.min(args.take ?? remaining, remaining);
         return Promise.resolve(
@@ -970,14 +1000,24 @@ describe('SalesRecordReportService', () => {
     });
 
     const calls = prismaService.saleOrder.findMany.mock.calls as Array<
-      [{ cursor?: { id: number }; skip?: number; take?: number }]
+      [
+        {
+          where?: {
+            AND?: Array<{
+              OR?: Array<{ date?: { lt?: Date }; id?: { lt?: number } }>;
+            }>;
+          };
+          take?: number;
+        },
+      ]
     >;
-    // 两趟扫描 × (500 + 20) = 4 次查询
-    expect(calls).toHaveLength(4);
-    // 每趟的第二批都带游标，且 skip: 1 跳过游标自身
-    const cursors = calls.map(([args]) => args.cursor?.id);
-    expect(cursors).toEqual([undefined, 500, undefined, 500]);
-    expect(calls[1][0].skip).toBe(1);
+    // 单趟扫描 (500 + 20) = 2 次查询，汇总与明细来自同一份扫描结果
+    expect(calls).toHaveLength(2);
+    // 第二批用上一批末条的 (date, id) 做 keyset 续扫（下推到 where，不依赖锚点行仍存在）
+    const afterIds = calls.map(([args]) => getKeysetAfterId(args));
+    expect(afterIds).toEqual([undefined, 500]);
+    const keysetWhere = JSON.stringify(calls[1][0].where);
+    expect(keysetWhere).toContain('"lt":"2026-05-14T10:00:00.000Z"');
 
     const output = written.join('');
     // 首单与末单都在导出里：520 单 × 1 元
@@ -985,5 +1025,302 @@ describe('SalesRecordReportService', () => {
     expect(output).toContain(`#20260514-0${TOTAL_ORDERS}`);
     expect(output).toContain('520');
     expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('streamReportCsv 在客户端已断开时不再查询数据库', async () => {
+    commerceAccessService.resolveViewStoreId.mockResolvedValue(18);
+    const end = jest.fn();
+    const reply = {
+      destroyed: true,
+      writableEnded: false,
+      setHeader: jest.fn(),
+      write: jest.fn(),
+      end,
+    } as unknown as ServerResponse;
+
+    await service.streamReportCsv(reply, user, {
+      storeId: 18,
+      period: 'today',
+    });
+
+    expect(prismaService.saleOrder.findMany).not.toHaveBeenCalled();
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('streamReportCsv 写入返回 false 时等待 drain 后再继续，并完整写出', async () => {
+    commerceAccessService.resolveViewStoreId.mockResolvedValue(18);
+    prismaService.saleOrder.findMany.mockResolvedValue([
+      buildExportOrder(31, '100'),
+    ]);
+    const written: string[] = [];
+    let drainReleased = false;
+    const reply = {
+      destroyed: false,
+      writableEnded: false,
+      setHeader: jest.fn(),
+      write: jest.fn((chunk: string) => {
+        written.push(chunk);
+        return false;
+      }),
+      once: jest.fn((event: string, callback: () => void) => {
+        if (event === 'drain') {
+          // 测试环境启用了假定时器，用原生微任务触发 drain 回调模拟可写恢复
+          void (async () => {
+            await Promise.resolve();
+            drainReleased = true;
+            callback();
+          })();
+        }
+      }),
+      off: jest.fn(),
+      end: jest.fn(),
+    } as unknown as ServerResponse;
+
+    await service.streamReportCsv(reply, user, {
+      storeId: 18,
+      period: 'today',
+    });
+
+    expect(drainReleased).toBe(true);
+    expect(written.join('')).toContain('#20260514-0031');
+    expect((reply as unknown as { end: jest.Mock }).end).toHaveBeenCalledTimes(
+      1,
+    );
+  });
+
+  it('streamReportCsv 在批次之间发生退款时，汇总与明细来自同一次扫描且金额自洽', async () => {
+    commerceAccessService.resolveViewStoreId.mockResolvedValue(18);
+    const TOTAL_ORDERS = 501;
+    const refundedOrder = {
+      ...buildExportOrder(501, '100'),
+      refund: { refundedAt: new Date('2026-05-14T10:30:00.000Z') },
+    };
+    prismaService.saleOrder.findMany.mockImplementation(
+      (args: {
+        where?: {
+          AND?: Array<{
+            OR?: Array<{ date?: { lt?: Date }; id?: { lt?: number } }>;
+          }>;
+        };
+        take?: number;
+      }) => {
+        const startId = getKeysetAfterId(args) ?? 0;
+        const remaining = TOTAL_ORDERS - startId;
+        const size = Math.min(args.take ?? remaining, remaining);
+        return Promise.resolve(
+          Array.from({ length: size }, (_, index) => {
+            const id = startId + index + 1;
+            return id === 501 ? refundedOrder : buildExportOrder(id, '100');
+          }),
+        );
+      },
+    );
+
+    const { reply, written, end } = createReplyStub();
+    await service.streamReportCsv(reply, user, {
+      storeId: 18,
+      period: 'today',
+    });
+
+    const calls = prismaService.saleOrder.findMany.mock.calls as Array<
+      [
+        {
+          where?: {
+            AND?: Array<{
+              OR?: Array<{ date?: { lt?: Date }; id?: { lt?: number } }>;
+            }>;
+          };
+        },
+      ]
+    >;
+    // 即使第二批才看到退款，也只扫描一遍，避免汇总与明细取到两个不同时间点
+    expect(calls).toHaveLength(2);
+    expect(calls.map(([args]) => getKeysetAfterId(args))).toEqual([
+      undefined,
+      500,
+    ]);
+
+    const lines = written.join('').split('\r\n');
+    const summaryHeaderIndex = lines.findIndex((line) =>
+      line.startsWith('筛选周期,'),
+    );
+    expect(summaryHeaderIndex).toBeGreaterThanOrEqual(0);
+    const summaryCells = lines[summaryHeaderIndex + 1].split(',');
+    // 500 笔有效订单 × 1 元；退款单不计入汇总
+    expect(summaryCells[1]).toBe('500');
+    expect(summaryCells[3]).toBe('500');
+
+    const refundedLine = lines.find((line) =>
+      line.startsWith('#20260514-0501,'),
+    );
+    expect(refundedLine).toBeDefined();
+    const refundedCells = (refundedLine as string).split(',');
+    // 退款单明细金额归零，状态为已退款（与汇总排除保持一致）
+    expect(refundedCells[3]).toBe('\t0');
+    expect(refundedCells[11]).toBe('已退款');
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('streamReportCsv 在游标锚点订单被删除后仍按 (date,id) 续扫，不漏后续订单', async () => {
+    commerceAccessService.resolveViewStoreId.mockResolvedValue(18);
+    const deletedAnchorId = 500;
+    prismaService.saleOrder.findMany.mockImplementation(
+      (args: {
+        where?: {
+          AND?: Array<{
+            OR?: Array<{ date?: { lt?: Date }; id?: { lt?: number } }>;
+          }>;
+        };
+        take?: number;
+      }) => {
+        const startId = getKeysetAfterId(args) ?? 0;
+        const remaining = 501 - startId;
+        const size = Math.min(args.take ?? remaining, remaining);
+        const orders = Array.from({ length: size }, (_, index) => {
+          const id = startId + index + 1;
+          return buildExportOrder(id, '100');
+        });
+        // 模拟上一批末条（锚点）在下一批查询前已被删除：下一批仍基于 where keyset 返回后续订单
+        if (getKeysetAfterId(args) === deletedAnchorId) {
+          return Promise.resolve(
+            orders.filter((order) => order.id > deletedAnchorId),
+          );
+        }
+        return Promise.resolve(orders);
+      },
+    );
+
+    const { reply, written, end } = createReplyStub();
+    await service.streamReportCsv(reply, user, {
+      storeId: 18,
+      period: 'today',
+    });
+
+    const output = written.join('');
+    // 末单 501 仍在导出中；汇总 501 单 × 1 元 = 501
+    expect(output).toContain('#20260514-0501');
+    const lines = output.split('\r\n');
+    const headerIndex = lines.findIndex((line) => line.startsWith('筛选周期,'));
+    expect(lines[headerIndex + 1].split(',')[1]).toBe('501');
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('streamReportCsv 临时文件校验失败时在写响应头前抛错，不输出残缺 CSV', async () => {
+    commerceAccessService.resolveViewStoreId.mockResolvedValue(18);
+    prismaService.saleOrder.findMany.mockResolvedValue([
+      buildExportOrder(61, '100'),
+    ]);
+    const fakeHandle = {
+      stat: jest.fn().mockResolvedValue({ size: 1 }),
+      close: jest.fn().mockResolvedValue(undefined),
+      read: jest.fn(),
+    };
+    const openSpy = jest
+      .spyOn(
+        service as unknown as {
+          openTempCsvReadHandle: (path: string) => Promise<unknown>;
+        },
+        'openTempCsvReadHandle',
+      )
+      .mockResolvedValue(fakeHandle);
+    const { reply, written, end } = createReplyStub();
+    try {
+      await expect(
+        service.streamReportCsv(reply, user, {
+          storeId: 18,
+          period: 'today',
+        }),
+      ).rejects.toThrow('销售记录 CSV 临时文件校验失败');
+      expect(written).toHaveLength(0);
+      expect(end).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('streamReportCsv 响应头发出后回读失败时中断连接而不是正常结束', async () => {
+    commerceAccessService.resolveViewStoreId.mockResolvedValue(18);
+    prismaService.saleOrder.findMany.mockResolvedValue([
+      buildExportOrder(62, '100'),
+    ]);
+    const readSpy = jest
+      .spyOn(salesRecordTempFile, 'readTempCsvText')
+      .mockRejectedValue(new Error('disk read failed'));
+    const writeLog: string[] = [];
+    const destroy = jest.fn();
+    const end = jest.fn();
+    const reply = {
+      destroyed: false,
+      writableEnded: false,
+      setHeader: jest.fn(),
+      write: jest.fn((chunk: string) => {
+        writeLog.push(chunk);
+        return true;
+      }),
+      end,
+      destroy,
+    } as unknown as ServerResponse;
+    try {
+      await service.streamReportCsv(reply, user, {
+        storeId: 18,
+        period: 'today',
+      });
+      // 汇总头可能已发出，但必须 destroy 连接，不能 end 成完整下载
+      expect(writeLog.length).toBeGreaterThan(0);
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(end).not.toHaveBeenCalled();
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('streamReportCsv 每笔订单的订单级金额只计算一次（汇总与明细复用）', async () => {
+    commerceAccessService.resolveViewStoreId.mockResolvedValue(18);
+    prismaService.saleOrder.findMany.mockResolvedValue([
+      buildExportOrder(41, '650'),
+      buildExportOrder(42, '1300'),
+    ]);
+    const amountsSpy = jest.spyOn(
+      salesRecordDomain,
+      'resolveSalesRecordAmountsFromOrder',
+    );
+    try {
+      const { reply } = createReplyStub();
+      await service.streamReportCsv(reply, user, {
+        storeId: 18,
+        period: 'today',
+      });
+      expect(amountsSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      amountsSpy.mockRestore();
+    }
+  });
+
+  it('getReport 每笔有效订单的订单级金额只计算一次（汇总复用同一份结果）', async () => {
+    commerceAccessService.resolveViewStoreId.mockResolvedValue(18);
+    prismaService.saleOrder.findMany.mockResolvedValue([
+      buildExportOrder(21, '650'),
+      buildExportOrder(22, '1300'),
+      buildExportOrder(23, '2000'),
+    ]);
+
+    const amountsSpy = jest.spyOn(
+      salesRecordDomain,
+      'resolveSalesRecordAmountsWithRowsFromOrder',
+    );
+    try {
+      const report = await service.getReport(user, {
+        storeId: 18,
+        period: 'today',
+      });
+      // 3 笔有效订单各算一次；汇总不再重复调用（旧实现会调用 6 次）
+      expect(amountsSpy).toHaveBeenCalledTimes(3);
+      // 金额口径与逐笔金额累加保持一致：6.5 + 13 + 20 = 39.5
+      expect(report.summary.totalRevenue).toBe(39.5);
+      expect(report.summary.orderCount).toBe(3);
+      expect(report.summary.avgOrderValue).toBe(13.17);
+    } finally {
+      amountsSpy.mockRestore();
+    }
   });
 });

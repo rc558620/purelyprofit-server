@@ -103,6 +103,27 @@ export class AllExceptionsFilter implements ExceptionFilter {
       responseBody.code = code;
     }
 
-    response.status(statusCode).send(responseBody);
+    const rawResponse = response.raw;
+    if (
+      response.sent === true ||
+      rawResponse?.headersSent === true ||
+      rawResponse?.writableEnded === true ||
+      rawResponse?.destroyed === true
+    ) {
+      // 流式响应已开始或连接已关闭：无法再写 JSON，错误已记录，直接结束避免二次响应抛错
+      return;
+    }
+    try {
+      response.status(statusCode).send(responseBody);
+    } catch (sendError) {
+      this.logger.error(
+        `[${requestId}] 异常过滤器写回响应失败: ${
+          sendError instanceof Error ? sendError.message : String(sendError)
+        }`,
+      );
+      if (rawResponse && !rawResponse.destroyed) {
+        rawResponse.destroy();
+      }
+    }
   }
 }

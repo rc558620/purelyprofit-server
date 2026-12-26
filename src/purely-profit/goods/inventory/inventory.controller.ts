@@ -41,6 +41,7 @@ import {
 } from './dto/inventory.dto';
 import { InventoryReadService } from './inventory-read.service';
 import { InventoryService } from './inventory.service';
+import { runStreamingCsvReply } from '../../../shared/stream-export.utils';
 
 @ApiTags('Inventory')
 @ApiBearerAuth()
@@ -132,7 +133,7 @@ export class InventoryController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: ListInventoryProductsQueryDto,
     @Res({ passthrough: true }) reply: { raw: ServerResponse },
-  ): Promise<InventoryReportResponseDto | typeof reply> {
+  ): Promise<InventoryReportResponseDto | void> {
     if (query.format === 'csv') {
       /*
        * D1 修复：CSV 导出与 JSON 导出共用同一权限门控，
@@ -140,8 +141,10 @@ export class InventoryController {
        * 防止拥有 report:view 但套餐不支持导出的账号借 format=csv 绕过校验。
        */
       query.export = true;
-      await this.inventoryReadService.streamReportCsv(reply.raw, user, query);
-      return reply;
+      await runStreamingCsvReply(reply, (raw) =>
+        this.inventoryReadService.streamReportCsv(raw, user, query),
+      );
+      return;
     }
     return this.inventoryReadService.getReport(user, query);
   }

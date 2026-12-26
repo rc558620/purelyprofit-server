@@ -175,22 +175,67 @@ export async function safeStreamCsvExportAsync(
  * 大导出时内存仍会随行数线性增长。这里等待 drain（或连接关闭）后再继续，
  * 让「分批从库里取」真正对应「分批写到网络」。
  */
-async function writeCsvChunk(
+export async function writeCsvChunk(
   res: ServerResponse,
   chunk: string,
 ): Promise<void> {
-  const flushed = res.write(chunk);
+  // 连接已关闭/已结束：直接停止写入，避免向惰性流注册监听后永远等待
+  if (res.destroyed || res.writableEnded) {
+    return;
+  }
+  let flushed: boolean | undefined;
+  try {
+    flushed = res.write(chunk) as unknown as boolean | undefined;
+  } catch {
+    return;
+  }
   // 仅真实 http 流会返回 boolean；测试/自定义 response 返回 undefined 时不做背压等待
   if (flushed !== false) {
+    return;
+  }
+  if (res.destroyed || res.writableEnded) {
     return;
   }
   await new Promise<void>((resolve) => {
     const settle = (): void => {
       res.off('drain', settle);
       res.off('close', settle);
+      res.off('error', settle);
       resolve();
     };
     res.once('drain', settle);
     res.once('close', settle);
+    res.once('error', settle);
   });
+}
+
+/** Fastify/Nest 流式响应最小形态（测试替身可省略 hijack） */
+export interface StreamingCsvReply {
+  raw: ServerResponse;
+  hijack?: () => void;
+  sent?: boolean;
+}
+
+/**
+ * 在 NestJS + Fastify 控制器中执行裸响应 CSV 流式导出。
+ *
+ * - 必须调用 `reply.hijack()`：否则 Nest 仍会调用 FastifyReply.send()，
+ *   在 raw 响应已 end/destroy 后触发 ERR_HTTP_HEADERS_SENT 异步错误；
+ * - 响应头已发出后发生的异常先 hijack 再抛出，由全局异常过滤器记录日志并跳过二次响应；
+ * - 响应头发出前的异常直接抛出，让全局异常过滤器正常返回 JSON 错误。
+ */
+export async function runStreamingCsvReply(
+  reply: StreamingCsvReply,
+  stream: (raw: ServerResponse) => Promise<void>,
+): Promise<void> {
+  const raw = reply.raw;
+  try {
+    await stream(raw);
+  } catch (error) {
+    if (raw.headersSent || raw.writableEnded || raw.destroyed) {
+      reply.hijack?.();
+    }
+    throw error;
+  }
+  reply.hijack?.();
 }

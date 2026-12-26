@@ -139,19 +139,14 @@ function isInRange(timestamp: number, range: ProfitDateRange): boolean {
 function resolveSelfOrderExcludedIndexes(
   rows: SaleOrderItemRow[],
 ): Set<number> {
-  const pairing = resolveSelfOrderPairing(
-    rows.map((row) => ({
-      productName: row.productName,
-      salePrice: Number(row.salePrice),
-      profit: Number(row.profit),
-      quantity: row.quantity,
-      orderId: row.order.id,
-    })),
-  );
-  return new Set([
-    ...pairing.pairedPositiveIndexes,
-    ...pairing.deductionIndexes,
-  ]);
+  // 直接复用查询行 + order.id 读取器，避免为配对再构造一份 O(n) 的临时行对象数组
+  const pairing = resolveSelfOrderPairing(rows, (row) => row.order.id);
+  // 本地结果集尚未对外暴露，直接并入抵扣行下标，省去一次数组拷贝与 Set 重建
+  const excludedIndexes = pairing.pairedPositiveIndexes;
+  for (const deductionIndex of pairing.deductionIndexes) {
+    excludedIndexes.add(deductionIndex);
+  }
+  return excludedIndexes;
 }
 
 function accumulateSaleRow(

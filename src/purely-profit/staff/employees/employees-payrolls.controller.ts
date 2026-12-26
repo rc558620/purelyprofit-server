@@ -36,6 +36,7 @@ import {
   UpdateEmployeePayrollDto,
 } from './dto/employee-payroll.dto';
 import { EmployeesService } from './employees.service';
+import { runStreamingCsvReply } from '../../../shared/stream-export.utils';
 
 @ApiTags('Employees')
 @ApiBearerAuth()
@@ -52,17 +53,15 @@ export class EmployeesPayrollsController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: ListEmployeePayrollsQueryDto,
     @Res({ passthrough: true }) reply: { raw: ServerResponse },
-  ): Promise<EmployeePayrollReportResponseDto | typeof reply> {
+  ): Promise<EmployeePayrollReportResponseDto | void> {
     if (query.format === 'csv') {
       // 与 business-analysis B1 修复一致：强制置 export 走套餐门控，
       // 避免无 reportExportEnabled 权限的账号借 format=csv 绕过导出校验。
       query.export = true;
-      await this.employeesService.streamPayrollReportCsv(
-        reply.raw,
-        user,
-        query,
+      await runStreamingCsvReply(reply, (raw) =>
+        this.employeesService.streamPayrollReportCsv(raw, user, query),
       );
-      return reply;
+      return;
     }
     return this.employeesService.getPayrollReport(user, query);
   }

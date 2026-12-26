@@ -52,13 +52,10 @@ export type SalesCsvOrder = Prisma.SaleOrderGetPayload<{
 /**
  * 分批扫描导出用订单（keyset 分页）。
  *
- * `cursor` 是上一批最后一条的 `id`：Prisma 会按该行在
- * `(date desc, id desc)` 中的位置换算成完整的 keyset 条件，因此
- * 「id 更大但 date 被补录到更早」的订单仍会落在正确的那一页，不会漏读或重复。
- *
- * ⚠️ 游标行必须仍然存在：若两批之间该订单被删除，锚点解析不出来，
- * 本批会返回空结果。导出侧因此把它当作「到末尾」处理，宁可少导一页，
- * 也不要把半截文件当成完整文件（汇总行已写出，无法回退）。
+ * `after` 是上一批最后一条的 `(date, id)`：直接下推
+ * `date < after.date OR (date = after.date AND id < after.id)`，
+ * 与 `(date desc, id desc)` 排序和 `(storeId, date desc, id desc)` 索引对齐；
+ * 不依赖锚点行仍存在，可避免导出中途该订单被删除时漏掉后续分页。
  */
 export async function querySaleOrdersForCsv(
   prisma: PrismaService,
@@ -66,20 +63,31 @@ export async function querySaleOrdersForCsv(
     storeId: number;
     range: SalesPeriodRange;
     take?: number;
-    cursor?: { id: number };
+    after?: { date: Date; id: number };
   },
 ): Promise<SalesCsvOrder[]> {
+  const dateRange = {
+    gte: new Date(params.range.start),
+    lte: new Date(params.range.end),
+  };
+  const where: Prisma.SaleOrderWhereInput = params.after
+    ? {
+        storeId: params.storeId,
+        AND: [
+          { date: dateRange },
+          {
+            OR: [
+              { date: { lt: params.after.date } },
+              { date: params.after.date, id: { lt: params.after.id } },
+            ],
+          },
+        ],
+      }
+    : { storeId: params.storeId, date: dateRange };
   return prisma.saleOrder.findMany({
-    where: {
-      storeId: params.storeId,
-      date: {
-        gte: new Date(params.range.start),
-        lte: new Date(params.range.end),
-      },
-    },
+    where,
     select: SALES_CSV_ORDER_SELECT,
     orderBy: SALES_RECORD_LIST_ORDER_BY,
-    ...(params.cursor ? { cursor: params.cursor, skip: 1 } : {}),
     take: params.take,
   });
 }

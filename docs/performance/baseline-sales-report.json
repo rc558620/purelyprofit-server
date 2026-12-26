@@ -1,0 +1,162 @@
+{
+  "generatedAt": "2026-12-26T12:33:00.949Z",
+  "node": "v26.13.0",
+  "cases": [
+    {
+      "name": "1000-orders",
+      "orderCount": 1000,
+      "legacy": {
+        "medianMs": 40.917329,
+        "minMs": 38.917605,
+        "maxMs": 43.552716,
+        "medianCpuMs": 57.08,
+        "medianRssDeltaBytes": 618496,
+        "medianHeapUsedDeltaBytes": 24568288
+      },
+      "optimized": {
+        "medianMs": 41.075823,
+        "minMs": 37.020886,
+        "maxMs": 45.319187,
+        "medianCpuMs": 53.163,
+        "medianRssDeltaBytes": 454656,
+        "medianHeapUsedDeltaBytes": 24542584
+      },
+      "csvRows": {
+        "medianMs": 19.075205,
+        "minMs": 17.481859,
+        "maxMs": 19.495357,
+        "medianCpuMs": 28.691,
+        "medianRssDeltaBytes": 0,
+        "medianHeapUsedDeltaBytes": 11418504
+      },
+      "digestLegacy": "61448deceebf15f9",
+      "digestOptimized": "61448deceebf15f9",
+      "csvDigest": "f155118bd4432393",
+      "csvBytes": 121493,
+      "outputSummary": {
+        "totalQuantity": 5491,
+        "totalRevenue": 470120,
+        "totalProfit": 349898.59,
+        "orderCount": 956,
+        "avgOrderValue": 491.76
+      }
+    },
+    {
+      "name": "5000-orders",
+      "orderCount": 5000,
+      "legacy": {
+        "medianMs": 165.234629,
+        "minMs": 158.883741,
+        "maxMs": 191.562266,
+        "medianCpuMs": 210.89,
+        "medianRssDeltaBytes": 1576960,
+        "medianHeapUsedDeltaBytes": 14925928
+      },
+      "optimized": {
+        "medianMs": 162.928564,
+        "minMs": 158.81849,
+        "maxMs": 168.733288,
+        "medianCpuMs": 213.723,
+        "medianRssDeltaBytes": 1028096,
+        "medianHeapUsedDeltaBytes": 14677952
+      },
+      "csvRows": {
+        "medianMs": 64.127484,
+        "minMs": 60.238329,
+        "maxMs": 84.323716,
+        "medianCpuMs": 79.858,
+        "medianRssDeltaBytes": 0,
+        "medianHeapUsedDeltaBytes": 19673336
+      },
+      "digestLegacy": "c5101fb5a19b87fd",
+      "digestOptimized": "c5101fb5a19b87fd",
+      "csvDigest": "cb9c4259809ab555",
+      "csvBytes": 608561,
+      "outputSummary": {
+        "totalQuantity": 27478,
+        "totalRevenue": 2398367,
+        "totalProfit": 1794735.49,
+        "orderCount": 4769,
+        "avgOrderValue": 502.91
+      }
+    },
+    {
+      "name": "10000-orders",
+      "orderCount": 10000,
+      "legacy": {
+        "medianMs": 282.094869,
+        "minMs": 278.630755,
+        "maxMs": 301.970684,
+        "medianCpuMs": 298.316,
+        "medianRssDeltaBytes": 1474560,
+        "medianHeapUsedDeltaBytes": 21136544
+      },
+      "optimized": {
+        "medianMs": 279.880502,
+        "minMs": 278.945199,
+        "maxMs": 281.154786,
+        "medianCpuMs": 292.056,
+        "medianRssDeltaBytes": 1474560,
+        "medianHeapUsedDeltaBytes": 19849432
+      },
+      "csvRows": {
+        "medianMs": 114.893123,
+        "minMs": 113.214724,
+        "maxMs": 119.497187,
+        "medianCpuMs": 130.456,
+        "medianRssDeltaBytes": 0,
+        "medianHeapUsedDeltaBytes": 35343032
+      },
+      "digestLegacy": "2651e60b2558823e",
+      "digestOptimized": "2651e60b2558823e",
+      "csvDigest": "85d048989be25559",
+      "csvBytes": 1216674,
+      "outputSummary": {
+        "totalQuantity": 54718,
+        "totalRevenue": 4717819,
+        "totalProfit": 3519015.17,
+        "orderCount": 9520,
+        "avgOrderValue": 495.57
+      }
+    },
+    {
+      "name": "30000-orders",
+      "orderCount": 30000,
+      "legacy": {
+        "medianMs": 825.251232,
+        "minMs": 819.489834,
+        "maxMs": 861.870219,
+        "medianCpuMs": 842.987,
+        "medianRssDeltaBytes": 2674688,
+        "medianHeapUsedDeltaBytes": 18258960
+      },
+      "optimized": {
+        "medianMs": 823.514471,
+        "minMs": 819.292304,
+        "maxMs": 851.460283,
+        "medianCpuMs": 841.516,
+        "medianRssDeltaBytes": 2674688,
+        "medianHeapUsedDeltaBytes": 18356760
+      },
+      "csvRows": {
+        "medianMs": 338.144183,
+        "minMs": 336.055039,
+        "maxMs": 354.505367,
+        "medianCpuMs": 384.03,
+        "medianRssDeltaBytes": 483328,
+        "medianHeapUsedDeltaBytes": 43361208
+      },
+      "digestLegacy": "224f2b8a7e85521b",
+      "digestOptimized": "224f2b8a7e85521b",
+      "csvDigest": "ee00d57746b3a54a",
+      "csvBytes": 3649847,
+      "outputSummary": {
+        "totalQuantity": 164522,
+        "totalRevenue": 13990763,
+        "totalProfit": 10385439.21,
+        "orderCount": 28536,
+        "avgOrderValue": 490.28
+      }
+    }
+  ]
+}

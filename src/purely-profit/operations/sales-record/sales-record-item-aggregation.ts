@@ -64,11 +64,17 @@ export function buildVisibleSalesRecordRows(
   order: SalesReportOrder,
   enrichment?: SalesRecordSpecsEnrichment,
 ): SalesRecordItemRow[] {
-  return listVisibleSaleOrderItems(order).map(({ item, index }) => ({
-    item,
-    specs: enrichment?.specsRows[index] ?? [],
-    originalUnitPrice: enrichment?.originalUnitPrices?.[index],
-  }));
+  const rows: SalesRecordItemRow[] = [];
+  for (let index = 0; index < order.items.length; index += 1) {
+    const item = order.items[index];
+    if (isDeductionProductName(item.productName)) continue;
+    rows.push({
+      item,
+      specs: enrichment?.specsRows[index] ?? [],
+      originalUnitPrice: enrichment?.originalUnitPrices?.[index],
+    });
+  }
+  return rows;
 }
 
 /** 聚合后的销售明细行：数量/小计已叠加，单价为数量加权平均（元） */

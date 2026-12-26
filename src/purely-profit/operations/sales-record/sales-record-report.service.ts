@@ -1,6 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { open, rm, type FileHandle } from 'node:fs/promises';
 import type { ServerResponse } from 'node:http';
-import { Money } from '../../../shared/money.utils';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 
@@ -11,6 +14,7 @@ import {
   buildSalesReportCacheKey,
 } from '../../../redis/keys';
 import { RefreshableCacheService } from '../../../redis/refreshable-cache.service';
+import { writeCsvChunk } from '../../../shared/stream-export.utils';
 import type {
   SalesReportQueryDto,
   SalesReportResponseDto,
@@ -19,20 +23,24 @@ import {
   buildScanOrderingEnrichment,
   buildSpaceSessionSpecsEnrichment,
 } from './sales-record-enrichment';
-import { aggregateReportRows } from './sales-record-report-aggregation';
+import { createSalesReportRowsAccumulator } from './sales-record-report-aggregation';
 import {
-  accumulateSalesReportCsvSummary,
+  openTempCsvForRead,
+  readTempCsvText,
+  writeTempCsvChunk,
+} from './sales-record-report-temp-file';
+import {
   buildCsvRowFromOrder,
+  createSalesReportCsvSummaryBuilder,
   resolvePeriodLabel,
+  serializeSalesReportCsvRows,
   startSalesReportCsv,
   streamSalesReportCsv,
-  writeSalesReportCsvRows,
-  type SalesReportCsvSummary,
   type SalesReportSpecsRowsMap,
 } from './sales-record-report-csv';
 import {
   resolveSalesRecordAmountsFromOrder,
-  type SalesRecordOrderAmounts,
+  resolveSalesRecordAmountsWithRowsFromOrder,
 } from './sales-record.domain';
 import {
   queryScanOrderingDetails,
@@ -51,16 +59,13 @@ import {
 const SALES_REPORT_CACHE_TTL_SECONDS = 60;
 const SALES_REPORT_REFRESH_AFTER_MS = 15_000;
 
-/**
- * CSV 导出的分批大小。
- *
- * 导出按 keyset 游标分批取订单，常驻内存只保留这一批，避免大门店「导出全部」
- * 时把全店历史订单一次性读进堆内存。取 500 是兼顾往返次数与单批内存的经验值。
- */
+/** CSV 导出 keyset 游标分批大小：平衡数据库往返次数与单批常驻内存（500 单/批） */
 const SALES_REPORT_CSV_BATCH_SIZE = 500;
 
 @Injectable()
 export class SalesRecordReportService {
+  private readonly logger = new Logger(SalesRecordReportService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly refreshableCache: RefreshableCacheService,
@@ -132,38 +137,28 @@ export class SalesRecordReportService {
       return buildEmptySalesReport();
     }
 
-    // 报表只做金额与按天商品聚合，走精简字段查询：
-    // 不加载 operatorStaff / groupon* / sessionRenewRecords 等报表不读的关联，
-    // 避免缓存未命中时按整个周期全量取数放大 join 与反序列化成本。
-    // where / orderBy / 金额口径与列表、CSV 完全一致（见 queryReportOrders）。
+    // 报表只做金额与按天商品聚合，走精简字段查询（where / orderBy / 金额口径与列表一致）
     const orders = await queryReportOrders(this.prisma, {
       storeId,
       range: { start: range.start, end: range.end },
     });
 
-    // 订单级金额统一口径（与列表 / CSV 导出完全一致）：
-    // 台位费计入金额、团购券订单按券面 + 超时 + 点单计收。
-    // 已退款订单不计入（金额映射层已把退款单归零，这里再过滤掉笔数与明细）。
-    // 退款单不参与金额与明细聚合，先一次性收敛；否则后续金额计算与行聚合
-    // 会对同一批退款单重复走一遍可见行展开 / 券面折损计算。
-    const activeOrders = orders.filter((order) => !order.refund);
-    const amountsByOrderId = new Map<number, SalesRecordOrderAmounts>();
-    for (const order of activeOrders) {
-      amountsByOrderId.set(
-        Number(order.id),
-        resolveSalesRecordAmountsFromOrder(order),
-      );
+    // 单趟遍历：每笔有效订单只构造一次可见行与金额，汇总与按天商品聚合复用同一份结果
+    const summaryBuilder = createSalesReportCsvSummaryBuilder();
+    const rowsAccumulator = createSalesReportRowsAccumulator();
+    let totalQuantity = 0;
+    for (const order of orders) {
+      if (order.refund) continue;
+      const { amounts, visibleRows } =
+        resolveSalesRecordAmountsWithRowsFromOrder(order);
+      summaryBuilder.addOrderAmounts(amounts);
+      totalQuantity += amounts.totalQuantity;
+      rowsAccumulator.addOrder(order, amounts, visibleRows);
     }
-    // 汇总沿用 CSV 的同一份累加函数：营业额 / 利润 / 笔数 / 客单价
-    // 四个数必须由同一个函数产出，否则报表页与导出文件可能出现
-    // 「同周期两个客单价」（历史上就是笔数含退款、金额不含退款导致）。
-    const totals = accumulateSalesReportCsvSummary(activeOrders);
-    const totalQuantity = Array.from(amountsByOrderId.values()).reduce(
-      (sum, amounts) => sum + amounts.totalQuantity,
-      0,
-    );
-    // 商品明细沿用同一份订单级金额，保证明细营业额合计 = 汇总营业额
-    const dailySales = aggregateReportRows(activeOrders, amountsByOrderId);
+    // 汇总与 CSV 共用同一份累加逻辑，避免报表页与导出文件出现「同周期两个客单价」
+    const totals = summaryBuilder.build();
+    // 商品明细沿用同一份可见行 / 订单级金额，保证明细营业额合计 = 汇总营业额
+    const dailySales = rowsAccumulator.build();
 
     return {
       summary: {
@@ -176,10 +171,7 @@ export class SalesRecordReportService {
     };
   }
 
-  /**
-   * 流式导出销售记录 CSV，O(1) 内存占用。
-   * 导出内容与页面订单列表一致：逐笔订单，包含订单号、商品、件数、营业额、利润、支付方式、操作员、结算状态、时间、备注。
-   */
+  /** 流式导出销售记录 CSV（O(批量) 内存）；汇总与明细来自同一次扫描 */
   async streamReportCsv(
     reply: ServerResponse,
     user: AuthenticatedUser,
@@ -214,97 +206,132 @@ export class SalesRecordReportService {
       return;
     }
 
-    /*
-     * 统计汇总行写在文件头部，金额却要由全部订单累加——因此导出不能简单地
-     * 「边查边写」。这里改成两趟 keyset 分批扫描：
-     *   第一趟：分批取、累加营业额/利润/笔数，算完即弃；
-     *   第二趟：按同样顺序分批取，边取边写响应。
-     * 两趟都走 querySaleOrdersForCsv + resolveSalesRecordAmountsFromOrder，
-     * 与一次性导出的计算结果同源，导出内容逐字节一致。
-     * 代价是多扫一遍（导出是低频操作），换来 O(批量) 而非 O(全量) 的常驻内存，
-     * 避免大门店「导出全部」打爆堆内存。
-     */
-    const summary = await this.accumulateCsvSummary(storeId, range);
+    // 单趟 keyset 扫描：金额写入临时文件，扫描完再写汇总头并回读（同一份快照）
+    const isReplyClosed = (): boolean =>
+      reply.destroyed === true || reply.writableEnded === true;
+    const tempFilePath = join(
+      tmpdir(),
+      `purelyprofit-sales-report-${randomUUID()}.csv`,
+    );
+    let tempFileHandle: FileHandle | null = null;
+    let readHandle: FileHandle | null = null;
+    let headersStarted = false;
+    let responseCompleted = false;
 
-    const periodLabel = resolvePeriodLabel(query);
     try {
-      startSalesReportCsv(reply, summary, periodLabel);
+      tempFileHandle = await open(tempFilePath, 'w');
+      const summaryBuilder = createSalesReportCsvSummaryBuilder();
+      let after: { date: Date; id: number } | undefined;
+      let writtenBytes = 0;
 
-      let cursor: { id: number } | undefined;
-      // 批次循环：取满一批就续游标，取不满说明已到末尾
       for (;;) {
+        if (isReplyClosed()) return;
         const orders = await querySaleOrdersForCsv(this.prisma, {
           storeId,
           range: { start: range.start, end: range.end },
-          cursor,
+          after,
           take: SALES_REPORT_CSV_BATCH_SIZE,
         });
         if (orders.length === 0) break;
+        if (isReplyClosed()) return;
 
         const specsRowsMap = await this.resolveSpecsRowsMap(orders);
-        writeSalesReportCsvRows(
-          reply,
-          orders.map((order) =>
-            buildCsvRowFromOrder(order, specsRowsMap.get(order.id)),
-          ),
+        if (isReplyClosed()) return;
+
+        const batchRows: string[][] = [];
+        for (const order of orders) {
+          const amounts = resolveSalesRecordAmountsFromOrder(order);
+          // 汇总与明细共用同一份金额结果：同批订单金额只算一次
+          if (!order.refund) {
+            summaryBuilder.addOrderAmounts(amounts);
+          }
+          batchRows.push(
+            buildCsvRowFromOrder(order, specsRowsMap.get(order.id), amounts),
+          );
+        }
+        writtenBytes += await writeTempCsvChunk(
+          tempFileHandle,
+          serializeSalesReportCsvRows(batchRows),
         );
 
         if (orders.length < SALES_REPORT_CSV_BATCH_SIZE) break;
-        cursor = { id: orders[orders.length - 1].id };
+        const lastOrder = orders[orders.length - 1];
+        after = { date: lastOrder.date, id: lastOrder.id };
       }
+
+      await tempFileHandle.close();
+      tempFileHandle = null;
+      if (isReplyClosed()) return;
+
+      // 写响应头前校验临时文件完整性；此阶段失败由全局过滤器返回 JSON 错误
+      readHandle = await this.openTempCsvReadHandle(tempFilePath);
+      const tempStat = await readHandle.stat();
+      if (tempStat.size !== writtenBytes) {
+        throw new Error('销售记录 CSV 临时文件校验失败');
+      }
+
+      const periodLabel = resolvePeriodLabel(query);
+      startSalesReportCsv(reply, summaryBuilder.build(), periodLabel);
+      headersStarted = true;
+
+      const readBytes = await readTempCsvText(
+        readHandle,
+        async (text) => writeCsvChunk(reply, text),
+        isReplyClosed,
+      );
+      if (isReplyClosed()) return;
+      if (readBytes !== writtenBytes) {
+        throw new Error('销售记录 CSV 临时文件读取不完整');
+      }
+      responseCompleted = true;
+    } catch (error) {
+      // 响应头已发出后发生读盘/校验失败：中断连接而非正常 end，客户端不会误判为完整下载
+      if (headersStarted) {
+        this.logger.error(
+          '销售记录 CSV 导出回读临时文件失败，已中断响应',
+          error instanceof Error ? error.stack : String(error),
+        );
+        return;
+      }
+      throw error;
     } finally {
-      // 响应头与汇总行已写出，异常时无法再回 JSON，只能关闭连接
-      reply.end();
+      if (tempFileHandle) {
+        try {
+          await tempFileHandle.close();
+        } catch {
+          // 句柄已关闭/异常时忽略，继续清理临时文件
+        }
+      }
+      if (readHandle) {
+        try {
+          await readHandle.close();
+        } catch {
+          // 读取句柄可能因连接中断提前关闭，忽略
+        }
+      }
+      try {
+        await rm(tempFilePath, { force: true });
+      } catch {
+        // 临时文件清理失败不影响本次响应，交由系统临时目录回收
+      }
+      if (headersStarted && reply.destroyed !== true) {
+        if (responseCompleted) {
+          if (reply.writableEnded !== true) {
+            reply.end();
+          }
+        } else if (
+          reply.writableEnded !== true &&
+          typeof reply.destroy === 'function'
+        ) {
+          reply.destroy();
+        }
+      }
     }
   }
 
-  /**
-   * 第一趟扫描：用与一次性导出完全相同的口径累加统计汇总。
-   *
-   * 分批取值、算完即弃，常驻内存只保留一批订单。
-   */
-  private async accumulateCsvSummary(
-    storeId: number,
-    range: { start: number; end: number },
-  ): Promise<SalesReportCsvSummary> {
-    let summary = accumulateSalesReportCsvSummary([]);
-    let cursor: { id: number } | undefined;
-
-    for (;;) {
-      const orders = await querySaleOrdersForCsv(this.prisma, {
-        storeId,
-        range: { start: range.start, end: range.end },
-        cursor,
-        take: SALES_REPORT_CSV_BATCH_SIZE,
-      });
-      if (orders.length === 0) break;
-
-      const batch = accumulateSalesReportCsvSummary(orders);
-      summary = {
-        totalRevenue: Money.fromInputYuan(summary.totalRevenue)
-          .add(Money.fromInputYuan(batch.totalRevenue))
-          .toOutputYuan(),
-        totalProfit: Money.fromInputYuan(summary.totalProfit)
-          .add(Money.fromInputYuan(batch.totalProfit))
-          .toOutputYuan(),
-        orderCount: summary.orderCount + batch.orderCount,
-        avgOrderValue: 0,
-      };
-
-      if (orders.length < SALES_REPORT_CSV_BATCH_SIZE) break;
-      cursor = { id: orders[orders.length - 1].id };
-    }
-
-    // 客单价必须在总额累加完之后再算：分批相除会引入多次取整误差
-    return {
-      ...summary,
-      avgOrderValue:
-        summary.orderCount > 0
-          ? Money.fromInputYuan(summary.totalRevenue)
-              .divide(summary.orderCount)
-              .toOutputYuan()
-          : 0,
-    };
+  /** 打开临时 CSV 读取句柄（独立方法便于单测注入读盘异常） */
+  private openTempCsvReadHandle(filePath: string): Promise<FileHandle> {
+    return openTempCsvForRead(filePath);
   }
 
   /**

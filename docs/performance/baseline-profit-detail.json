@@ -1,0 +1,761 @@
+{
+  "generatedAt": "2026-12-26T12:31:51.962Z",
+  "node": "v26.13.0",
+  "cpuModel": "x64 / darwin",
+  "cases": [
+    {
+      "name": "1000-noded",
+      "rowCount": 1000,
+      "deductionCount": 0,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 0.138259,
+          "minMs": 0.122484,
+          "maxMs": 0.172725,
+          "medianCpuMs": 0.23,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 11296
+        },
+        "legacy": {
+          "medianMs": 0.14387,
+          "minMs": 0.127891,
+          "maxMs": 0.150539,
+          "medianCpuMs": 0.154,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 11176
+        }
+      },
+      "pairingResult": {
+        "digest": "4f84fcc5abfd8f9b",
+        "pairedCount": 0,
+        "deductionCount": 0
+      },
+      "legacyPairingResult": {
+        "digest": "4f84fcc5abfd8f9b",
+        "pairedCount": 0,
+        "deductionCount": 0
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 4.420364,
+          "minMs": 4.021215,
+          "maxMs": 4.83451,
+          "medianCpuMs": 10.019,
+          "medianRssDeltaBytes": 4096,
+          "medianHeapUsedDeltaBytes": 1629392
+        },
+        "digest": "363922d5ef2efd45",
+        "revenueCents": 8349600,
+        "profitCents": 3529123
+      }
+    },
+    {
+      "name": "1000-low",
+      "rowCount": 1000,
+      "deductionCount": 50,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 3.513454,
+          "minMs": 1.838507,
+          "maxMs": 3.786214,
+          "medianCpuMs": 8.331,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 46952
+        },
+        "legacy": {
+          "medianMs": 1.630637,
+          "minMs": 1.151584,
+          "maxMs": 3.332262,
+          "medianCpuMs": 7.345,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 33816
+        }
+      },
+      "pairingResult": {
+        "digest": "460bdb9c3c9c12d3",
+        "pairedCount": 45,
+        "deductionCount": 50
+      },
+      "legacyPairingResult": {
+        "digest": "460bdb9c3c9c12d3",
+        "pairedCount": 45,
+        "deductionCount": 50
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 7.240905,
+          "minMs": 6.011524,
+          "maxMs": 7.382262,
+          "medianCpuMs": 13.676,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 1551888
+        },
+        "digest": "0647bb7c55beef51",
+        "revenueCents": 7537500,
+        "profitCents": 3200986
+      }
+    },
+    {
+      "name": "1000-high",
+      "rowCount": 1000,
+      "deductionCount": 300,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 17.441024,
+          "minMs": 15.459894,
+          "maxMs": 17.691583,
+          "medianCpuMs": 30.752,
+          "medianRssDeltaBytes": 196608,
+          "medianHeapUsedDeltaBytes": 156592
+        },
+        "legacy": {
+          "medianMs": 12.591439,
+          "minMs": 8.395937,
+          "maxMs": 12.765419,
+          "medianCpuMs": 20.171,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 157864
+        }
+      },
+      "pairingResult": {
+        "digest": "8de50d24257a4353",
+        "pairedCount": 207,
+        "deductionCount": 300
+      },
+      "legacyPairingResult": {
+        "digest": "8de50d24257a4353",
+        "pairedCount": 207,
+        "deductionCount": 300
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 20.103072,
+          "minMs": 17.996205,
+          "maxMs": 20.551841,
+          "medianCpuMs": 34.162,
+          "medianRssDeltaBytes": 131072,
+          "medianHeapUsedDeltaBytes": 1095280
+        },
+        "digest": "f34cc1894ba93c95",
+        "revenueCents": 4139100,
+        "profitCents": 1742741
+      }
+    },
+    {
+      "name": "6000-noded",
+      "rowCount": 6000,
+      "deductionCount": 0,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 0.295058,
+          "minMs": 0.278131,
+          "maxMs": 0.378626,
+          "medianCpuMs": 0.302,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 7464
+        },
+        "legacy": {
+          "medianMs": 0.257426,
+          "minMs": 0.242281,
+          "maxMs": 0.267498,
+          "medianCpuMs": 0.265,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 8568
+        }
+      },
+      "pairingResult": {
+        "digest": "4f84fcc5abfd8f9b",
+        "pairedCount": 0,
+        "deductionCount": 0
+      },
+      "legacyPairingResult": {
+        "digest": "4f84fcc5abfd8f9b",
+        "pairedCount": 0,
+        "deductionCount": 0
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 20.264609,
+          "minMs": 17.898647,
+          "maxMs": 21.025295,
+          "medianCpuMs": 26.959,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 8532968
+        },
+        "digest": "6075d033eaf92ce7",
+        "revenueCents": 50477500,
+        "profitCents": 21367884
+      }
+    },
+    {
+      "name": "6000-low",
+      "rowCount": 6000,
+      "deductionCount": 300,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 40.294582,
+          "minMs": 38.621323,
+          "maxMs": 41.855664,
+          "medianCpuMs": 56.009,
+          "medianRssDeltaBytes": 118784,
+          "medianHeapUsedDeltaBytes": 181376
+        },
+        "legacy": {
+          "medianMs": 35.850368,
+          "minMs": 35.54312,
+          "maxMs": 39.92295,
+          "medianCpuMs": 49.202,
+          "medianRssDeltaBytes": 12288,
+          "medianHeapUsedDeltaBytes": 200856
+        }
+      },
+      "pairingResult": {
+        "digest": "643c5f7dfb80ecfb",
+        "pairedCount": 281,
+        "deductionCount": 300
+      },
+      "legacyPairingResult": {
+        "digest": "643c5f7dfb80ecfb",
+        "pairedCount": 281,
+        "deductionCount": 300
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 58.60469,
+          "minMs": 57.266507,
+          "maxMs": 60.052534,
+          "medianCpuMs": 75.567,
+          "medianRssDeltaBytes": 28672,
+          "medianHeapUsedDeltaBytes": 7998184
+        },
+        "digest": "8ce32389a0e2a72f",
+        "revenueCents": 45622500,
+        "profitCents": 19324439
+      }
+    },
+    {
+      "name": "6000-high",
+      "rowCount": 6000,
+      "deductionCount": 1800,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 363.474712,
+          "minMs": 361.810322,
+          "maxMs": 383.326592,
+          "medianCpuMs": 381.806,
+          "medianRssDeltaBytes": 20480,
+          "medianHeapUsedDeltaBytes": 696232
+        },
+        "legacy": {
+          "medianMs": 333.654935,
+          "minMs": 330.707892,
+          "maxMs": 358.767094,
+          "medianCpuMs": 345.312,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 690464
+        }
+      },
+      "pairingResult": {
+        "digest": "9435ad514da1c937",
+        "pairedCount": 1233,
+        "deductionCount": 1800
+      },
+      "legacyPairingResult": {
+        "digest": "9435ad514da1c937",
+        "pairedCount": 1233,
+        "deductionCount": 1800
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 379.373422,
+          "minMs": 376.901232,
+          "maxMs": 398.256158,
+          "medianCpuMs": 399.429,
+          "medianRssDeltaBytes": 4096,
+          "medianHeapUsedDeltaBytes": 5549648
+        },
+        "digest": "9c1d7f074617820c",
+        "revenueCents": 24675000,
+        "profitCents": 10498380
+      }
+    },
+    {
+      "name": "6000-single-order",
+      "rowCount": 6000,
+      "deductionCount": 300,
+      "singleOrder": true,
+      "pairing": {
+        "current": {
+          "medianMs": 63.423409,
+          "minMs": 61.349049,
+          "maxMs": 66.312258,
+          "medianCpuMs": 80.739,
+          "medianRssDeltaBytes": 4096,
+          "medianHeapUsedDeltaBytes": 14820736
+        },
+        "legacy": {
+          "medianMs": 61.769977,
+          "minMs": 61.021954,
+          "maxMs": 62.695486,
+          "medianCpuMs": 76.994,
+          "medianRssDeltaBytes": 28672,
+          "medianHeapUsedDeltaBytes": 17231064
+        }
+      },
+      "pairingResult": {
+        "digest": "c9f17fc446e7cd5e",
+        "pairedCount": 295,
+        "deductionCount": 300
+      },
+      "legacyPairingResult": {
+        "digest": "c9f17fc446e7cd5e",
+        "pairedCount": 295,
+        "deductionCount": 300
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 67.343844,
+          "minMs": 66.743997,
+          "maxMs": 68.275689,
+          "medianCpuMs": 90.17,
+          "medianRssDeltaBytes": 61440,
+          "medianHeapUsedDeltaBytes": 22124464
+        },
+        "digest": "307378e9df3dd5a6",
+        "revenueCents": 45440200,
+        "profitCents": 19481750
+      }
+    },
+    {
+      "name": "10000-noded",
+      "rowCount": 10000,
+      "deductionCount": 0,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 0.536408,
+          "minMs": 0.424508,
+          "maxMs": 0.596135,
+          "medianCpuMs": 0.937,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 8568
+        },
+        "legacy": {
+          "medianMs": 0.468254,
+          "minMs": 0.424307,
+          "maxMs": 0.615158,
+          "medianCpuMs": 0.525,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 8568
+        }
+      },
+      "pairingResult": {
+        "digest": "4f84fcc5abfd8f9b",
+        "pairedCount": 0,
+        "deductionCount": 0
+      },
+      "legacyPairingResult": {
+        "digest": "4f84fcc5abfd8f9b",
+        "pairedCount": 0,
+        "deductionCount": 0
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 33.076215,
+          "minMs": 28.859961,
+          "maxMs": 34.181206,
+          "medianCpuMs": 49.477,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 14174808
+        },
+        "digest": "8cfdf93df8d7cacd",
+        "revenueCents": 84181500,
+        "profitCents": 35756592
+      }
+    },
+    {
+      "name": "10000-low",
+      "rowCount": 10000,
+      "deductionCount": 500,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 96.627925,
+          "minMs": 94.603427,
+          "maxMs": 101.183011,
+          "medianCpuMs": 115.769,
+          "medianRssDeltaBytes": 12288,
+          "medianHeapUsedDeltaBytes": 245296
+        },
+        "legacy": {
+          "medianMs": 92.284588,
+          "minMs": 91.537195,
+          "maxMs": 99.944106,
+          "medianCpuMs": 108.121,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 247872
+        }
+      },
+      "pairingResult": {
+        "digest": "705407ad44d9aa7a",
+        "pairedCount": 474,
+        "deductionCount": 500
+      },
+      "legacyPairingResult": {
+        "digest": "705407ad44d9aa7a",
+        "pairedCount": 474,
+        "deductionCount": 500
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 125.920548,
+          "minMs": 121.086808,
+          "maxMs": 129.424109,
+          "medianCpuMs": 146.233,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 13123808
+        },
+        "digest": "089d76e5572e5c60",
+        "revenueCents": 75695100,
+        "profitCents": 32197724
+      }
+    },
+    {
+      "name": "10000-high",
+      "rowCount": 10000,
+      "deductionCount": 3000,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 1025.53833,
+          "minMs": 1019.02404,
+          "maxMs": 1049.12224,
+          "medianCpuMs": 1043.693,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 1216104
+        },
+        "legacy": null
+      },
+      "pairingResult": {
+        "digest": "579151a910e79d7c",
+        "pairedCount": 2120,
+        "deductionCount": 3000
+      },
+      "legacyPairingResult": {
+        "digest": "579151a910e79d7c",
+        "pairedCount": 2120,
+        "deductionCount": 3000
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 1066.526705,
+          "minMs": 1054.889325,
+          "maxMs": 1093.455518,
+          "medianCpuMs": 1086.643,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 9142584
+        },
+        "digest": "c51e9fed73f854de",
+        "revenueCents": 40487700,
+        "profitCents": 17180753
+      }
+    },
+    {
+      "name": "30000-noded",
+      "rowCount": 30000,
+      "deductionCount": 0,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 1.470835,
+          "minMs": 1.121111,
+          "maxMs": 1.623199,
+          "medianCpuMs": 1.592,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 8568
+        },
+        "legacy": {
+          "medianMs": 1.294863,
+          "minMs": 1.247683,
+          "maxMs": 1.50147,
+          "medianCpuMs": 2.177,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 8568
+        }
+      },
+      "pairingResult": {
+        "digest": "4f84fcc5abfd8f9b",
+        "pairedCount": 0,
+        "deductionCount": 0
+      },
+      "legacyPairingResult": {
+        "digest": "4f84fcc5abfd8f9b",
+        "pairedCount": 0,
+        "deductionCount": 0
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 63.18919,
+          "minMs": 62.230187,
+          "maxMs": 66.446004,
+          "medianCpuMs": 81.775,
+          "medianRssDeltaBytes": 167936,
+          "medianHeapUsedDeltaBytes": 6549272
+        },
+        "digest": "b126afb1efcb65e6",
+        "revenueCents": 254355700,
+        "profitCents": 108084624
+      }
+    },
+    {
+      "name": "30000-low",
+      "rowCount": 30000,
+      "deductionCount": 1000,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 562.091953,
+          "minMs": 560.635066,
+          "maxMs": 584.685235,
+          "medianCpuMs": 583.373,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 432544
+        },
+        "legacy": {
+          "medianMs": 537.164167,
+          "minMs": 534.226239,
+          "maxMs": 571.046188,
+          "medianCpuMs": 558.88,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 446392
+        }
+      },
+      "pairingResult": {
+        "digest": "bde7e7fbe42a1c89",
+        "pairedCount": 971,
+        "deductionCount": 1000
+      },
+      "legacyPairingResult": {
+        "digest": "bde7e7fbe42a1c89",
+        "pairedCount": 971,
+        "deductionCount": 1000
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 633.971221,
+          "minMs": 628.650473,
+          "maxMs": 658.373933,
+          "medianCpuMs": 658.038,
+          "medianRssDeltaBytes": 241664,
+          "medianHeapUsedDeltaBytes": 4995128
+        },
+        "digest": "2e0ce9fa6f19a6dc",
+        "revenueCents": 237262400,
+        "profitCents": 100801955
+      }
+    },
+    {
+      "name": "30000-single-order",
+      "rowCount": 30000,
+      "deductionCount": 1000,
+      "singleOrder": true,
+      "pairing": {
+        "current": {
+          "medianMs": 1064.754229,
+          "minMs": 1060.3306,
+          "maxMs": 1092.528276,
+          "medianCpuMs": 1085.035,
+          "medianRssDeltaBytes": 4096,
+          "medianHeapUsedDeltaBytes": 13565200
+        },
+        "legacy": {
+          "medianMs": 1041.701678,
+          "minMs": 1027.512425,
+          "maxMs": 1076.94575,
+          "medianCpuMs": 1061.793,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 13548400
+        }
+      },
+      "pairingResult": {
+        "digest": "2c1c749cd4e50846",
+        "pairedCount": 985,
+        "deductionCount": 1000
+      },
+      "legacyPairingResult": {
+        "digest": "2c1c749cd4e50846",
+        "pairedCount": 985,
+        "deductionCount": 1000
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 876.892427,
+          "minMs": 857.00145,
+          "maxMs": 886.836667,
+          "medianCpuMs": 896.825,
+          "medianRssDeltaBytes": 241664,
+          "medianHeapUsedDeltaBytes": 16789600
+        },
+        "digest": "eba4f0bad946257f",
+        "revenueCents": 237715900,
+        "profitCents": 101318649
+      }
+    },
+    {
+      "name": "30000-high",
+      "rowCount": 30000,
+      "deductionCount": 9000,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 10574.431382,
+          "minMs": 10424.729098,
+          "maxMs": 10606.027577,
+          "medianCpuMs": 10520.422,
+          "medianRssDeltaBytes": 544768,
+          "medianHeapUsedDeltaBytes": 1672776
+        },
+        "legacy": null
+      },
+      "pairingResult": {
+        "digest": "e88d9ded9f1509f2",
+        "pairedCount": 6305,
+        "deductionCount": 9000
+      },
+      "legacyPairingResult": {
+        "digest": "e88d9ded9f1509f2",
+        "pairedCount": 6305,
+        "deductionCount": 9000
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 10778.883732,
+          "minMs": 10607.54354,
+          "maxMs": 11009.35289,
+          "medianCpuMs": 10718.681,
+          "medianRssDeltaBytes": 86016,
+          "medianHeapUsedDeltaBytes": 4586896
+        },
+        "digest": "2ac2d1c6f458fb2a",
+        "revenueCents": 124991700,
+        "profitCents": 53104373
+      }
+    },
+    {
+      "name": "100000-noded",
+      "rowCount": 100000,
+      "deductionCount": 0,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 6.166955,
+          "minMs": 4.595234,
+          "maxMs": 6.786714,
+          "medianCpuMs": 26.803,
+          "medianRssDeltaBytes": 4096,
+          "medianHeapUsedDeltaBytes": 8280
+        },
+        "legacy": {
+          "medianMs": 5.523047,
+          "minMs": 5.192262,
+          "maxMs": 6.145987,
+          "medianCpuMs": 25.758,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 8280
+        }
+      },
+      "pairingResult": {
+        "digest": "4f84fcc5abfd8f9b",
+        "pairedCount": 0,
+        "deductionCount": 0
+      },
+      "legacyPairingResult": {
+        "digest": "4f84fcc5abfd8f9b",
+        "pairedCount": 0,
+        "deductionCount": 0
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 314.923407,
+          "minMs": 307.801927,
+          "maxMs": 323.630573,
+          "medianCpuMs": 348.292,
+          "medianRssDeltaBytes": 1134592,
+          "medianHeapUsedDeltaBytes": 31960784
+        },
+        "digest": "9f951254ea89f5de",
+        "revenueCents": 850895300,
+        "profitCents": 361998369
+      }
+    },
+    {
+      "name": "100000-low",
+      "rowCount": 100000,
+      "deductionCount": 1000,
+      "singleOrder": false,
+      "pairing": {
+        "current": {
+          "medianMs": 1925.364236,
+          "minMs": 1872.35606,
+          "maxMs": 2533.262586,
+          "medianCpuMs": 1947.944,
+          "medianRssDeltaBytes": 8192,
+          "medianHeapUsedDeltaBytes": 434888
+        },
+        "legacy": {
+          "medianMs": 1908.16899,
+          "minMs": 1848.052585,
+          "maxMs": 2037.558042,
+          "medianCpuMs": 1936.915,
+          "medianRssDeltaBytes": 0,
+          "medianHeapUsedDeltaBytes": 448736
+        }
+      },
+      "pairingResult": {
+        "digest": "60d9004bd923cd10",
+        "pairedCount": 988,
+        "deductionCount": 1000
+      },
+      "legacyPairingResult": {
+        "digest": "60d9004bd923cd10",
+        "pairedCount": 988,
+        "deductionCount": 1000
+      },
+      "pairingConsistent": true,
+      "aggregate": {
+        "current": {
+          "medianMs": 2677.786489,
+          "minMs": 2279.676806,
+          "maxMs": 2702.689366,
+          "medianCpuMs": 2693.858,
+          "medianRssDeltaBytes": 1134592,
+          "medianHeapUsedDeltaBytes": 13572768
+        },
+        "digest": "9f0a6564d4e912a4",
+        "revenueCents": 833973900,
+        "profitCents": 354822331
+      }
+    }
+  ]
+}

@@ -8,6 +8,14 @@ export type ObservabilityProcessSnapshot = {
   heapUsedMb: number;
   heapTotalMb: number;
   externalMb: number;
+  /** 采样窗口 event loop delay P95（毫秒，原始直方图读数，空闲基线约为 eventLoopDelayResolutionMs） */
+  eventLoopDelayP95Ms?: number;
+  /** 采样窗口 event loop delay 最大值（毫秒） */
+  eventLoopDelayMaxMs?: number;
+  /** event loop delay 采样分辨率（毫秒） */
+  eventLoopDelayResolutionMs?: number;
+  /** 距上次采样的 event loop 活跃时间占比（0~100） */
+  eventLoopUtilizationPercent?: number;
 };
 
 export type HealthStatus = 'ok';

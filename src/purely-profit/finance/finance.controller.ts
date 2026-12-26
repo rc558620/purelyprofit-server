@@ -61,6 +61,7 @@ import {
   PaginatedFinanceReconciliationsResponseDto,
 } from './dto/finance-reconciliation.response.dto';
 import { FinanceService } from './finance.service';
+import { runStreamingCsvReply } from '../../shared/stream-export.utils';
 
 @ApiTags('Finance')
 @ApiBearerAuth()
@@ -94,13 +95,15 @@ export class FinanceController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: FinanceReportQueryDto,
     @Res({ passthrough: true }) reply: { raw: ServerResponse },
-  ): Promise<FinanceReportResponseDto | typeof reply> {
+  ): Promise<FinanceReportResponseDto | void> {
     if (query.format === 'csv') {
       // 与 business-analysis B1 修复一致：强制置 export 走套餐门控，
       // 避免无 reportExportEnabled 权限的账号借 format=csv 绕过导出校验。
       query.export = true;
-      await this.financeService.streamReportCsv(reply.raw, user, query);
-      return reply;
+      await runStreamingCsvReply(reply, (raw) =>
+        this.financeService.streamReportCsv(raw, user, query),
+      );
+      return;
     }
     return this.financeService.getReport(user, query);
   }

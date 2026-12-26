@@ -6,6 +6,7 @@ import {
   safeStreamCsvExport,
   setCsvDownloadHeaders,
   toCsvLine,
+  writeCsvChunk,
 } from '../../../shared/stream-export.utils';
 import { toOptionalText, toTimestampMs } from '../../commerce/commerce.utils';
 import {
@@ -21,7 +22,10 @@ import {
   resolveOperatorDisplayName,
   resolveReportProductName,
 } from './sales-record-display-name.utils';
-import { resolveSalesRecordAmountsFromOrder } from './sales-record.domain';
+import {
+  resolveSalesRecordAmountsFromOrder,
+  type SalesRecordOrderAmounts,
+} from './sales-record.domain';
 import { buildSalesRecordPaymentLabels } from './sales-record-payment-labels.shared';
 import type { SalesCsvOrder } from './sales-record-export.query';
 import type { SalesReportOrder } from './sales-record-report.query';
@@ -78,12 +82,14 @@ function resolveOrderAmounts(order: SalesReportOrder) {
 /**
  * @param specsRows 与 `order.items` **原始索引**一一对应的规格名列表（来自 resolveSpecsRowsMap）；
  *                  缺省表示该订单无规格可展示。
+ * @param precomputedAmounts 已算出的订单级金额；传入后汇总与明细复用同一份计算结果。
  */
 export function buildCsvRowFromOrder(
   order: SalesCsvOrder,
   specsRows?: string[][],
+  precomputedAmounts?: SalesRecordOrderAmounts,
 ): string[] {
-  const amounts = resolveOrderAmounts(order);
+  const amounts = precomputedAmounts ?? resolveOrderAmounts(order);
 
   // 商品名称列：自助下单已在线支付的商品由「XX · 自助下单抵扣」抵扣行承载（原商品行排除）；
   // 规格按 **order.items 原始索引**取值（行过滤后再取下标会错位），
@@ -190,34 +196,55 @@ export const EMPTY_SALES_REPORT_CSV_SUMMARY: SalesReportCsvSummary = {
  * 保证营业额 / 利润 / 笔数 / 客单价四个数在任何出口都同源。
  * 入参只依赖报表字段集，CSV 的精简查询与报表查询都能直接传入。
  */
-export function accumulateSalesReportCsvSummary(
-  orders: SalesReportOrder[],
-): SalesReportCsvSummary {
-  let totalRevenue = 0;
-  let totalProfit = 0;
+/** 经营汇总增量累加器：报表 JSON、CSV 汇总行与流式导出共用同一份取整/累加口径。 */
+export interface SalesReportCsvSummaryBuilder {
+  addOrderAmounts(amounts: SalesRecordOrderAmounts): void;
+  build(): SalesReportCsvSummary;
+}
+
+/** 元金额（来自 Money.toOutputYuan 的两位小数）还原为整数分；避免逐单 Decimal 转换 */
+const yuanAmountToCents = (yuan: number): number => Math.round(yuan * 100);
+
+export function createSalesReportCsvSummaryBuilder(): SalesReportCsvSummaryBuilder {
+  let totalRevenueCents = 0;
+  let totalProfitCents = 0;
   let orderCount = 0;
 
+  return {
+    addOrderAmounts(amounts: SalesRecordOrderAmounts): void {
+      totalRevenueCents += yuanAmountToCents(amounts.totalRevenue);
+      totalProfitCents += yuanAmountToCents(amounts.totalProfit);
+      orderCount += 1;
+    },
+    build(): SalesReportCsvSummary {
+      return {
+        totalRevenue: totalRevenueCents / 100,
+        totalProfit: totalProfitCents / 100,
+        orderCount,
+        avgOrderValue:
+          orderCount > 0
+            ? Money.fromDbCents(totalRevenueCents)
+                .divide(orderCount)
+                .toOutputYuan()
+            : 0,
+      };
+    },
+  };
+}
+
+export function accumulateSalesReportCsvSummary(
+  orders: SalesReportOrder[],
+  amountsByOrderId?: ReadonlyMap<number, SalesRecordOrderAmounts>,
+): SalesReportCsvSummary {
+  const builder = createSalesReportCsvSummaryBuilder();
   for (const order of orders) {
     if (order.refund) continue;
-    const amounts = resolveOrderAmounts(order);
-    totalRevenue = Money.fromInputYuan(totalRevenue)
-      .add(Money.fromInputYuan(amounts.totalRevenue))
-      .toOutputYuan();
-    totalProfit = Money.fromInputYuan(totalProfit)
-      .add(Money.fromInputYuan(amounts.totalProfit))
-      .toOutputYuan();
-    orderCount += 1;
+    // 报表 JSON / CSV 导出已算出订单级金额时直接复用，避免同一批订单重复展开可见行与券损计算
+    const amounts =
+      amountsByOrderId?.get(Number(order.id)) ?? resolveOrderAmounts(order);
+    builder.addOrderAmounts(amounts);
   }
-
-  return {
-    totalRevenue,
-    totalProfit,
-    orderCount,
-    avgOrderValue:
-      orderCount > 0
-        ? Money.fromInputYuan(totalRevenue).divide(orderCount).toOutputYuan()
-        : 0,
-  };
+  return builder.build();
 }
 
 function buildSummaryPrefixRows(
@@ -306,4 +333,21 @@ export function writeSalesReportCsvRows(
   for (const row of rows) {
     reply.write(toCsvLine(row));
   }
+}
+
+/** 将一批已渲染的 CSV 行序列化为单个文本块（行格式与逐行写出逐字节一致）。 */
+export function serializeSalesReportCsvRows(rows: string[][]): string {
+  return rows.map((row) => toCsvLine(row)).join('');
+}
+
+/**
+ * 分批导出第二步（带背压）：整批渲染后一次性写入并等待 drain。
+ * 单批内容仍受 SALES_REPORT_CSV_BATCH_SIZE 约束，常驻内存不随导出总量增长。
+ */
+export async function writeSalesReportCsvRowsAsync(
+  reply: ServerResponse,
+  rows: string[][],
+): Promise<void> {
+  if (rows.length === 0) return;
+  await writeCsvChunk(reply, serializeSalesReportCsvRows(rows));
 }
