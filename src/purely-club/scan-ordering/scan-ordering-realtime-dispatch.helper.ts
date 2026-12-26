@@ -1,6 +1,11 @@
 /**
  * 扫码点餐实时事件分发：Redis 消息 → Socket.IO 各业务房间 + 原生订阅者。
  * 与 `scan-ordering-realtime.service.ts` 分离，避免服务文件超过 400 行。
+ *
+ * 多房间合并说明：同一事件的所有目标房间先收集到 Set 去重，再用一次
+ * `namespace.to(rooms).local.emit(event, payload)` 发出。Socket.IO adapter
+ * 内部按 socket id Set 去重，同一 socket 即使同时属于 store / order / session
+ * 多个重叠房间，同一事件也只收到 1 次。
  */
 import type { Logger } from '@nestjs/common';
 import type { Namespace } from 'socket.io';
@@ -31,12 +36,12 @@ export interface RealtimeDispatchDeps {
   onNativeVoucherOrderEvent: (orderNo: string, message: unknown) => void;
 }
 
-interface VoucherDispatchParams {
+interface TargetRoomCollectParams {
   event: RealtimeEvent;
   payload: Record<string, unknown>;
-  orderNo: string;
-  namespace: Namespace | null;
-  deps: RealtimeDispatchDeps;
+  storeId: number | null;
+  orderId: number | null;
+  sessionId: number | null;
 }
 
 export const dispatchRealtimeMessage = async (
@@ -48,66 +53,61 @@ export const dispatchRealtimeMessage = async (
   const storeId = readPositiveInt(payload.storeId);
   const orderId = readPositiveInt(payload.orderId);
   const sessionId = readPositiveInt(payload.sessionId);
+  const orderNo = readNonEmptyString(payload.orderNo);
   const namespace = deps.getNamespace();
 
-  if (event === 'order.created') {
-    deps.logger.debug(
-      `分发 order.created: storeId=${String(storeId)}, orderId=${String(orderId)}, namespaceReady=${Boolean(namespace)}, pid=${process.pid}`,
-    );
-  }
-  // 空间会话结账完成：只发往空间管理门店房间。
-  // 空间会话 ID 与扫码点餐会话 ID 是两套序列，不能落到 session 房间，
-  // 否则同号的点餐会话会收到无关的结账事件。
-  if (isSpaceSessionEvent(event)) {
-    if (storeId) {
-      namespace?.to(buildSpaceStoreRoom(storeId)).local.emit(event, payload);
-    }
-    return;
+  const targetRooms = collectTargetRooms({
+    event,
+    payload,
+    storeId,
+    orderId,
+    sessionId,
+  });
+  if (targetRooms.size > 0) {
+    namespace?.to(Array.from(targetRooms)).local.emit(event, payload);
   }
 
-  if (storeId)
-    namespace?.to(buildStoreRoom(storeId)).local.emit(event, payload);
+  // 原生 WS 订阅者不走 Socket.IO 房间，触发条件与参数保持原契约不变
   if (event === 'order.status_changed' && orderId) {
-    namespace?.to(buildOrderRoom(orderId)).local.emit(event, payload);
     deps.onNativeOrderEvent(orderId, { type: event, payload });
   }
-  if (isVoucherOrderEvent(event)) {
-    const orderNo = readNonEmptyString(payload.orderNo);
-    if (orderNo) {
-      dispatchVoucherOrderEvent({ event, payload, orderNo, namespace, deps });
-    }
-  }
-  if (isSelfOrderEvent(event)) {
-    // 商家端订阅 self-ordering-store 房间（校验 self-ordering 权限）：
-    // created → 右下角弹窗 + 语音；status_changed → 列表/角标刷新
-    if (storeId) {
-      namespace
-        ?.to(buildSelfOrderingStoreRoom(storeId))
-        .local.emit(event, payload);
-    }
-    // 自助下单的 sessionId 是 space_session ID，与扫码点餐会话是两套序列：
-    // 不向 session 房间广播，避免跨门店同号会话收到无关事件（顾客端不订阅该房间）
-  } else if (sessionId) {
-    namespace?.to(buildSessionRoom(sessionId)).local.emit(event, payload);
+  if (event === 'voucher_order.status_changed' && orderNo) {
+    deps.onNativeVoucherOrderEvent(orderNo, { type: event, payload });
   }
 };
 
-const dispatchVoucherOrderEvent = (params: VoucherDispatchParams): void => {
-  const { event, payload, orderNo, namespace, deps } = params;
-  const storeId = readPositiveInt(payload.storeId);
-  // 商家端订阅 voucher-store 房间（校验 space:view）：created（新订单通知）/
-  // confirmed（列表刷新）/ status_changed（退款后列表刷新）
-  //
-  // customerOnly 用于「商家端已经知道、只有 C 端需要回源」的场景（如落账补发
-  // status_changed）：跳过门店房间，避免商家端为同一笔新单打两次列表接口。
-  if (storeId && payload.customerOnly !== true) {
-    namespace
-      ?.to(buildVoucherOrderStoreRoom(storeId))
-      .local.emit(event, payload);
+/**
+ * 严格保持各业务房间隔离规则：
+ * - 空间会话事件只进 space-store（绝不进 store / session）；
+ * - 自助下单事件进 store + self-ordering-store（绝不进 session）；
+ * - voucher 事件仍进 store，且 customerOnly !== true 才进 voucher-store。
+ */
+const collectTargetRooms = (params: TargetRoomCollectParams): Set<string> => {
+  const { event, payload, storeId, orderId, sessionId } = params;
+  const rooms = new Set<string>();
+
+  if (isSpaceSessionEvent(event)) {
+    if (storeId) rooms.add(buildSpaceStoreRoom(storeId));
+    return rooms;
   }
-  if (event === 'voucher_order.status_changed') {
-    // 用户端订阅 voucher-order 房间 + native 订阅者：订单详情自动刷新
-    namespace?.to(buildVoucherOrderRoom(orderNo)).local.emit(event, payload);
-    deps.onNativeVoucherOrderEvent(orderNo, { type: event, payload });
+
+  if (storeId) rooms.add(buildStoreRoom(storeId));
+  if (event === 'order.status_changed' && orderId) {
+    rooms.add(buildOrderRoom(orderId));
   }
+  if (isVoucherOrderEvent(event)) {
+    const orderNo = readNonEmptyString(payload.orderNo);
+    if (storeId && payload.customerOnly !== true) {
+      rooms.add(buildVoucherOrderStoreRoom(storeId));
+    }
+    if (event === 'voucher_order.status_changed' && orderNo) {
+      rooms.add(buildVoucherOrderRoom(orderNo));
+    }
+  }
+  if (isSelfOrderEvent(event)) {
+    if (storeId) rooms.add(buildSelfOrderingStoreRoom(storeId));
+  } else if (sessionId) {
+    rooms.add(buildSessionRoom(sessionId));
+  }
+  return rooms;
 };

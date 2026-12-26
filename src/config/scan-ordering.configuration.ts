@@ -29,6 +29,8 @@ export interface ScanOrderingConfig {
   sessionArchiveNightEndHour: number;
   /** 桌台会话有效期（毫秒）：决定会话 expiresAt 与 diningRound 复用窗口 */
   sessionTtlMs: number;
+  /** 扫码点餐实时事件是否按门店 hash 分片订阅（false 回退单一全局 Redis 频道） */
+  realtimeShardedSubscribeEnabled: boolean;
 }
 
 /** 解析 `scanOrdering` 配置块。 */
@@ -111,5 +113,8 @@ export function resolveScanOrderingConfig(): ScanOrderingConfig {
       process.env.SCAN_ORDERING_SESSION_TTL_MS,
       14400000,
     ),
+    /** 实时分片精准投递开关（默认 true；关闭后发布/订阅/路由完全回退单全局频道） */
+    realtimeShardedSubscribeEnabled:
+      (process.env.REALTIME_SHARDED_SUBSCRIBE_ENABLED ?? 'true') === 'true',
   };
 }

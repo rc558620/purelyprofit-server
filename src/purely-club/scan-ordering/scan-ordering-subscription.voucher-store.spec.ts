@@ -27,6 +27,8 @@ const buildHarness = (businessMode: string | null) => {
       spaceStoreRoom: jest.fn((storeId: number) => `space-store:${storeId}`),
       trackSpaceStorePresence,
       clearSpaceStorePresence,
+      acquireStoreShardSubscription: jest.fn().mockResolvedValue(undefined),
+      releaseStoreShardSubscription: jest.fn(),
     } as unknown as ScanOrderingRealtimeService,
     {
       identityOf: jest.fn(() => ({

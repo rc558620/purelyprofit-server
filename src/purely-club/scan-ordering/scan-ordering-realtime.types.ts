@@ -23,6 +23,24 @@ export interface RealtimeMessage {
   payload: Record<string, unknown>;
 }
 
+/**
+ * 内部 Redis 传输专用的批量事件名（绝不作为 Socket.IO 事件名发给前端）。
+ * Worker 收到后本地逐项展开为 `space_session.live_preview` 再分发。
+ */
+export const SPACE_LIVE_PREVIEW_BATCH_EVENT =
+  'space_session.live_preview_batch' as const;
+
+/** Redis 发布层允许的事件标识（业务事件 + 内部批量 envelope 标识）。 */
+export type RealtimePublishEvent =
+  | RealtimeEvent
+  | typeof SPACE_LIVE_PREVIEW_BATCH_EVENT;
+
+/** 内部批量预览 envelope 的 payload（仅 Redis 内部传输，不直接下发客户端）。 */
+export interface SpaceSessionLivePreviewBatchPayload {
+  storeId: number;
+  items: SpaceSessionLivePreviewPayload[];
+}
+
 /** 取餐号状态（与门店取餐设置一致）。 */
 export type RealtimePickupNumberStatus =
   | 'assigned'

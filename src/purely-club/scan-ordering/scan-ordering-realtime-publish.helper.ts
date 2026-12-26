@@ -1,5 +1,5 @@
 /**
- * 扫码点餐实时事件发布：把事件以 `{ event, payload }` JSON 发到 Redis 频道，
+ * 扫码点餐实时事件发布：把事件以 `{ event, payload }` JSON 发到目标 Redis 频道，
  * 并在 Redis 抖动时按退避重试，避免 fire-and-forget 下事件永久丢失。
  */
 import type { Logger } from '@nestjs/common';
@@ -8,13 +8,15 @@ import {
   SCAN_ORDERING_PUBLISH_RETRY_DELAYS_MS,
   SCAN_ORDERING_REALTIME_CHANNEL,
 } from './scan-ordering-realtime.shared';
-import type { RealtimeEvent } from './scan-ordering-realtime.types';
+import type { RealtimePublishEvent } from './scan-ordering-realtime.types';
 
 export interface PublishRealtimeEventParams {
   redisService: RedisService;
   logger: Logger;
-  event: RealtimeEvent;
+  event: RealtimePublishEvent;
   payload: object;
+  /** 目标频道；缺省为旧全局频道，分片模式下由调用方解析为 shard / broadcast 频道 */
+  channel?: string;
 }
 
 const delay = (ms: number): Promise<void> =>
@@ -32,19 +34,13 @@ export const publishRealtimeEvent = async (
   params: PublishRealtimeEventParams,
 ): Promise<void> => {
   const { redisService, logger, event, payload } = params;
-  // 高频事件（每单至少一次）：只在 debug 级别输出，避免午高峰刷屏
-  if (event === 'order.created') {
-    const record = payload as Record<string, unknown>;
-    logger.debug(
-      `发布 order.created 至 Redis: storeId=${String(record.storeId)}, orderId=${String(record.orderId)}, pid=${process.pid}`,
-    );
-  }
+  const channel = params.channel ?? SCAN_ORDERING_REALTIME_CHANNEL;
   const message = JSON.stringify({ event, payload });
   const retryDelays = SCAN_ORDERING_PUBLISH_RETRY_DELAYS_MS;
   let lastError: unknown;
   for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
     try {
-      await redisService.publish(SCAN_ORDERING_REALTIME_CHANNEL, message);
+      await redisService.publish(channel, message);
       if (attempt > 0) {
         logger.warn(
           `发布扫码点餐实时事件在第 ${attempt} 次重试后成功: event=${event}`,

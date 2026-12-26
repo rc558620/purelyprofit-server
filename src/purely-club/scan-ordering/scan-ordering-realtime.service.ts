@@ -4,41 +4,48 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import type { Namespace } from 'socket.io';
 import { RedisService } from '../../redis/redis.service';
-import { buildSpaceStorePresenceKey } from '../../redis/cache-keys';
-import {
-  dispatchRealtimeMessage,
-  type RealtimeDispatchDeps,
-} from './scan-ordering-realtime-dispatch.helper';
+import type { RealtimeDispatchDeps } from './scan-ordering-realtime-dispatch.helper';
 import { publishRealtimeEvent } from './scan-ordering-realtime-publish.helper';
+import { handleRealtimeRedisMessage } from './scan-ordering-realtime-receive.helper';
+import { chunkSpaceLivePreviewItems } from './scan-ordering-realtime-batch.helper';
+import { NativeRealtimeSubscriberRegistry } from './scan-ordering-realtime-native.helper';
+import {
+  resolveRealtimePublishChannel,
+  ScanOrderingShardRegistry,
+} from './scan-ordering-realtime-shard.helper';
+import {
+  clearSpaceStorePresenceState,
+  readOnlineSpaceStoreIds,
+  trackSpaceStorePresenceState,
+} from './scan-ordering-space-presence.helper';
 import {
   buildOrderRoom,
   buildSelfOrderingStoreRoom,
   buildSessionRoom,
-  buildSpaceStorePresenceMember,
   buildSpaceStoreRoom,
   buildStoreRoom,
   buildVoucherOrderRoom,
   buildVoucherOrderStoreRoom,
   SCAN_ORDERING_REALTIME_CHANNEL,
-  SPACE_STORE_PRESENCE_TTL_SECONDS,
 } from './scan-ordering-realtime.shared';
-import type {
-  OrderCreatedPayload,
-  OrderStatusChangedPayload,
-  RealtimeEvent,
-  RealtimeMessage,
-  SelfOrderCreatedPayload,
-  SelfOrderStatusChangedPayload,
-  ServiceCallCreatedPayload,
-  ServiceCallUpdatedPayload,
-  SpaceSessionAutoCheckoutFailedPayload,
-  SpaceSessionLivePreviewPayload,
-  SpaceSessionSettledPayload,
-  VoucherOrderConfirmedPayload,
-  VoucherOrderCreatedPayload,
-  VoucherOrderStatusChangedPayload,
+import {
+  SPACE_LIVE_PREVIEW_BATCH_EVENT,
+  type OrderCreatedPayload,
+  type OrderStatusChangedPayload,
+  type RealtimeEvent,
+  type SelfOrderCreatedPayload,
+  type SelfOrderStatusChangedPayload,
+  type ServiceCallCreatedPayload,
+  type ServiceCallUpdatedPayload,
+  type SpaceSessionAutoCheckoutFailedPayload,
+  type SpaceSessionLivePreviewPayload,
+  type SpaceSessionSettledPayload,
+  type VoucherOrderConfirmedPayload,
+  type VoucherOrderCreatedPayload,
+  type VoucherOrderStatusChangedPayload,
 } from './scan-ordering-realtime.types';
 
 export { SCAN_ORDERING_NAMESPACE } from './scan-ordering-realtime.shared';
@@ -57,27 +64,40 @@ export class ScanOrderingRealtimeService
     },
   );
   private unsubscribeRedis: (() => Promise<void>) | null = null;
-  private readonly nativeOrderSubscribers = new Map<
-    number,
-    Set<(payload: unknown) => void>
-  >();
-  private readonly nativeVoucherOrderSubscribers = new Map<
-    string,
-    Set<(payload: unknown) => void>
-  >();
+  private shardRegistry: ScanOrderingShardRegistry | null = null;
+  private currentNativeSubscriberCount = 0;
+  private readonly nativeRegistry = new NativeRealtimeSubscriberRegistry(
+    (total) => {
+      this.currentNativeSubscriberCount = total;
+      this.shardRegistry?.updateNativeSubscriberCount(total);
+    },
+  );
 
-  constructor(private readonly redisService: RedisService) {}
+  constructor(
+    private readonly redisService: RedisService,
+    private readonly configService: ConfigService,
+  ) {}
 
   async onModuleInit(): Promise<void> {
+    if (this.isShardedSubscribeEnabled()) {
+      const registry = this.getOrCreateShardRegistry();
+      registry.updateNativeSubscriberCount(this.currentNativeSubscriberCount);
+      await registry.init();
+      return;
+    }
     this.unsubscribeRedis = await this.redisService.subscribe(
       SCAN_ORDERING_REALTIME_CHANNEL,
-      (message) => this.handleRedisMessage(message),
+      (message) => {
+        void this.handleRedisMessage(message);
+      },
     );
   }
 
   async onModuleDestroy(): Promise<void> {
     await this.unsubscribeRedis?.();
     this.unsubscribeRedis = null;
+    await this.shardRegistry?.dispose();
+    this.shardRegistry = null;
   }
 
   // 只能保存 /scan-ordering Namespace；使用顶层 Server 会把事件发到默认 / namespace。
@@ -92,7 +112,7 @@ export class ScanOrderingRealtimeService
   }
 
   async checkReadiness(): Promise<void> {
-    if (!this.unsubscribeRedis || !this.socketIoAdapterReady) {
+    if (!this.isRealtimeSubscriptionReady() || !this.socketIoAdapterReady) {
       throw new Error('扫码点餐实时订阅或 Socket.IO Redis adapter 尚未建立');
     }
     await this.redisService.checkReadiness();
@@ -161,99 +181,84 @@ export class ScanOrderingRealtimeService
   }
 
   /**
-   * 记录某连接的空间管理门店房间在线态（分钟任务按需计算）。
-   * 写入失败只影响按需优化，不阻断入房。
+   * 批量空间实时预览发布：一次或少量多次 Redis PUBLISH（内部按 100 条 / 256KB 分块）。
+   * 接收端本地逐项展开为单条 `space_session.live_preview`，前端协议零变更。
    */
+  publishSpaceSessionLivePreviewBatch(
+    storeId: number,
+    items: SpaceSessionLivePreviewPayload[],
+  ): void {
+    if (!storeId || items.length === 0) return;
+    for (const chunk of chunkSpaceLivePreviewItems(items)) {
+      void publishRealtimeEvent({
+        redisService: this.redisService,
+        logger: this.logger,
+        event: SPACE_LIVE_PREVIEW_BATCH_EVENT,
+        payload: { storeId, items: chunk },
+        channel: this.resolvePublishChannel(storeId),
+      });
+    }
+  }
+
+  /**
+   * 门店房间入房 ack 前调用：确保分片模式下本 Worker 已订阅该门店所在 shard。
+   * 与 releaseStoreShardSubscription 成对使用（非分片模式下为 no-op）。
+   */
+  async acquireStoreShardSubscription(storeId: number): Promise<void> {
+    if (!this.isShardedSubscribeEnabled() || storeId <= 0) return;
+    await this.getOrCreateShardRegistry().retainStore(storeId);
+  }
+
+  /** 释放门店分片引用（断连或入房失败回滚时调用） */
+  releaseStoreShardSubscription(storeId: number): void {
+    if (storeId <= 0) return;
+    this.shardRegistry?.releaseStore(storeId);
+  }
+
+  /** 记录某连接的空间管理门店房间在线态（分钟任务按需计算） */
   async trackSpaceStorePresence(
     storeId: number,
     socketId: string,
     now = Date.now(),
   ): Promise<void> {
-    if (!storeId || !socketId) return;
-    const expiresAt = now + SPACE_STORE_PRESENCE_TTL_SECONDS * 1000;
-    try {
-      await this.redisService.zadd(
-        buildSpaceStorePresenceKey(),
-        expiresAt,
-        buildSpaceStorePresenceMember(storeId, socketId),
-        SPACE_STORE_PRESENCE_TTL_SECONDS,
-      );
-    } catch (error) {
-      this.logger.debug(
-        `空间门店在线态写入失败 storeId=${storeId} reason=${
-          error instanceof Error ? error.message : 'UnknownError'
-        }`,
-      );
-    }
+    return trackSpaceStorePresenceState(
+      this.redisService,
+      this.logger,
+      storeId,
+      socketId,
+      now,
+    );
   }
 
-  /** 连接断开时移除该连接的门店在线态 */
   async clearSpaceStorePresence(
     storeId: number,
     socketId: string,
   ): Promise<void> {
-    if (!storeId || !socketId) return;
-    try {
-      await this.redisService.zrem(
-        buildSpaceStorePresenceKey(),
-        buildSpaceStorePresenceMember(storeId, socketId),
-      );
-    } catch (error) {
-      this.logger.debug(
-        `空间门店在线态清理失败 storeId=${storeId} reason=${
-          error instanceof Error ? error.message : 'UnknownError'
-        }`,
-      );
-    }
+    return clearSpaceStorePresenceState(
+      this.redisService,
+      this.logger,
+      storeId,
+      socketId,
+    );
   }
 
-  /**
-   * 读取当前存在在线订阅的门店 ID 列表（固定 2 次 Redis RTT）。
-   *
-   * 返回 null 表示在线态不可用（Redis 异常），调用方应按「全部门店」兜底，
-   * 不能把读取失败当成「无人在线」而跳过推送。
-   */
+  /** 读取当前存在在线订阅的门店 ID 列表；Redis 异常返回 null 由调用方全量兜底 */
   async getOnlineSpaceStoreIds(now = Date.now()): Promise<number[] | null> {
-    try {
-      const key = buildSpaceStorePresenceKey();
-      await this.redisService.zremrangebyscore(key, '-inf', now);
-      const members = await this.redisService.zrange(key, 0, -1);
-      const storeIds = new Set<number>();
-      for (const member of members) {
-        const storeId = Number.parseInt(member.split(':')[0] ?? '', 10);
-        if (Number.isInteger(storeId) && storeId > 0) storeIds.add(storeId);
-      }
-      return Array.from(storeIds);
-    } catch (error) {
-      this.logger.debug(
-        `空间门店在线态读取失败，按全部门店兜底 reason=${
-          error instanceof Error ? error.message : 'UnknownError'
-        }`,
-      );
-      return null;
-    }
+    return readOnlineSpaceStoreIds(this.redisService, this.logger, now);
   }
 
   subscribeNativeOrder(
     orderId: number,
     listener: (payload: unknown) => void,
   ): () => void {
-    return this.registerNativeSubscriber(
-      this.nativeOrderSubscribers,
-      orderId,
-      listener,
-    );
+    return this.nativeRegistry.subscribeOrder(orderId, listener);
   }
 
   subscribeNativeVoucherOrder(
     orderNo: string,
     listener: (payload: unknown) => void,
   ): () => void {
-    return this.registerNativeSubscriber(
-      this.nativeVoucherOrderSubscribers,
-      orderNo,
-      listener,
-    );
+    return this.nativeRegistry.subscribeVoucherOrder(orderNo, listener);
   }
 
   storeRoom(storeId: number): string {
@@ -268,17 +273,14 @@ export class ScanOrderingRealtimeService
     return buildVoucherOrderRoom(orderNo);
   }
 
-  /** 团购券订单门店房间（商家端订阅，校验 space:view，与扫码点餐 store 房间隔离） */
   voucherOrderStoreRoom(storeId: number): string {
     return buildVoucherOrderStoreRoom(storeId);
   }
 
-  /** 自助下单门店房间（商家端订阅，校验 self-ordering 权限，与其他业务房间隔离） */
   selfOrderingStoreRoom(storeId: number): string {
     return buildSelfOrderingStoreRoom(storeId);
   }
 
-  /** 空间管理门店房间（商家端订阅，校验 space:view，与扫码点餐房间隔离） */
   spaceStoreRoom(storeId: number): string {
     return buildSpaceStoreRoom(storeId);
   }
@@ -287,24 +289,62 @@ export class ScanOrderingRealtimeService
     return buildSessionRoom(sessionId);
   }
 
+  private isShardedSubscribeEnabled(): boolean {
+    return (
+      this.configService.get<boolean>(
+        'scanOrdering.realtimeShardedSubscribeEnabled',
+      ) ?? true
+    );
+  }
+
+  private isRealtimeSubscriptionReady(): boolean {
+    if (this.isShardedSubscribeEnabled()) return this.shardRegistry !== null;
+    return this.unsubscribeRedis !== null;
+  }
+
+  private resolvePublishChannel(storeId: unknown): string {
+    return resolveRealtimePublishChannel(
+      storeId,
+      this.isShardedSubscribeEnabled(),
+    );
+  }
+
+  private getOrCreateShardRegistry(): ScanOrderingShardRegistry {
+    if (!this.shardRegistry) {
+      this.shardRegistry = new ScanOrderingShardRegistry({
+        createSubscriber: () => this.redisService.getClient().duplicate(),
+        logger: this.logger,
+        onMessage: (message) => {
+          void this.handleRedisMessage(message);
+        },
+      });
+    }
+    return this.shardRegistry;
+  }
+
   private publish(event: RealtimeEvent, payload: object): void {
     void publishRealtimeEvent({
       redisService: this.redisService,
       logger: this.logger,
       event,
       payload,
+      channel: this.resolvePublishChannel(
+        (payload as Record<string, unknown>).storeId,
+      ),
     });
   }
 
-  private handleRedisMessage(message: string): void {
-    try {
-      const realtimeMessage = JSON.parse(message) as RealtimeMessage;
-      void dispatchRealtimeMessage(realtimeMessage, this.buildDispatchDeps());
-    } catch (error) {
-      this.logger.error(
-        `解析扫码点餐实时事件失败: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
+  private async handleRedisMessage(message: string): Promise<void> {
+    await handleRealtimeRedisMessage(message, {
+      shardedEnabled: () => this.isShardedSubscribeEnabled(),
+      dispatchDeps: this.buildDispatchDeps(),
+      hasLocalActiveStore: (storeId) =>
+        this.shardRegistry?.hasLocalActiveStore(storeId) ?? false,
+      hasNativeOrderSubscriber: (orderId) =>
+        this.nativeRegistry.hasOrderSubscriber(orderId),
+      hasNativeVoucherSubscriber: (orderNo) =>
+        this.nativeRegistry.hasVoucherOrderSubscriber(orderNo),
+    });
   }
 
   private buildDispatchDeps(): RealtimeDispatchDeps {
@@ -313,53 +353,9 @@ export class ScanOrderingRealtimeService
       getNamespace: () => this.namespace,
       logger: this.logger,
       onNativeOrderEvent: (orderId, payload) =>
-        this.publishToNativeOrderSubscribers(orderId, payload),
+        this.nativeRegistry.publishOrder(orderId, payload),
       onNativeVoucherOrderEvent: (orderNo, payload) =>
-        this.publishToNativeVoucherOrderSubscribers(orderNo, payload),
+        this.nativeRegistry.publishVoucherOrder(orderNo, payload),
     };
-  }
-
-  private registerNativeSubscriber<K>(
-    registry: Map<K, Set<(payload: unknown) => void>>,
-    key: K,
-    listener: (payload: unknown) => void,
-  ): () => void {
-    const listeners = registry.get(key) ?? new Set();
-    listeners.add(listener);
-    registry.set(key, listeners);
-    return () => {
-      const current = registry.get(key);
-      if (!current) return;
-      current.delete(listener);
-      if (current.size === 0) registry.delete(key);
-    };
-  }
-
-  private publishToNativeOrderSubscribers(
-    orderId: number,
-    message: unknown,
-  ): void {
-    const listeners = this.nativeOrderSubscribers.get(orderId);
-    const connectionCount = listeners?.size ?? 0;
-    this.logger.debug(
-      `原生订单 WebSocket 推送: orderId=${orderId}, connections=${connectionCount}, pid=${process.pid}`,
-    );
-    for (const listener of listeners ?? []) {
-      listener(message);
-    }
-  }
-
-  private publishToNativeVoucherOrderSubscribers(
-    orderNo: string,
-    message: unknown,
-  ): void {
-    const listeners = this.nativeVoucherOrderSubscribers.get(orderNo);
-    const connectionCount = listeners?.size ?? 0;
-    this.logger.debug(
-      `原生团购券订单 WebSocket 推送: orderNo=${orderNo}, connections=${connectionCount}, pid=${process.pid}`,
-    );
-    for (const listener of listeners ?? []) {
-      listener(message);
-    }
   }
 }

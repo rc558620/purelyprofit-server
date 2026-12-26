@@ -1,8 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
-import {
-  SpaceSessionStatus as PrismaSpaceSessionStatus,
-  type Prisma,
-} from '@prisma/client';
+import { ConfigService } from '@nestjs/config';
+import { SpaceSessionStatus as PrismaSpaceSessionStatus } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { RedisService } from '../../../redis/redis.service';
 import { RedisLockService } from '../../../redis/redis-lock.service';
@@ -12,12 +10,18 @@ import { ScanOrderingRealtimeService } from '../../../purely-club/scan-ordering/
 import {
   LIVE_PREVIEW_SESSION_INCLUDE,
   computeLivePreviewSnapshot,
-  loadLivePreviewVoucherFactsByCode,
-  type LivePreviewAmounts,
   type LivePreviewSessionInput,
   type LivePreviewVoucherFactsByCode,
 } from './space-session-live-preview.shared';
 import { isSpacePackageSession } from './space-session-package-settlement.shared';
+import {
+  buildMinuteCandidateWhere,
+  buildPackageSessionWhere,
+  buildSnapshotSignature,
+  groupSessionsByStore,
+  publishStoreSessionsTick,
+  type StoreTickStats,
+} from './space-session-live-preview-store-tick.helper';
 
 /** 上次广播快照缓存 TTL（秒）：覆盖会话最长存活周期，用于进程重启后仍能去重 */
 const LIVE_PREVIEW_BROADCAST_SNAPSHOT_TTL_SECONDS = 24 * 60 * 60;
@@ -49,15 +53,6 @@ export interface PublishTickOptions {
   lockTtlSeconds?: number;
 }
 
-/** 单门店一轮广播统计（供汇总指标与日志使用） */
-interface StoreTickStats {
-  candidates: number;
-  published: number;
-  skipped: number;
-  failed: number;
-  deferred: number;
-}
-
 /**
  * 空间会话实时金额预览发布器。
  *
@@ -79,6 +74,7 @@ export class SpaceSessionLivePreviewPublisherService {
     private readonly redisService: RedisService,
     private readonly redisLockService: RedisLockService,
     private readonly realtimeService: ScanOrderingRealtimeService,
+    private readonly configService: ConfigService,
   ) {}
 
   /**
@@ -274,10 +270,7 @@ export class SpaceSessionLivePreviewPublisherService {
     return true;
   }
 
-  /**
-   * 按门店批量处理：券事实一次预取、Redis 签名批量读取/写回、
-   * 单会话异常按门店汇总日志，避免 Redis 抖动时刷屏。
-   */
+  /** 按门店批量处理：候选计算/去重在 tick helper 完成，按开关走批量或逐条发布 */
   private async publishStoreSessions(
     storeId: number,
     sessions: LivePreviewSessionInput[],
@@ -285,87 +278,21 @@ export class SpaceSessionLivePreviewPublisherService {
     startedAt: number,
     budgetMs: number,
   ): Promise<StoreTickStats> {
-    const stats: StoreTickStats = {
-      candidates: sessions.length,
-      published: 0,
-      skipped: 0,
-      failed: 0,
-      deferred: 0,
-    };
-    if (sessions.length === 0) return stats;
-
-    const voucherFactsByCode = await loadLivePreviewVoucherFactsByCode(
-      this.prisma,
+    return publishStoreSessionsTick({
+      prisma: this.prisma,
+      logger: this.logger,
+      realtimeService: this.realtimeService,
       storeId,
-      sessions.map((session) => session.prepaidVoucherCode),
-    );
-    const candidates: Array<{
-      session: (typeof sessions)[number];
-      snapshot: LivePreviewAmounts & { asOf: number };
-      signature: string;
-    }> = [];
-    let firstErrorMessage = '';
-    let deferred = false;
-
-    for (const session of sessions) {
-      if (Date.now() - startedAt > budgetMs) {
-        deferred = true;
-        break;
-      }
-      try {
-        const snapshot = await computeLivePreviewSnapshot(
-          this.prisma,
-          session,
-          now,
-          voucherFactsByCode,
-        );
-        candidates.push({
-          session,
-          snapshot,
-          signature: buildSnapshotSignature(snapshot),
-        });
-      } catch (error) {
-        stats.failed += 1;
-        firstErrorMessage ||=
-          error instanceof Error ? error.name : 'UnknownError';
-      }
-    }
-    if (deferred) {
-      // 预算用尽的剩余会话（含当前未处理项）留到下一轮
-      const processed = candidates.length + stats.failed;
-      stats.deferred = Math.max(0, sessions.length - processed);
-    }
-    if (stats.failed > 0) {
-      this.logger.warn(
-        `[space-live-preview] store_compute_partial_failed storeId=${storeId} failed=${stats.failed} sample=${firstErrorMessage}`,
-      );
-    }
-    if (candidates.length === 0) return stats;
-
-    const lastSignatures = await this.readLastSignatures(
-      candidates.map((candidate) => candidate.session.id),
-    );
-    const changed = candidates.filter(
-      (candidate, index) => lastSignatures[index] !== candidate.signature,
-    );
-    stats.skipped = candidates.length - changed.length;
-    for (const candidate of changed) {
-      this.realtimeService.publishSpaceSessionLivePreview({
-        storeId: candidate.session.storeId,
-        sessionId: candidate.session.id,
-        ...candidate.snapshot,
-      });
-    }
-    if (changed.length > 0) {
-      await this.writeLastSignatures(
-        changed.map((candidate) => ({
-          sessionId: candidate.session.id,
-          signature: candidate.signature,
-        })),
-      );
-    }
-    stats.published = changed.length;
-    return stats;
+      sessions,
+      now,
+      startedAt,
+      budgetMs,
+      batchEnabled:
+        this.configService.get<boolean>('space.spaceLivePreviewBatchEnabled') ??
+        true,
+      readLastSignatures: (sessionIds) => this.readLastSignatures(sessionIds),
+      writeLastSignatures: (entries) => this.writeLastSignatures(entries),
+    });
   }
 
   /** 批量读取上次广播签名（一次 MGET；失败按未去重处理，宁可多推一次不丢更新） */
@@ -421,39 +348,3 @@ export class SpaceSessionLivePreviewPublisherService {
     }
   }
 }
-
-/** 去重签名只含展示字段，排除每次都变化的 asOf */
-const buildSnapshotSignature = (snapshot: LivePreviewAmounts): string =>
-  JSON.stringify({ ...snapshot, asOf: undefined });
-
-/** 套餐会话过滤条件（与 isSpacePackageSession 口径一致） */
-const buildPackageSessionWhere = (): Prisma.SpaceSessionWhereInput => ({
-  OR: [
-    { voucherOrderId: { not: null } },
-    { packageSpacePolicy: { not: null } },
-  ],
-});
-
-/**
- * 定时任务候选条件：活跃、空间未软删、且为空间套餐会话。
- *
- * 普通计时/纯消费会话由前端本地口径展示，不消费实时预览推送；
- * 套餐会话按毫秒口径实时计费，时间推进会改变金额，才需要定时补推。
- */
-const buildMinuteCandidateWhere = (): Prisma.SpaceSessionWhereInput => ({
-  status: PrismaSpaceSessionStatus.active,
-  space: { deletedAt: null },
-  ...buildPackageSessionWhere(),
-});
-
-const groupSessionsByStore = (
-  sessions: LivePreviewSessionInput[],
-): Map<number, LivePreviewSessionInput[]> => {
-  const grouped = new Map<number, LivePreviewSessionInput[]>();
-  for (const session of sessions) {
-    const rows = grouped.get(session.storeId) ?? [];
-    rows.push(session);
-    grouped.set(session.storeId, rows);
-  }
-  return grouped;
-};

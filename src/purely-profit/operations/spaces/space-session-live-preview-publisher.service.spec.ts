@@ -63,12 +63,21 @@ describe('SpaceSessionLivePreviewPublisherService', () => {
   };
   const realtimeService = {
     publishSpaceSessionLivePreview: jest.fn(),
+    publishSpaceSessionLivePreviewBatch: jest.fn(),
     getOnlineSpaceStoreIds: jest.fn(),
+  };
+  // 原有断言默认走逐条旧路径；批量开关专项在文末 describe 内开启
+  let batchEnabled = false;
+  const configService = {
+    get: jest.fn((key: string) =>
+      key === 'space.spaceLivePreviewBatchEnabled' ? batchEnabled : undefined,
+    ),
   };
   let service: SpaceSessionLivePreviewPublisherService;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    batchEnabled = false;
     storedSignatures.clear();
     nowSpy = jest.spyOn(Date, 'now').mockReturnValue(NOW);
     redisLockService.acquireLock.mockResolvedValue({
@@ -85,6 +94,7 @@ describe('SpaceSessionLivePreviewPublisherService', () => {
       redisService as never,
       redisLockService as never,
       realtimeService as never,
+      configService as never,
     );
   });
 
@@ -378,5 +388,69 @@ describe('SpaceSessionLivePreviewPublisherService', () => {
       'space:live-preview:tick',
       { ttlSeconds: 60 },
     );
+  });
+
+  describe('批量预览开关', () => {
+    const seedManySessions = (count: number): void => {
+      const sessions = Array.from({ length: count }, (_, index) =>
+        makeSession({ id: 100 + index, storeId: 18 }),
+      );
+      prisma.spaceSession.findMany.mockReset();
+      prisma.spaceSession.findMany.mockResolvedValue(sessions);
+    };
+
+    it('开关开启：单门店 N 个变更会话只调 1 次批量发布，并正常写回签名', async () => {
+      batchEnabled = true;
+      seedManySessions(20);
+
+      const published = await service.publishActiveSessionLivePreviews(NOW);
+
+      expect(published).toBe(20);
+      expect(
+        realtimeService.publishSpaceSessionLivePreviewBatch,
+      ).toHaveBeenCalledTimes(1);
+      const [storeId, items] =
+        realtimeService.publishSpaceSessionLivePreviewBatch.mock.calls[0];
+      expect(storeId).toBe(18);
+      expect(items).toHaveLength(20);
+      expect(
+        realtimeService.publishSpaceSessionLivePreview,
+      ).not.toHaveBeenCalled();
+      expect(redisService.executePipeline).toHaveBeenCalledTimes(1);
+      expect(
+        storedSignatures.get(buildSpaceLivePreviewBroadcastSnapshotKey(100)),
+      ).toEqual(expect.any(String));
+
+      // 第二轮无变更：批量发布也不触发
+      await service.publishActiveSessionLivePreviews(NOW);
+      expect(
+        realtimeService.publishSpaceSessionLivePreviewBatch,
+      ).toHaveBeenCalledTimes(1);
+    });
+
+    it('开关关闭：回退逐条 publishSpaceSessionLivePreview，不调批量方法', async () => {
+      batchEnabled = false;
+      seedManySessions(5);
+
+      await service.publishActiveSessionLivePreviews(NOW);
+
+      expect(
+        realtimeService.publishSpaceSessionLivePreviewBatch,
+      ).not.toHaveBeenCalled();
+      expect(
+        realtimeService.publishSpaceSessionLivePreview,
+      ).toHaveBeenCalledTimes(5);
+    });
+
+    it('写路径单会话推送不受批量开关影响，仍走原单条接口', async () => {
+      batchEnabled = true;
+      await service.publishForSession(9, { force: true });
+      expect(
+        realtimeService.publishSpaceSessionLivePreview,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        realtimeService.publishSpaceSessionLivePreviewBatch,
+      ).not.toHaveBeenCalled();
+    });
   });
 });

@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
 import type { Namespace } from 'socket.io';
 import { RedisService } from '../../redis/redis.service';
 import {
@@ -30,6 +31,16 @@ describe('ScanOrderingRealtimeService', () => {
     zcard: jest.fn(),
     zrange: jest.fn(),
     zremrangebyscore: jest.fn(),
+    getClient: jest.fn(),
+  };
+
+  // 本文件原有断言聚焦「非分片 + 单全局频道」旧路径；分片/批量专项见新增 spec
+  const configService = {
+    get: jest.fn((key: string) =>
+      key === 'scanOrdering.realtimeShardedSubscribeEnabled'
+        ? false
+        : undefined,
+    ),
   };
 
   const emit = jest.fn();
@@ -53,6 +64,7 @@ describe('ScanOrderingRealtimeService', () => {
       providers: [
         ScanOrderingRealtimeService,
         { provide: RedisService, useValue: redisService },
+        { provide: ConfigService, useValue: configService },
       ],
     }).compile();
     service = module.get<ScanOrderingRealtimeService>(
@@ -192,9 +204,10 @@ describe('ScanOrderingRealtimeService', () => {
     );
     await flush();
 
-    expect(namespace.to).toHaveBeenCalledWith('store:11');
-    expect(namespace.to).toHaveBeenCalledWith('session:55');
-    expect(namespace.to).not.toHaveBeenCalledWith('order:100');
+    expect(namespace.to).toHaveBeenCalledTimes(1);
+    const rooms = (namespace.to as jest.Mock).mock.calls[0][0] as string[];
+    expect(rooms).toEqual(expect.arrayContaining(['store:11', 'session:55']));
+    expect(rooms).not.toContain('order:100');
     expect(emit).toHaveBeenCalledWith('order.created', orderCreatedPayload);
   });
 
@@ -213,9 +226,10 @@ describe('ScanOrderingRealtimeService', () => {
     );
     await flush();
 
-    expect(namespace.to).toHaveBeenCalledWith('store:11');
-    expect(namespace.to).toHaveBeenCalledWith('order:100');
-    expect(namespace.to).toHaveBeenCalledWith('session:55');
+    expect(namespace.to).toHaveBeenCalledTimes(1);
+    expect(namespace.to).toHaveBeenCalledWith(
+      expect.arrayContaining(['store:11', 'order:100', 'session:55']),
+    );
     expect(emit).toHaveBeenCalledWith(
       'order.status_changed',
       expect.objectContaining({ orderId: 100, status: 'served' }),
@@ -318,10 +332,9 @@ describe('ScanOrderingRealtimeService', () => {
     );
     await flush();
 
-    expect(namespace.to).toHaveBeenCalledWith('space-store:11');
+    expect(namespace.to).toHaveBeenCalledTimes(1);
     // 空间会话与扫码点餐会话是两套 ID 序列：同号点餐会话不能收到该事件
-    expect(namespace.to).not.toHaveBeenCalledWith('session:9');
-    expect(namespace.to).not.toHaveBeenCalledWith('store:11');
+    expect(namespace.to).toHaveBeenCalledWith(['space-store:11']);
     expect(emit).toHaveBeenCalledWith(
       'space_session.settled',
       spaceSessionSettledPayload,
@@ -357,8 +370,8 @@ describe('ScanOrderingRealtimeService', () => {
     );
     await flush();
 
-    expect(namespace.to).toHaveBeenCalledWith('space-store:11');
-    expect(namespace.to).not.toHaveBeenCalledWith('session:9');
+    expect(namespace.to).toHaveBeenCalledTimes(1);
+    expect(namespace.to).toHaveBeenCalledWith(['space-store:11']);
     expect(emit).toHaveBeenCalledWith(
       'space_session.auto_checkout_failed',
       failedPayload,
@@ -401,9 +414,8 @@ describe('ScanOrderingRealtimeService', () => {
     );
     await flush();
 
-    expect(namespace.to).toHaveBeenCalledWith('space-store:11');
-    expect(namespace.to).not.toHaveBeenCalledWith('session:9');
-    expect(namespace.to).not.toHaveBeenCalledWith('store:11');
+    expect(namespace.to).toHaveBeenCalledTimes(1);
+    expect(namespace.to).toHaveBeenCalledWith(['space-store:11']);
     expect(emit).toHaveBeenCalledWith(
       'space_session.live_preview',
       livePreviewPayload,

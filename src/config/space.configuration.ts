@@ -9,6 +9,8 @@ export interface SpaceConfig {
   qrTokenEncryptionKey: string;
   /** 上一代空间码加密密钥（可选），用于密钥轮换后仍能解密历史空间码密文 */
   qrTokenEncryptionKeyPrevious: string;
+  /** 空间实时预览定时轮次是否合并批量 Redis PUBLISH（false 回退逐条发布） */
+  spaceLivePreviewBatchEnabled: boolean;
 }
 
 /**
@@ -39,5 +41,8 @@ export function resolveSpaceConfig(): SpaceConfig {
      */
     qrTokenEncryptionKeyPrevious:
       process.env.SPACE_QR_TOKEN_ENCRYPTION_KEY_PREVIOUS ?? '',
+    /** 空间实时预览批量发布开关（默认 true；关闭仅影响发送端，接收端始终兼容两种格式） */
+    spaceLivePreviewBatchEnabled:
+      (process.env.SPACE_LIVE_PREVIEW_BATCH_ENABLED ?? 'true') === 'true',
   };
 }
