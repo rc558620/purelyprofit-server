@@ -47,6 +47,8 @@ location /api/ws/ {
 location = /api/readyz {
     proxy_pass http://purelyprofit_api;
     proxy_http_version 1.1;
+    # 清空 Connection 头以启用 upstream keepalive 长连接复用
+    proxy_set_header Connection "";
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -57,10 +59,13 @@ location = /api/readyz {
 location /api/ {
     proxy_pass http://purelyprofit_api;
     proxy_http_version 1.1;
+    # 清空 Connection 头以启用 upstream keepalive 长连接复用
+    proxy_set_header Connection "";
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_read_timeout 30s;
-    proxy_send_timeout 30s;
+    # 给年维度报表游标翻页/CSV 导出留足余量（避免前端 30s 超时断开后后端仍白算），单条 SQL 仍受后端 statement_timeout 约束
+    proxy_read_timeout 60s;
+    proxy_send_timeout 60s;
 }

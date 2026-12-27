@@ -1,7 +1,9 @@
-// 空间会话结账事务前半程：行锁 → 最新快照校验 → 事务内重读明细并重建权威结算、核销多资产。
+// 空间会话结账事务前半程：行锁（与最新行读取合一）→ 最新快照校验 → 合并读取明细并重建权威结算、复核多资产。
 //
-// 所有校验与重建都必须放在结账事务内：前端快照可能过期、期间可能被并发改单，
-// 只有事务内最新数据才能作为落账依据（不一致直接抛错回滚整笔结账）。
+// 资金安全不变量：
+// - 锁顺序保持 space_sessions → spaces（均 FOR UPDATE），锁对象与先后次序和旧版完全一致；
+// - 会话状态必须仍为 active、updatedAt 必须与外部快照一致，不一致立即抛错回滚；
+// - 权威金额与资产额度仍按事务内最新明细/续费/履约行重算，绝不采信事务外快照金额。
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import {
   SpaceSessionStatus as PrismaSpaceSessionStatus,
@@ -20,117 +22,41 @@ import {
   isPackagePaidOnlyCheckout,
   isSpacePackageSession,
 } from './space-session-package-settlement.shared';
-import type { PackageCommissionItemSource } from './space-session-settlement-commission.shared';
+import type { CommissionServicesMap } from '../commission/commission-core.service';
+import type { SpaceSessionRenewRecord } from '@prisma/client';
+import {
+  buildCommissionServicesMapFromRows,
+  type CommissionServiceConfigRow,
+  type LoadedPackageItemRow,
+} from './space-session-settlement-commission.shared';
 import {
   buildSettlementWithAssets,
   loadSettlementSourceRows,
   type SettlementBuildResult,
 } from './space-session-settlement-rebuild.shared';
+import {
+  lockAndLoadLatestSession,
+  lockAndLoadLatestSpace,
+  type SettlementLatestSession,
+  type SettlementLatestSpace,
+} from './space-session-settlement-tx-queries.shared';
 import type { SettleSpaceSessionParams } from './space-session-settlement.types';
 import type { SpaceSessionSettlementRecord } from './space-sessions.types';
 
-/** 事务内读取的最新会话行（结账判定与资产核销的权威字段） */
-export interface SettlementLatestSession {
-  status: PrismaSpaceSessionStatus;
-  updatedAt: Date;
-  reservationId: number | null;
-  guestName: string | null;
-  guestPhone: string | null;
-  startTime: Date;
-  countdownMinutes: number | null;
-  spaceId: number;
-  customerId: number | null;
-  activeCardId: number | null;
-  voucherOrderId: number | null;
-  packageSpacePolicy: string | null;
-  packageIncludedMinutes: number | null;
-  packageHourlyRateFen: number | null;
-  packagePaidAmountFen: number | null;
-  packageCostFen: number | null;
-  packageNameSnapshot: string | null;
-}
-
-/** 事务内 `space` 行最小快照（决定结账后空间状态） */
-export interface SettlementLatestSpace {
-  id: number;
-  enableDirtyRoom: boolean;
-}
+export type {
+  SettlementLatestSession,
+  SettlementLatestSpace,
+} from './space-session-settlement-tx-queries.shared';
 
 export interface PreparedSettlementTransaction extends SettlementBuildResult {
   latestSession: SettlementLatestSession;
   latestSpace: SettlementLatestSpace;
+  sessionForSettlement: SpaceSessionSettlementRecord;
   isPackageSession: boolean;
-  packageItems: PackageCommissionItemSource[];
+  packageItems: LoadedPackageItemRow[];
+  renewRecordRows: SpaceSessionRenewRecord[];
+  commissionServicesMap: CommissionServicesMap;
 }
-
-const LATEST_SESSION_SELECT = {
-  status: true,
-  updatedAt: true,
-  reservationId: true,
-  guestName: true,
-  guestPhone: true,
-  startTime: true,
-  // 前端「到期即时触发」的服务端守卫需要它判定是否真的到期
-  countdownMinutes: true,
-  spaceId: true,
-  // be-06：多资产核销必须在事务内读最新会员/绑卡关系，避免用事务外快照扣错账户
-  customerId: true,
-  activeCardId: true,
-  // 空间套餐冻结字段：以事务内最新行重建结算，防止外部快照漂移
-  voucherOrderId: true,
-  packageSpacePolicy: true,
-  packageIncludedMinutes: true,
-  packageHourlyRateFen: true,
-  packagePaidAmountFen: true,
-  packageCostFen: true,
-  packageNameSnapshot: true,
-} as const;
-
-/** 事务内锁定会话行与空间行，串行化同会话 / 同空间的并发结账 */
-const lockSettlementRows = async (
-  transaction: Prisma.TransactionClient,
-  session: { id: number; spaceId: number },
-): Promise<void> => {
-  await transaction.$queryRaw`
-    SELECT id
-    FROM space_sessions
-    WHERE id = ${session.id}
-    FOR UPDATE
-  `;
-  await transaction.$queryRaw`
-    SELECT id
-    FROM spaces
-    WHERE id = ${session.spaceId}
-    FOR UPDATE
-  `;
-};
-
-/** 事务内读最新会话并校验状态 / 快照版本，返回权威行 */
-const loadLatestSessionOrThrow = async (
-  transaction: Prisma.TransactionClient,
-  params: SettleSpaceSessionParams,
-): Promise<SettlementLatestSession> => {
-  const latestSession = await transaction.spaceSession.findUnique({
-    where: { id: params.session.id },
-    select: LATEST_SESSION_SELECT,
-  });
-
-  if (!latestSession) {
-    throw new NotFoundException('空间会话不存在');
-  }
-
-  if (latestSession.status !== PrismaSpaceSessionStatus.active) {
-    throw new ConflictException('当前会话已结账，无法重复操作');
-  }
-
-  if (
-    latestSession.updatedAt.getTime() !== params.session.updatedAt.getTime()
-  ) {
-    throw new ConflictException('当前会话已变更，请刷新后重试');
-  }
-
-  return latestSession;
-};
 
 /** 事务内读到的最新套餐冻结字段覆盖外部快照（未返回的旧 mock 字段保持原值） */
 const mergeLatestPackageFields = (
@@ -206,8 +132,20 @@ const assertPackageCheckoutAllowed = (
   });
 };
 
-// 前端「到期即时触发」的服务端守卫：只有真到期才允许 source=auto 落库。
-// 手动结账（source 缺省）不受此限制：收银可以随时提前结账。
+const assertSessionActiveAndFresh = (
+  latestSession: SettlementLatestSession,
+  params: SettleSpaceSessionParams,
+): void => {
+  if (latestSession.status !== PrismaSpaceSessionStatus.active) {
+    throw new ConflictException('当前会话已结账，无法重复操作');
+  }
+  if (
+    latestSession.updatedAt.getTime() !== params.session.updatedAt.getTime()
+  ) {
+    throw new ConflictException('当前会话已变更，请刷新后重试');
+  }
+};
+
 const assertAutoCheckoutSourceDue = (
   latestSession: SettlementLatestSession,
   params: SettleSpaceSessionParams,
@@ -224,25 +162,57 @@ const assertAutoCheckoutSourceDue = (
 
 const loadLatestSpaceOrThrow = async (
   transaction: Prisma.TransactionClient,
-  spaceId: number,
+  params: SettleSpaceSessionParams,
 ): Promise<SettlementLatestSpace> => {
-  const latestSpace = await transaction.space.findUnique({
-    where: { id: spaceId },
-    select: { id: true, enableDirtyRoom: true },
-  });
+  const latestSpace = await lockAndLoadLatestSpace(
+    transaction,
+    params.session.spaceId,
+  );
   if (!latestSpace) {
     throw new NotFoundException('空间不存在');
   }
-  return latestSpace;
+  return {
+    id: latestSpace.id,
+    enableDirtyRoom: latestSpace.enableDirtyRoom,
+    name: latestSpace.name ?? params.session.space.name,
+    typeName: latestSpace.typeName ?? params.session.space.type.name,
+    cleanedAt: latestSpace.cleanedAt ?? null,
+  };
 };
 
-/** 结账事务前半程：锁行 → 校验最新会话/空间 → 重建权威结算并核销多资产 */
+/** 套餐零应收结账允许团购已付标记；现场仍有应收时禁止再叠加团购券 */
+const assertPackageGrouponMarkerConsistent = (
+  isPackageSession: boolean,
+  sessionForSettlement: SpaceSessionSettlementRecord,
+  params: SettleSpaceSessionParams,
+  totalAmount: number,
+): void => {
+  if (
+    isPackageSession &&
+    hasPackagePaidGrouponMarker(params) &&
+    !isPackagePaidOnlyCheckout(sessionForSettlement, totalAmount)
+  ) {
+    throw spaceSessionPackageBadRequest(
+      SPACE_SESSION_PACKAGE_ERROR_CODE.RULE_CONFLICT_PAYMENT,
+      '结账金额已变化，请重新预览后再结账',
+    );
+  }
+};
+
+/** 结账事务前半程：按固定顺序锁行并读最新行 → 状态/版本校验 → 合并读明细 → 重建结算并复核资产 */
 export const prepareSettlementInTransaction = async (
   transaction: Prisma.TransactionClient,
   params: SettleSpaceSessionParams,
 ): Promise<PreparedSettlementTransaction> => {
-  await lockSettlementRows(transaction, params.session);
-  const latestSession = await loadLatestSessionOrThrow(transaction, params);
+  const latestSession = await lockAndLoadLatestSession(
+    transaction,
+    params.session.id,
+  );
+  if (!latestSession) {
+    throw new NotFoundException('空间会话不存在');
+  }
+  assertSessionActiveAndFresh(latestSession, params);
+
   const sessionForSettlement = mergeLatestPackageFields(
     params.session,
     latestSession,
@@ -252,15 +222,12 @@ export const prepareSettlementInTransaction = async (
     assertPackageCheckoutAllowed(sessionForSettlement, latestSession, params);
   }
   assertAutoCheckoutSourceDue(latestSession, params);
-  const latestSpace = await loadLatestSpaceOrThrow(
-    transaction,
-    params.session.spaceId,
-  );
-  const sourceRows = await loadSettlementSourceRows(
-    transaction,
-    params.session.id,
+  const latestSpace = await loadLatestSpaceOrThrow(transaction, params);
+  const sourceRows = await loadSettlementSourceRows(transaction, {
+    sessionId: params.session.id,
+    storeId: params.session.storeId,
     isPackageSession,
-  );
+  });
   const { freshSettlement, checkoutAssets } = await buildSettlementWithAssets({
     transaction,
     params,
@@ -268,25 +235,23 @@ export const prepareSettlementInTransaction = async (
     latestSession,
     sourceRows,
   });
-  // 套餐零应收结账允许团购已付标记；现场仍有应收时禁止再叠加团购券
-  if (
-    isPackageSession &&
-    hasPackagePaidGrouponMarker(params) &&
-    !isPackagePaidOnlyCheckout(
-      sessionForSettlement,
-      freshSettlement.totalAmount,
-    )
-  ) {
-    throw spaceSessionPackageBadRequest(
-      SPACE_SESSION_PACKAGE_ERROR_CODE.RULE_CONFLICT_PAYMENT,
-      '结账金额已变化，请重新预览后再结账',
-    );
-  }
+  assertPackageGrouponMarkerConsistent(
+    isPackageSession,
+    sessionForSettlement,
+    params,
+    freshSettlement.totalAmount,
+  );
+  const commissionServicesMap = buildCommissionServicesMapFromRows(
+    sourceRows.commissionServices as CommissionServiceConfigRow[],
+  );
   return {
     latestSession,
     latestSpace,
+    sessionForSettlement,
     isPackageSession,
     packageItems: sourceRows.txPackageItems,
+    renewRecordRows: sourceRows.txRenewRecords,
+    commissionServicesMap,
     freshSettlement,
     checkoutAssets,
   };

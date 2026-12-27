@@ -201,43 +201,7 @@ export async function assertVoucherReadable(
   tx: VoucherOrderStore,
   voucherCode: string,
   storeId: number,
-): Promise<{
-  id: number;
-  customerId: number | null;
-  voucherCode: string | null;
-  platform: string;
-  productId: number;
-  productName: string;
-  personCount: number | null;
-  guestName: string | null;
-  guestPhone: string | null;
-  guestType: string;
-  paidAmountFen: number;
-  status: string;
-  usedSessionId: number | null;
-  quantity: number;
-  usage?: string;
-  usedScanOrderId?: number | null;
-  storeId: number;
-  orderNo: string;
-  packageVersionId: number | null;
-  packageVersion: number | null;
-  packageName: string | null;
-  billingModeSnapshot: string | null;
-  hourlyRateSnapshot: number | null;
-  countdownMinutesSnapshot: number | null;
-  countdownPriceSnapshot: number | null;
-  autoCheckoutSnapshot: boolean | null;
-  spacePolicy: string | null;
-  spaceIncludedMinutes: number | null;
-  spaceHourlyRateFen: number | null;
-  spaceReferencePriceFen: number | null;
-  spacePackageCostFen: number | null;
-  spaceUsageNotes: string | null;
-  expiresAt: Date | null;
-  refundNo: string | null;
-  usedAt: Date | null;
-}> {
+): Promise<Prisma.ClubVoucherOrderGetPayload<Record<string, never>>> {
   const order = await tx.clubVoucherOrder.findFirst({
     where: { voucherCode, storeId },
   });
@@ -273,6 +237,10 @@ export async function assertVoucherReadable(
   return order;
 }
 
+export type ReadableVoucherOrder = Awaited<
+  ReturnType<typeof assertVoucherReadable>
+>;
+
 /**
  * 开台事务内绑定纯利宝团购券（自动核销）返回值。
  * - bound: true 时携带 orderNo/voucherCode 供调用方广播实时事件
@@ -287,11 +255,8 @@ export interface BindVoucherResult {
 }
 
 /**
- * 开台事务内绑定纯利宝团购券（自动核销）：
- * - 券码在 club_voucher_orders 无记录（手工第三方券）→ 跳过，不影响原开台流程
- * - pending / used-未开台 → 置 used 并绑定会话（防并发用条件更新兜底）
- * - used-已开台 / 已退款 / 已过期 → 抛对应错误，阻断开台
- * @returns 是否发生了核销绑定及订单信息
+ * 开台/结账事务内绑定纯利宝团购券：pending / used-未开台 → 条件 updateMany 置 used；
+ * 并发抢占靠 updateMany 条件兜底。调用方刚通过 assertVoucherReadable 读到的行可经 preloadedOrder 传入省一次重复读。
  */
 export async function bindVoucherOnOpen(
   tx: VoucherOrderStore,
@@ -300,43 +265,22 @@ export async function bindVoucherOnOpen(
     voucherPlatform: string;
     storeId: number;
     sessionId: number;
+    preloadedOrder?: ReadableVoucherOrder;
   },
 ): Promise<BindVoucherResult> {
-  // 仅纯利宝平台券码参与核销绑定；其他平台券保持原记录流程
   if (params.voucherPlatform !== 'chunlibao') {
     return { bound: false };
   }
-  const order = await tx.clubVoucherOrder.findFirst({
-    where: { voucherCode: params.voucherCode, storeId: params.storeId },
-  });
+  const order =
+    params.preloadedOrder ??
+    (await tx.clubVoucherOrder.findFirst({
+      where: { voucherCode: params.voucherCode, storeId: params.storeId },
+    }));
   if (!order) {
     // 手工输入的纯利宝平台第三方券（非 purelyClub 团购券订单），跳过核销
     return { bound: false };
   }
-  if (order.usage === 'scan_ordering') {
-    throw new BadRequestException(VOUCHER_CATERING_SCAN_ONLY_MESSAGE);
-  }
-  if (
-    order.status === 'used' &&
-    (order.usedSessionId !== null || order.usedScanOrderId != null)
-  ) {
-    throw new BadRequestException(VOUCHER_ALREADY_USED_MESSAGE);
-  }
-  if (order.status === 'refunded') {
-    throw new BadRequestException(VOUCHER_REFUNDED_MESSAGE);
-  }
-  if (order.status === 'expired') {
-    throw new BadRequestException(VOUCHER_EXPIRED_MESSAGE);
-  }
-  if (order.expiresAt !== null && order.expiresAt <= new Date()) {
-    throw new BadRequestException(VOUCHER_EXPIRED_MESSAGE);
-  }
-  if (order.refundNo !== null) {
-    throw new BadRequestException(VOUCHER_REFUNDING_MESSAGE);
-  }
-  if (order.status !== 'pending' && order.status !== 'used') {
-    throw new BadRequestException(VOUCHER_NOT_FOUND_MESSAGE);
-  }
+  assertVoucherOrderBindable(order);
 
   const bound = await tx.clubVoucherOrder.updateMany({
     where: {
@@ -366,6 +310,36 @@ export async function bindVoucherOnOpen(
     orderNo: order.orderNo,
     voucherCode: order.voucherCode ?? undefined,
   };
+}
+
+/** 绑定前状态校验（保持 bindVoucherOnOpen 原有判定顺序与错误文案不变） */
+function assertVoucherOrderBindable(
+  order: NonNullable<Prisma.ClubVoucherOrderGetPayload<Record<string, never>>>,
+): void {
+  if (order.usage === 'scan_ordering') {
+    throw new BadRequestException(VOUCHER_CATERING_SCAN_ONLY_MESSAGE);
+  }
+  if (
+    order.status === 'used' &&
+    (order.usedSessionId !== null || order.usedScanOrderId != null)
+  ) {
+    throw new BadRequestException(VOUCHER_ALREADY_USED_MESSAGE);
+  }
+  if (order.status === 'refunded') {
+    throw new BadRequestException(VOUCHER_REFUNDED_MESSAGE);
+  }
+  if (order.status === 'expired') {
+    throw new BadRequestException(VOUCHER_EXPIRED_MESSAGE);
+  }
+  if (order.expiresAt !== null && order.expiresAt <= new Date()) {
+    throw new BadRequestException(VOUCHER_EXPIRED_MESSAGE);
+  }
+  if (order.refundNo !== null) {
+    throw new BadRequestException(VOUCHER_REFUNDING_MESSAGE);
+  }
+  if (order.status !== 'pending' && order.status !== 'used') {
+    throw new BadRequestException(VOUCHER_NOT_FOUND_MESSAGE);
+  }
 }
 
 /** 绑定失败时回读最新行，给出与事实一致的原因（并发抢占后才会走到） */

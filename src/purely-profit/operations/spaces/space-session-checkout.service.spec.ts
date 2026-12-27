@@ -22,7 +22,7 @@ import {
   createSpaceSessionRecord,
   createSpaceTestUser,
   createSpaceTransactionClient,
-  createUpdatedSpaceSession,
+  mockSettlementTxReads,
   expectedSalesRecordCreateOptions,
 } from './space-session.spec-helpers';
 
@@ -36,6 +36,8 @@ describe('SpaceSessionCheckoutService', () => {
       findFirst: jest.fn(),
     },
     $transaction: jest.fn(),
+    product: { findMany: jest.fn().mockResolvedValue([]) },
+    staff: { findUnique: jest.fn().mockResolvedValue(null) },
   };
   const commerceAccessService = {
     ensureCanAccessStore: jest.fn(),
@@ -379,7 +381,6 @@ describe('SpaceSessionCheckoutService', () => {
       packageCostFen: 0,
       packageNameSnapshot: '美容套餐1',
     };
-    const updatedSession = createUpdatedSpaceSession();
     const createdOrder = createSalesOrderResponse();
 
     prismaService.spaceSession.findFirst.mockResolvedValue(packageSession);
@@ -391,39 +392,9 @@ describe('SpaceSessionCheckoutService', () => {
       sessionUpdatedAt: packageSession.updatedAt.getTime(),
     });
     salesRecordService.create.mockResolvedValue(createdOrder);
-    transactionClient.$queryRaw.mockResolvedValue(undefined);
-    transactionClient.spaceSession.findUnique.mockResolvedValue({
-      status: 'active',
-      updatedAt: packageSession.updatedAt,
-      reservationId: packageSession.reservationId,
-      guestName: packageSession.guestName,
-      guestPhone: packageSession.guestPhone,
-      startTime: packageSession.startTime,
-      spaceId: packageSession.spaceId,
-      customerId: null,
-      activeCardId: null,
-      voucherOrderId: packageSession.voucherOrderId,
-      packageSpacePolicy: packageSession.packageSpacePolicy,
-      packageIncludedMinutes: packageSession.packageIncludedMinutes,
-      packageHourlyRateFen: packageSession.packageHourlyRateFen,
-      packagePaidAmountFen: packageSession.packagePaidAmountFen,
-      packageCostFen: packageSession.packageCostFen,
-      packageNameSnapshot: packageSession.packageNameSnapshot,
-      space: packageSession.space,
+    mockSettlementTxReads(transactionClient, packageSession, {
       sessionItems: [],
-      sessionRenewRecords: [],
     });
-    transactionClient.space.findUnique.mockResolvedValue({
-      id: 7,
-      enableDirtyRoom: true,
-    });
-    transactionClient.spaceSessionItem.findMany.mockResolvedValue([]);
-    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
-    transactionClient.spaceSessionPackageItem.findMany.mockResolvedValue([]);
-    transactionClient.spaceSession.update.mockResolvedValue(updatedSession);
-    transactionClient.space.update.mockResolvedValue({ id: 7 });
-    transactionClient.spaceReservation.findMany.mockResolvedValue([]);
-    transactionClient.spaceReservation.findFirst.mockResolvedValue(null);
 
     await service.checkoutSpaceSession(user, 9, {
       paymentMethod: 'wechat',
@@ -490,7 +461,6 @@ describe('SpaceSessionCheckoutService', () => {
     const checkoutAt = createSpaceCheckoutAt();
     const session = createSpaceSessionRecord();
     const createdOrder = createSalesOrderResponse();
-    const updatedSession = createUpdatedSpaceSession();
 
     prismaService.spaceSession.findFirst.mockResolvedValue(session);
     checkoutLockService.requireValidLock.mockResolvedValue({
@@ -506,32 +476,9 @@ describe('SpaceSessionCheckoutService', () => {
       orderNo: 'SO-12',
       storeName: '测试门店',
     });
-    transactionClient.$queryRaw.mockResolvedValue(undefined);
-    transactionClient.spaceSession.findUnique.mockResolvedValue({
-      status: 'active',
-      updatedAt: session.updatedAt,
-      reservationId: session.reservationId,
-      guestName: session.guestName,
-      guestPhone: session.guestPhone,
-      startTime: session.startTime,
-      spaceId: session.spaceId,
+    mockSettlementTxReads(transactionClient, session, {
+      sessionItems: session.sessionItems,
     });
-    transactionClient.space.findUnique.mockResolvedValue({
-      id: 7,
-      enableDirtyRoom: true,
-    });
-    // BUG-1 fix: 事务内重读 sessionItems
-    transactionClient.spaceSessionItem.findMany.mockResolvedValue(
-      session.sessionItems,
-    );
-    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
-    transactionClient.spaceSession.update.mockResolvedValue(updatedSession);
-    transactionClient.space.update.mockResolvedValue({
-      id: 7,
-      // status 字段已移除
-    });
-    transactionClient.spaceReservation.findMany.mockResolvedValue([]);
-    transactionClient.spaceReservation.findFirst.mockResolvedValue(null);
 
     const result = await service.checkoutSpaceSession(user, 9, {
       paymentMethod: 'cash',
@@ -595,7 +542,6 @@ describe('SpaceSessionCheckoutService', () => {
     const checkoutAt = createSpaceCheckoutAt();
     const session = createSpaceSessionRecord();
     const createdOrder = createSalesOrderResponse();
-    const updatedSession = createUpdatedSpaceSession();
     printSettingsService.getByStoreId.mockResolvedValue({
       spacePrintChannel: 'cloud',
       spaceCloudPrinterSn: 'sn-1',
@@ -611,28 +557,9 @@ describe('SpaceSessionCheckoutService', () => {
       sessionUpdatedAt: session.updatedAt.getTime(),
     });
     salesRecordService.create.mockResolvedValue(createdOrder);
-    transactionClient.$queryRaw.mockResolvedValue(undefined);
-    transactionClient.spaceSession.findUnique.mockResolvedValue({
-      status: 'active',
-      updatedAt: session.updatedAt,
-      reservationId: session.reservationId,
-      guestName: session.guestName,
-      guestPhone: session.guestPhone,
-      startTime: session.startTime,
-      spaceId: session.spaceId,
+    mockSettlementTxReads(transactionClient, session, {
+      sessionItems: session.sessionItems,
     });
-    transactionClient.space.findUnique.mockResolvedValue({
-      id: 7,
-      enableDirtyRoom: true,
-    });
-    transactionClient.spaceSessionItem.findMany.mockResolvedValue(
-      session.sessionItems,
-    );
-    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
-    transactionClient.spaceSession.update.mockResolvedValue(updatedSession);
-    transactionClient.space.update.mockResolvedValue({ id: 7 });
-    transactionClient.spaceReservation.findMany.mockResolvedValue([]);
-    transactionClient.spaceReservation.findFirst.mockResolvedValue(null);
 
     const result = await service.checkoutSpaceSession(user, 9, {
       paymentMethod: 'cash',
@@ -649,7 +576,6 @@ describe('SpaceSessionCheckoutService', () => {
     const checkoutAt = createSpaceCheckoutAt();
     const session = createSpaceSessionRecord();
     const createdOrder = createSalesOrderResponse();
-    const updatedSession = createUpdatedSpaceSession();
 
     prismaService.spaceSession.findFirst.mockResolvedValue(session);
     checkoutLockService.requireValidLock.mockResolvedValue({
@@ -664,28 +590,9 @@ describe('SpaceSessionCheckoutService', () => {
       new Error('redis down'),
     );
     salesRecordService.create.mockResolvedValue(createdOrder);
-    transactionClient.$queryRaw.mockResolvedValue(undefined);
-    transactionClient.spaceSession.findUnique.mockResolvedValue({
-      status: 'active',
-      updatedAt: session.updatedAt,
-      reservationId: session.reservationId,
-      guestName: session.guestName,
-      guestPhone: session.guestPhone,
-      startTime: session.startTime,
-      spaceId: session.spaceId,
+    mockSettlementTxReads(transactionClient, session, {
+      sessionItems: session.sessionItems,
     });
-    transactionClient.space.findUnique.mockResolvedValue({
-      id: 7,
-      enableDirtyRoom: true,
-    });
-    transactionClient.spaceSessionItem.findMany.mockResolvedValue(
-      session.sessionItems,
-    );
-    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
-    transactionClient.spaceSession.update.mockResolvedValue(updatedSession);
-    transactionClient.space.update.mockResolvedValue({ id: 7 });
-    transactionClient.spaceReservation.findMany.mockResolvedValue([]);
-    transactionClient.spaceReservation.findFirst.mockResolvedValue(null);
 
     const result = await service.checkoutSpaceSession(user, 9, {
       paymentMethod: 'cash',
@@ -703,7 +610,6 @@ describe('SpaceSessionCheckoutService', () => {
     const user = createSpaceTestUser();
     const checkoutAt = createSpaceCheckoutAt();
     const baseSession = createSpaceSessionRecord();
-    const baseUpdatedSession = createUpdatedSpaceSession();
     const session = {
       ...baseSession,
       billingMode: 'countdown' as const,
@@ -714,19 +620,6 @@ describe('SpaceSessionCheckoutService', () => {
       prepaidAmount: 3000, // DB 存储为分（30元）
       space: {
         ...baseSession.space,
-        enableDirtyRoom: true,
-      },
-    };
-    const updatedSession = {
-      ...baseUpdatedSession,
-      billingMode: 'countdown' as const,
-      hourlyRate: 6000, // DB 存储为分（60元）
-      countdownMinutes: 60,
-      autoCheckout: false,
-      prepaidPaymentMethod: 'cash' as const,
-      prepaidAmount: 3000, // DB 存储为分（30元）
-      space: {
-        ...baseUpdatedSession.space,
         enableDirtyRoom: true,
       },
     };
@@ -743,32 +636,9 @@ describe('SpaceSessionCheckoutService', () => {
       countdownFeeMode: 'timed',
     });
     salesRecordService.create.mockResolvedValue(createdOrder);
-    transactionClient.$queryRaw.mockResolvedValue(undefined);
-    transactionClient.spaceSession.findUnique.mockResolvedValue({
-      status: 'active',
-      updatedAt: session.updatedAt,
-      reservationId: session.reservationId,
-      guestName: session.guestName,
-      guestPhone: session.guestPhone,
-      startTime: session.startTime,
-      spaceId: session.spaceId,
+    mockSettlementTxReads(transactionClient, session, {
+      sessionItems: session.sessionItems,
     });
-    transactionClient.space.findUnique.mockResolvedValue({
-      id: 7,
-      enableDirtyRoom: true,
-    });
-    // BUG-1 fix: 事务内重读 sessionItems
-    transactionClient.spaceSessionItem.findMany.mockResolvedValue(
-      session.sessionItems,
-    );
-    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
-    transactionClient.spaceSession.update.mockResolvedValue(updatedSession);
-    transactionClient.space.update.mockResolvedValue({
-      id: 7,
-      // status 字段已移除
-    });
-    transactionClient.spaceReservation.findMany.mockResolvedValue([]);
-    transactionClient.spaceReservation.findFirst.mockResolvedValue(null);
 
     await service.checkoutSpaceSession(user, 9, {
       paymentMethod: 'cash',

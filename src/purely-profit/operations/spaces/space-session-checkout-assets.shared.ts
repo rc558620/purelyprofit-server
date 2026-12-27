@@ -237,6 +237,9 @@ export async function consumeCheckoutVoucher(
     voucherPlatform: CHUNLIBAO_PLATFORM,
     storeId: params.storeId,
     sessionId: params.sessionId,
+    // 复用上面 assertVoucherReadable 刚读到的券行，省一次重复 findFirst；
+    // bindVoucherOnOpen 内部状态复核与条件 updateMany 抢占语义不变。
+    preloadedOrder: order,
   });
 }
 

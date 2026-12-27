@@ -11,7 +11,7 @@ import {
   createSettleSpaceSessionParams,
   createSpaceTestUser,
   createSpaceTransactionClient,
-  createUpdatedSpaceSession,
+  mockSettlementTxReads,
   expectedSalesRecordCreateOptions,
 } from './space-session.spec-helpers';
 import { SpaceSessionSettlementService } from './space-session-settlement.service';
@@ -29,6 +29,8 @@ describe('SpaceSessionSettlementService', () => {
     $transaction: jest.fn(),
     // 纯利宝团购券反查（护理档案展示名）：默认无券不触发
     clubVoucherOrder: { findFirst: jest.fn() },
+    product: { findMany: jest.fn().mockResolvedValue([]) },
+    staff: { findUnique: jest.fn().mockResolvedValue(null) },
   };
   const salesRecordService = {
     create: jest.fn(),
@@ -145,31 +147,10 @@ describe('SpaceSessionSettlementService', () => {
     const user = createSpaceTestUser();
     const params = createSettleSpaceSessionParams();
     const createdOrder = createSalesOrderResponse();
-    const updatedSession = createUpdatedSpaceSession();
-
     salesRecordService.create.mockResolvedValue(createdOrder);
-    transactionClient.$queryRaw.mockResolvedValue(undefined);
-    transactionClient.spaceSession.findUnique.mockResolvedValue({
-      status: 'active',
-      updatedAt: params.session.updatedAt,
-      reservationId: params.session.reservationId,
-      guestName: params.session.guestName,
-      guestPhone: params.session.guestPhone,
-      startTime: params.session.startTime,
-      spaceId: params.session.spaceId,
+    mockSettlementTxReads(transactionClient, params.session, {
+      sessionItems: params.session.sessionItems,
     });
-    transactionClient.space.findUnique.mockResolvedValue({
-      id: 7,
-      enableDirtyRoom: true,
-    });
-    // BUG-1 fix: 事务内重读 sessionItems，mock 返回与 params.session.sessionItems 一致的数据
-    transactionClient.spaceSessionItem.findMany.mockResolvedValue(
-      params.session.sessionItems,
-    );
-    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
-    transactionClient.spaceSession.update.mockResolvedValue(updatedSession);
-    transactionClient.spaceReservation.findMany.mockResolvedValue([]);
-    transactionClient.spaceReservation.findFirst.mockResolvedValue(null);
 
     const result = await service.settleSession(user, params);
 
@@ -195,11 +176,10 @@ describe('SpaceSessionSettlementService', () => {
         transactionClient,
       }),
     );
-    expect(transactionClient.spaceSession.update).toHaveBeenCalledWith(
+    expect(transactionClient.spaceSession.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({
-          saleOrderId: 12,
-        }),
+        where: { id: 9, status: 'active' },
+        data: expect.objectContaining({ saleOrderId: 12, status: 'settled' }),
       }),
     );
     expect(cacheInvalidatorService.invalidateSalesDerived).toHaveBeenCalledWith(
@@ -249,16 +229,8 @@ describe('SpaceSessionSettlementService', () => {
       source: 'auto' as const,
     };
 
-    transactionClient.$queryRaw.mockResolvedValue(undefined);
-    transactionClient.spaceSession.findUnique.mockResolvedValue({
-      status: 'active',
-      updatedAt: params.session.updatedAt,
-      reservationId: params.session.reservationId,
-      guestName: params.session.guestName,
-      guestPhone: params.session.guestPhone,
-      startTime: new Date(),
-      countdownMinutes: 60,
-      spaceId: params.session.spaceId,
+    mockSettlementTxReads(transactionClient, params.session, {
+      latestSession: { startTime: new Date(), countdownMinutes: 60 },
     });
 
     await expect(service.settleSession(user, params)).rejects.toThrow(
@@ -271,30 +243,10 @@ describe('SpaceSessionSettlementService', () => {
     const user = createSpaceTestUser();
     const params = createSettleSpaceSessionParams();
     const createdOrder = createSalesOrderResponse();
-    const updatedSession = createUpdatedSpaceSession();
-
     salesRecordService.create.mockResolvedValue(createdOrder);
-    transactionClient.$queryRaw.mockResolvedValue(undefined);
-    transactionClient.spaceSession.findUnique.mockResolvedValue({
-      status: 'active',
-      updatedAt: params.session.updatedAt,
-      reservationId: params.session.reservationId,
-      guestName: params.session.guestName,
-      guestPhone: params.session.guestPhone,
-      startTime: params.session.startTime,
-      spaceId: params.session.spaceId,
+    mockSettlementTxReads(transactionClient, params.session, {
+      latestSpace: { enableDirtyRoom: false },
     });
-    transactionClient.space.findUnique.mockResolvedValue({
-      id: 7,
-      enableDirtyRoom: false,
-    });
-    transactionClient.spaceSessionItem.findMany.mockResolvedValue(
-      params.session.sessionItems,
-    );
-    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
-    transactionClient.spaceSession.update.mockResolvedValue(updatedSession);
-    transactionClient.spaceReservation.findMany.mockResolvedValue([]);
-    transactionClient.spaceReservation.findFirst.mockResolvedValue(null);
 
     const result = await service.settleSession(user, params);
 
@@ -323,43 +275,24 @@ describe('SpaceSessionSettlementService', () => {
     params.settlement.totalProfit = -22;
     params.settlement.totalQuantity = 1;
     const createdOrder = createSalesOrderResponse();
-    const updatedSession = createUpdatedSpaceSession();
-
     salesRecordService.create.mockResolvedValue(createdOrder);
-    transactionClient.$queryRaw.mockResolvedValue(undefined);
-    transactionClient.spaceSession.findUnique.mockResolvedValue({
-      status: 'active',
-      updatedAt: params.session.updatedAt,
-      reservationId: params.session.reservationId,
-      guestName: params.session.guestName,
-      guestPhone: params.session.guestPhone,
-      startTime: params.session.startTime,
-      spaceId: params.session.spaceId,
+    mockSettlementTxReads(transactionClient, params.session, {
+      sessionItems: [
+        ...params.session.sessionItems,
+        {
+          id: 2,
+          sessionId: 9,
+          productId: 'SYS_PREPAID_DEDUCTION',
+          productName: '预付款',
+          categoryName: '场地费',
+          salePrice: -3000, // DB 存储为分（-30元）
+          profit: -3000,
+          quantity: 1,
+          sortOrder: 1,
+          createdAt: new Date(2026, 5, 4, 9, 0, 0),
+        },
+      ],
     });
-    transactionClient.space.findUnique.mockResolvedValue({
-      id: 7,
-      enableDirtyRoom: true,
-    });
-    // BUG-1 fix: 事务内重读 sessionItems，mock 返回含预付款抵扣项的数据
-    transactionClient.spaceSessionItem.findMany.mockResolvedValue([
-      ...params.session.sessionItems,
-      {
-        id: 2,
-        sessionId: 9,
-        productId: 'SYS_PREPAID_DEDUCTION',
-        productName: '预付款',
-        categoryName: '场地费',
-        salePrice: -3000, // DB 存储为分（-30元）
-        profit: -3000,
-        quantity: 1,
-        sortOrder: 1,
-        createdAt: new Date(2026, 5, 4, 9, 0, 0),
-      },
-    ]);
-    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
-    transactionClient.spaceSession.update.mockResolvedValue(updatedSession);
-    transactionClient.spaceReservation.findMany.mockResolvedValue([]);
-    transactionClient.spaceReservation.findFirst.mockResolvedValue(null);
 
     await service.settleSession(user, params);
 
@@ -404,28 +337,8 @@ describe('SpaceSessionSettlementService', () => {
     const params = createSettleSpaceSessionParams();
     params.session.reservationId = null;
     const createdOrder = createSalesOrderResponse();
-    const updatedSession = createUpdatedSpaceSession();
-
     salesRecordService.create.mockResolvedValue(createdOrder);
-    transactionClient.$queryRaw.mockResolvedValue(undefined);
-    transactionClient.spaceSession.findUnique.mockResolvedValue({
-      status: 'active',
-      updatedAt: params.session.updatedAt,
-      reservationId: null,
-      guestName: params.session.guestName,
-      guestPhone: params.session.guestPhone,
-      startTime: params.session.startTime,
-      spaceId: params.session.spaceId,
-    });
-    transactionClient.space.findUnique.mockResolvedValue({
-      id: 7,
-      enableDirtyRoom: true,
-    });
-    transactionClient.spaceSessionItem.findMany.mockResolvedValue(
-      params.session.sessionItems,
-    );
-    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
-    transactionClient.spaceSession.update.mockResolvedValue(updatedSession);
+    mockSettlementTxReads(transactionClient, params.session);
     // 取消预约的逻辑已移至 SpaceReservationsStateService.cancelMatchedReservationAfterCheckout
     // mock 该方法返回 32 表示成功取消了预约ID为32的记录
     reservationsStateService.cancelMatchedReservationAfterCheckout.mockResolvedValueOnce(
@@ -454,29 +367,7 @@ describe('SpaceSessionSettlementService', () => {
       params: ReturnType<typeof createSettleSpaceSessionParams>,
     ): void => {
       salesRecordService.create.mockResolvedValue(salesOrder);
-      transactionClient.$queryRaw.mockResolvedValue(undefined);
-      transactionClient.spaceSession.findUnique.mockResolvedValue({
-        status: 'active',
-        updatedAt: params.session.updatedAt,
-        reservationId: params.session.reservationId,
-        guestName: params.session.guestName,
-        guestPhone: params.session.guestPhone,
-        startTime: params.session.startTime,
-        spaceId: params.session.spaceId,
-      });
-      transactionClient.space.findUnique.mockResolvedValue({
-        id: 7,
-        enableDirtyRoom: true,
-      });
-      transactionClient.spaceSessionItem.findMany.mockResolvedValue(
-        params.session.sessionItems,
-      );
-      transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
-      transactionClient.spaceSession.update.mockResolvedValue(
-        createUpdatedSpaceSession(),
-      );
-      transactionClient.spaceReservation.findMany.mockResolvedValue([]);
-      transactionClient.spaceReservation.findFirst.mockResolvedValue(null);
+      mockSettlementTxReads(transactionClient, params.session);
     };
 
     it('结账成功后以场次手机号与结账快照触发建档（主链路）', async () => {
@@ -508,9 +399,7 @@ describe('SpaceSessionSettlementService', () => {
       // 团购券会话：会话行只落「台位费」计费行，券商品名来自 club_voucher_orders
       params.session.prepaidVoucherCode = 'VC202601';
       arrangeSuccessfulSettlement(params);
-      transactionClient.spaceSession.update.mockResolvedValue({
-        ...createUpdatedSpaceSession(),
-        prepaidVoucherCode: 'VC202601',
+      mockSettlementTxReads(transactionClient, params.session, {
         sessionItems: [
           {
             id: 1,

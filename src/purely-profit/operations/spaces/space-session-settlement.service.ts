@@ -10,6 +10,7 @@ import {
   type SpaceSessionSettlementLock,
 } from './space-session-settlement-lock.shared';
 import { runSettlementTransaction } from './space-session-settlement-persist.shared';
+import { preloadSettlementSaleOrderData } from './space-session-settlement-preload.shared';
 import { SpaceReservationsStateService } from './space-reservations-state.service';
 import { SpaceSessionSaleOrderService } from './space-session-sale-order.service';
 import { SpaceCareRecordWriterService } from './space-care-record-writer.service';
@@ -54,11 +55,19 @@ export class SpaceSessionSettlementService {
     }
 
     try {
+      // 建单目录与操作员快照原本就在非事务 this.prisma 上读取（无库存扣减/价格覆盖），
+      // 提前到主事务外并行拉取，避免持空间行锁期间再借池连接查目录/员工。
+      const preloadedSaleOrder = await preloadSettlementSaleOrderData(
+        this.prisma,
+        user,
+        params,
+      );
       const updated = await this.prisma.$transaction(
         (transaction) =>
           runSettlementTransaction(transaction, {
             user,
             params,
+            preloadedSaleOrder,
             services: {
               saleOrderService: this.saleOrderService,
               reservationsStateService: this.reservationsStateService,

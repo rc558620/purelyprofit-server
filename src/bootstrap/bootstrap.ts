@@ -134,9 +134,10 @@ async function registerGlobalPlugins(
 
   // ETag 必须在 compress 之前注册，以便在压缩前生成内容哈希
   await app.register(etag, { weak: true });
+  // threshold 2048：减少 1~2KB 小响应的 zlib CPU 与 libuv 线程池占用，大响应仍正常压缩
   await app.register(compress, {
     encodings: ['gzip', 'deflate'],
-    threshold: 1024,
+    threshold: 2048,
   });
 
   // multipart/form-data 文件上传支持（头像、商品图等）

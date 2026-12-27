@@ -17,7 +17,10 @@
 #   RELEASE_ID                  必填，发布版本标识（通常为 git sha）
 #   RELEASE_ARCHIVE             必填，上传到服务器的产物 tar.gz 绝对路径
 #   APP_ROOT                    应用根目录，默认 /opt/purelyprofit-server
-#   APP_SERVICE                 systemd 服务名，默认 purelyprofit-server
+#   APP_SERVICE                 systemd HTTP 服务名，默认 purelyprofit-server
+#   APP_WORKER_SERVICE          systemd 队列消费服务名，默认 purelyprofit-worker（发布前强校验已安装）
+#   APP_WORKER_EXPECTED_PROCESSORS  worker 启动自检要求的处理器数，默认 15（须与 worker-main 汇总日志一致）
+#   APP_WORKER_READY_TIMEOUT_SECONDS  worker 就绪日志等待超时秒数，默认 45（超时判发布失败并回滚）
 #   APP_ENV_FILE                运行时环境文件，默认 /etc/purelyprofit-server/production.env
 #   APP_HEALTHCHECK_URL         健康检查地址，默认 http://127.0.0.1:3000/api/readyz
 #   APP_KEEP_RELEASES           保留历史版本数，默认 5
@@ -36,6 +39,9 @@ RELEASE_ID="${RELEASE_ID:-}"
 RELEASE_ARCHIVE="${RELEASE_ARCHIVE:-}"
 APP_ROOT="${APP_ROOT:-/opt/purelyprofit-server}"
 APP_SERVICE="${APP_SERVICE:-purelyprofit-server}"
+APP_WORKER_SERVICE="${APP_WORKER_SERVICE:-purelyprofit-worker}"
+APP_WORKER_EXPECTED_PROCESSORS="${APP_WORKER_EXPECTED_PROCESSORS:-15}"
+APP_WORKER_READY_TIMEOUT_SECONDS="${APP_WORKER_READY_TIMEOUT_SECONDS:-45}"
 APP_ENV_FILE="${APP_ENV_FILE:-/etc/purelyprofit-server/production.env}"
 APP_HEALTHCHECK_URL="${APP_HEALTHCHECK_URL:-http://127.0.0.1:3000/api/readyz}"
 APP_KEEP_RELEASES="${APP_KEEP_RELEASES:-5}"
@@ -142,6 +148,7 @@ validate_inputs() {
   # dry-run 允许在任意机器上预演发布计划，因此跳过运行时依赖与生产环境文件检查
   if is_true "$RELEASE_DRY_RUN"; then
     log 'dry-run：跳过 node / systemctl / pnpm 与生产环境文件的存在性检查'
+    log "[dry-run] 跳过队列 unit 存在性硬阻断检查；发布时将重启并校验：${APP_SERVICE}、${APP_WORKER_SERVICE}"
     PNPM_BIN="${PNPM_BIN:-pnpm}"
     return 0
   fi
@@ -149,6 +156,8 @@ validate_inputs() {
   [ -f "$APP_ENV_FILE" ] || fail "运行时环境文件不存在：${APP_ENV_FILE}（首次部署请先按 deploy/production.env.example 创建）"
   command -v node >/dev/null 2>&1 || fail '服务器未安装 node'
   command -v systemctl >/dev/null 2>&1 || fail '服务器缺少 systemctl'
+  # 在备份/迁移/切软链之前先做硬阻断：杜绝「HTTP 不再消费而 worker 又没跑」的资金落账真空
+  ensure_worker_unit_installed
   resolve_pnpm
 }
 
@@ -224,6 +233,8 @@ prepare_release_dir() {
   # 产物缺任一入口都会在重启后才暴露，这里提前拦截
   [ -f "$staging/dist/cluster-main.js" ] || fail '产物缺少 dist/cluster-main.js'
   [ -f "$staging/dist/src/main.js" ] || fail '产物缺少 dist/src/main.js'
+  [ -f "$staging/dist/src/worker-main.js" ] || fail '产物缺少 dist/src/worker-main.js（队列消费者入口）'
+  [ -f "$staging/deploy/systemd/purelyprofit-worker.service" ] || fail '产物缺少 deploy/systemd/purelyprofit-worker.service'
   [ -f "$staging/package.json" ] || fail '产物缺少 package.json'
   [ -f "$staging/pnpm-lock.yaml" ] || fail '产物缺少 pnpm-lock.yaml'
   mv "$staging" "$target"
@@ -525,12 +536,68 @@ switch_current_symlink() {
   log "current → ${target}（上一个版本：${PREVIOUS_TARGET:-无}）"
 }
 
+ensure_worker_unit_installed() {
+  if is_true "$RELEASE_DRY_RUN"; then
+    log '[dry-run] 跳过队列 unit 存在性硬阻断检查'
+    return 0
+  fi
+  # shellcheck disable=SC2086
+  if ! $SUDO systemctl cat "$APP_WORKER_SERVICE" >/dev/null 2>&1; then
+    fail '队列消费服务 purelyprofit-worker.service 未安装：为避免支付回调入队无人消费，发布中止。请先按手册安装并 enable 该 unit 后重试'
+  fi
+  log "队列消费服务 unit 已安装：${APP_WORKER_SERVICE}"
+}
+
+# 校验 worker 不只是 systemd 进程存活（Type=simple 的 is-active 在 fork 后即通过），
+# 而是当前 MainPID 对应的进程已完成全部处理器自检并打印 processors=N 汇总日志。
+# 按当前 MainPID 过滤，避免 worker 崩溃循环时把上一进程留下的 ready 日志误判为本次就绪。
+# 使用 bash 子串匹配，规避 pipefail 下 journalctl | grep -q 因 SIGPIPE 返回 141 的假阴性。
+wait_worker_ready() {
+  if is_true "$RELEASE_DRY_RUN"; then
+    log "[dry-run] 轮询 ${APP_WORKER_SERVICE} 当前 MainPID 的 processors=${APP_WORKER_EXPECTED_PROCESSORS} 就绪日志"
+    return 0
+  fi
+  local waited=0 main_pid='' logs='' needle=''
+  while [ "$waited" -lt "$APP_WORKER_READY_TIMEOUT_SECONDS" ]; do
+    # shellcheck disable=SC2086
+    if $SUDO systemctl is-active --quiet "$APP_WORKER_SERVICE" >/dev/null 2>&1; then
+      # shellcheck disable=SC2086
+      main_pid="$($SUDO systemctl show -p MainPID --value "$APP_WORKER_SERVICE" 2>/dev/null || true)"
+      # shellcheck disable=SC2086
+      logs="$($SUDO journalctl -u "$APP_WORKER_SERVICE" -n 300 --no-pager 2>/dev/null || true)"
+      needle="started pid=${main_pid} processors=${APP_WORKER_EXPECTED_PROCESSORS}"
+      if [ -n "$main_pid" ] && [ "$main_pid" != "0" ] && [[ "$logs" == *"$needle"* ]]; then
+        log "队列消费服务已就绪：unit=${APP_WORKER_SERVICE} MainPID=${main_pid} processors=${APP_WORKER_EXPECTED_PROCESSORS}"
+        return 0
+      fi
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  return 1
+}
+
 restart_service() {
   set_stage '重启 systemd 服务'
+  if is_true "$RELEASE_DRY_RUN"; then
+    log "[dry-run] 将依次重启并校验两个服务：${APP_SERVICE}、${APP_WORKER_SERVICE}"
+  else
+    ensure_worker_unit_installed
+  fi
   # shellcheck disable=SC2086
   run $SUDO systemctl restart "$APP_SERVICE"
   # shellcheck disable=SC2086
   run $SUDO systemctl is-active --quiet "$APP_SERVICE"
+  log "HTTP 服务已重启并通过 is-active 校验：${APP_SERVICE}"
+  # shellcheck disable=SC2086
+  run $SUDO systemctl restart "$APP_WORKER_SERVICE"
+  # shellcheck disable=SC2086
+  run $SUDO systemctl is-active --quiet "$APP_WORKER_SERVICE"
+  log "队列消费服务已重启并通过 is-active 校验：${APP_WORKER_SERVICE}"
+  set_stage '等待队列消费者就绪'
+  if ! wait_worker_ready; then
+    fail "队列消费服务在 ${APP_WORKER_READY_TIMEOUT_SECONDS}s 内未完成 ${APP_WORKER_EXPECTED_PROCESSORS} 个消费者就绪（${APP_WORKER_SERVICE}），已中止发布并进入回滚。请检查：journalctl -u ${APP_WORKER_SERVICE} -n 100"
+  fi
 }
 
 wait_healthcheck() {
@@ -610,8 +677,40 @@ cleanup_created_dirs() {
   CREATED_RELEASE_DIR=''
 }
 
+# 回滚后的服务恢复：
+# - 回滚目标含 dist/src/worker-main.js（已拆分版本）：同时重启并校验 HTTP 与 worker，并等待 worker 就绪；
+# - 回滚目标是拆分前旧版本（无 worker-main.js，旧 HTTP 自带消费者）：主动 stop worker，
+#   避免 worker 随 current 指向旧目录后因找不到入口文件陷入 MODULE_NOT_FOUND 崩溃循环。
+restore_rollback_services() {
+  local restart_failed=false stop_failed=false
+  # shellcheck disable=SC2086
+  $SUDO systemctl restart "$APP_SERVICE" || restart_failed=true
+  # shellcheck disable=SC2086
+  $SUDO systemctl is-active --quiet "$APP_SERVICE" || restart_failed=true
+  if [ -f "${PREVIOUS_TARGET}/dist/src/worker-main.js" ]; then
+    # shellcheck disable=SC2086
+    $SUDO systemctl restart "$APP_WORKER_SERVICE" || restart_failed=true
+    # shellcheck disable=SC2086
+    $SUDO systemctl is-active --quiet "$APP_WORKER_SERVICE" || restart_failed=true
+    if ! wait_worker_ready; then
+      echo "[release] ⚠ 回滚后队列 worker 未在限定时间内打印就绪日志，请人工检查：${SUDO} journalctl -u ${APP_WORKER_SERVICE} -n 100" >&2
+    fi
+    if [ "$restart_failed" = true ]; then
+      echo "[release] ✗ 回滚后重启服务失败，请人工执行：${SUDO} systemctl restart ${APP_SERVICE} ${APP_WORKER_SERVICE} && ${SUDO} systemctl is-active ${APP_SERVICE} ${APP_WORKER_SERVICE}" >&2
+    fi
+    return 0
+  fi
+  echo "[release] 回滚目标 ${PREVIOUS_TARGET} 为拆分前旧版本（无 dist/src/worker-main.js），由旧版 HTTP 自行消费队列，停止 ${APP_WORKER_SERVICE} 避免崩溃循环" >&2
+  # shellcheck disable=SC2086
+  $SUDO systemctl stop "$APP_WORKER_SERVICE" || stop_failed=true
+  if [ "$restart_failed" = true ] || [ "$stop_failed" = true ]; then
+    echo "[release] ✗ 回滚后服务恢复异常，请人工执行：${SUDO} systemctl restart ${APP_SERVICE} && ${SUDO} systemctl stop ${APP_WORKER_SERVICE} && ${SUDO} systemctl is-active ${APP_SERVICE}" >&2
+  fi
+  return 0
+}
+
 # 回滚：与发布共用同一份状态（PREVIOUS_TARGET / CURRENT_SWITCHED）：
-# 只有真正切过 current 才改软链，且在切换之前记录的旧目录里重启服务。
+# 只有真正切过 current 才改软链，且在切换之前记录的旧目录里恢复服务。
 rollback() {
   set_stage '回滚到上一个版本'
   # 安装包暂存目录在版本校验失败时会被留下，这里统一清掉
@@ -639,11 +738,8 @@ rollback() {
   else
     echo "[release] ✗ 回滚切换软链失败，请人工执行：ln -sfn ${PREVIOUS_TARGET} ${CURRENT_LINK}" >&2
   fi
-  # 新版本重启失败时服务可能已经停下，这里的重启是关键步骤，失败必须显式暴露
-  # shellcheck disable=SC2086
-  if ! $SUDO systemctl restart "$APP_SERVICE"; then
-    echo "[release] ✗ 回滚后重启服务失败，请人工执行：${SUDO} systemctl restart ${APP_SERVICE}" >&2
-  fi
+  # 新版本重启失败时服务可能已经停下，这里按回滚目标版本恢复服务（失败显式输出人工命令）
+  restore_rollback_services
   if [ -n "$BACKUP_FILE" ] && [ -f "$BACKUP_FILE" ]; then
     echo "[release] 数据库备份：${BACKUP_FILE}（如需回滚数据库：pg_restore --clean -d \"\$DATABASE_URL\" ${BACKUP_FILE}）" >&2
   fi

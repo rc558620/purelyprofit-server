@@ -31,6 +31,20 @@ const PRESERVED_TOKEN_FIELDS = new Set([
 ]);
 
 /**
+ * 跳过确定无业务字段语义的非普通对象（尤其 Buffer/TypedArray 含数千个字节下标，遍历代价极高）；
+ * 普通对象与自定义 class 实例仍需检查自有可枚举属性，避免 class 实例携带 password 绕过脱敏。
+ */
+function isOpaqueObject(value: object): boolean {
+  return (
+    ArrayBuffer.isView(value) ||
+    value instanceof Date ||
+    value instanceof RegExp ||
+    value instanceof Map ||
+    value instanceof Set
+  );
+}
+
+/**
  * 全局响应数据脱敏拦截器
  *
  * - 自动移除响应中的敏感字段（password、secret 等）
@@ -39,7 +53,7 @@ const PRESERVED_TOKEN_FIELDS = new Set([
  *
  * 与 ClassSerializerInterceptor 的区别：
  * - 本拦截器基于黑名单机制，不依赖 @Exclude() 装饰器
- * - 适用于 Prisma 返回的 plain object（非 class instance）
+ * - 适用于 Prisma 返回的 plain object，也兼容普通 class 实例的自有字段
  * - 仅在确实命中敏感字段时才重建对象，干净响应直接原样透传
  */
 @Injectable()
@@ -66,58 +80,67 @@ export class ResponseSanitizerInterceptor implements NestInterceptor {
    * 带来的对象分配与 GC 压力——在菜单、订单历史、流水这类大响应上，
    * 原实现的开销会随响应体线性增长。
    */
-  private containsSensitiveField(data: unknown): boolean {
-    if (data === null || data === undefined) return false;
-    // 流式响应（文件下载等）保持原样，不参与脱敏遍历
-    if (data instanceof StreamableFile) return false;
-    if (Array.isArray(data)) {
-      return (data as unknown[]).some((item) =>
-        this.containsSensitiveField(item),
-      );
-    }
-    if (typeof data !== 'object') return false;
+  private containsSensitiveField(
+    data: unknown,
+    seen: WeakSet<object> = new WeakSet(),
+  ): boolean {
+    if (data === null || typeof data !== 'object') return false;
+    // 流式响应（文件下载等）与不透明内建对象保持原样，不参与脱敏遍历
+    if (data instanceof StreamableFile || isOpaqueObject(data)) return false;
+    if (seen.has(data)) return false;
+    seen.add(data);
 
-    for (const [key, value] of Object.entries(
-      data as Record<string, unknown>,
-    )) {
+    if (Array.isArray(data)) {
+      for (let index = 0; index < data.length; index += 1) {
+        if (this.containsSensitiveField(data[index], seen)) return true;
+      }
+      return false;
+    }
+
+    const obj = data as Record<string, unknown>;
+    for (const key in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
       if (PRESERVED_TOKEN_FIELDS.has(key)) continue;
       if (SENSITIVE_FIELDS.has(key)) return true;
-      if (this.containsSensitiveField(value)) return true;
+      if (this.containsSensitiveField(obj[key], seen)) return true;
     }
     return false;
   }
 
-  private sanitize(data: unknown): unknown {
-    if (data === null || data === undefined) return data;
+  private sanitize(
+    data: unknown,
+    seen: WeakMap<object, unknown> = new WeakMap(),
+  ): unknown {
+    if (data === null || typeof data !== 'object') return data;
     // 流式响应（文件下载等）保持原样：实例一旦被重建为普通对象，
     // 框架将无法识别为流而退化为 JSON 序列化（下载接口会返回元数据 JSON）。
-    if (data instanceof StreamableFile) return data;
+    if (data instanceof StreamableFile || isOpaqueObject(data)) return data;
+
+    const cached = seen.get(data);
+    if (cached !== undefined) return cached;
+
     if (Array.isArray(data)) {
-      return (data as unknown[]).map((item) => this.sanitize(item));
+      const cleanedItems: unknown[] = [];
+      seen.set(data, cleanedItems);
+      for (let index = 0; index < data.length; index += 1) {
+        cleanedItems.push(this.sanitize(data[index], seen));
+      }
+      return cleanedItems;
     }
-    if (typeof data !== 'object') return data;
 
     const obj = data as Record<string, unknown>;
     const cleaned: Record<string, unknown> = {};
+    seen.set(data, cleaned);
 
-    for (const [key, value] of Object.entries(obj)) {
+    for (const key in obj) {
+      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
       // 保留顶层 token 字段（access_token、refresh_token、expires_in）
       if (PRESERVED_TOKEN_FIELDS.has(key)) {
-        cleaned[key] = value;
+        cleaned[key] = obj[key];
         continue;
       }
-
-      // 移除敏感字段
-      if (SENSITIVE_FIELDS.has(key)) {
-        continue;
-      }
-
-      // 递归处理嵌套对象
-      if (typeof value === 'object' && value !== null) {
-        cleaned[key] = this.sanitize(value);
-      } else {
-        cleaned[key] = value;
-      }
+      if (SENSITIVE_FIELDS.has(key)) continue;
+      cleaned[key] = this.sanitize(obj[key], seen);
     }
 
     return cleaned;

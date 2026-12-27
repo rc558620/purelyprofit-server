@@ -5,10 +5,7 @@ import {
   CLUB_DERIVED_EMAIL_DOMAIN,
   LEGACY_PHONE_EMAIL_PREFIX,
 } from './marketing-club-identity.utils';
-import {
-  cloneDefaultMarketingMemberLevelSettings,
-  extractTierThresholdsFromSettings,
-} from './marketing.utils';
+import { extractCustomerTierThresholdsFromLevels } from './marketing-tier.query';
 import type {
   MarketingConsumptionRow,
   MarketingCustomerRow,
@@ -302,34 +299,11 @@ export async function queryCustomerTierThresholds(
   prisma: PrismaQueryRunner,
   storeId: number,
 ): Promise<{ gold: number; diamond: number }> {
-  const defaults = cloneDefaultMarketingMemberLevelSettings();
   const record = await prisma.marketingMemberLevelSetting.findUnique({
     where: { storeId },
     select: { levels: true },
   });
-
-  const rawLevels =
-    record?.levels &&
-    typeof record.levels === 'object' &&
-    Array.isArray((record.levels as Record<string, unknown>).levels)
-      ? ((record.levels as Record<string, unknown>).levels as Array<
-          Record<string, unknown>
-        >)
-      : null;
-
-  const levels = rawLevels
-    ? defaults.levels.map((def) => {
-        const match = rawLevels.find((l) => l.id === def.id);
-        return {
-          ...def,
-          ...(match && typeof match.spendThreshold === 'number'
-            ? { spendThreshold: match.spendThreshold as number }
-            : {}),
-        };
-      })
-    : defaults.levels;
-
-  return extractTierThresholdsFromSettings(levels);
+  return extractCustomerTierThresholdsFromLevels(record?.levels ?? null);
 }
 
 export async function queryPromotionRowById(

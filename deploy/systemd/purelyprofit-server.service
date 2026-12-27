@@ -20,6 +20,9 @@ Environment=NODE_ENV=production
 Environment=CLUSTER_WORKERS=4
 # 业务日/月/周边界统一按上海时区计算，进程时区必须固定，禁止依赖宿主机默认时区。
 Environment=TZ=Asia/Shanghai
+# libuv 线程池供 zlib 压缩 / bcrypt / DNS 共享，默认 4 在并发压缩与登录叠加时易排队抖动。
+# 必须在 Node 启动前由环境注入（代码内运行后修改无效），这里通过 systemd 环境配置为 16。
+Environment=UV_THREADPOOL_SIZE=16
 # --max-old-space-size=1024：限制 V8 老生代堆上限为 1GB，4 worker 共 4GB，
 # 配合 PG shared_buffers=3GB + Redis maxmemory=1GB + OS/Nginx ~2GB，总计 ~10GB < 16GB 物理内存。
 ExecStart=/usr/bin/node --max-old-space-size=1024 dist/cluster-main.js

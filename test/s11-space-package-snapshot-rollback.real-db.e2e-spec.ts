@@ -331,11 +331,13 @@ describe('S11 空间套餐真实库验收：快照与回滚（06/07）', () => {
       costFen: 400,
       stock: 10,
     });
+    // 套餐保存阶段会校验商品可用库存：先以充足库存建套餐并发券，
+    // 再在顾客到店读券前模拟其它消费把库存降到 3（真实缺货发生在已售券之后）
     const goodsB = await createS11Product(prisma, envA.storeId, {
       name: '商品B',
       priceFen: 800,
       costFen: 300,
-      stock: 3,
+      stock: 10,
     });
     const productA = await createS11SpacePackageProduct(prisma, envA, {
       name: '缺货套餐',
@@ -355,6 +357,10 @@ describe('S11 空间套餐真实库验收：快照与回滚（06/07）', () => {
       paidAmountFen: 2000,
       quantity: 1,
       personCount: 2,
+    });
+    await prisma.product.update({
+      where: { id: goodsB.id },
+      data: { stock: 3 },
     });
     const readA = await hA.services.voucherRead.readVoucher(
       envA.user,

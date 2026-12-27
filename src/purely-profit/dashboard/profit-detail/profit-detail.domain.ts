@@ -118,7 +118,7 @@ function buildCostAggregation(
   };
 }
 
-function isEligibleSaleRow(row: SaleOrderItemRow): boolean {
+export function isEligibleSaleRow(row: SaleOrderItemRow): boolean {
   // 排除抵扣行（预付款 + 续费抵扣 + 自助下单抵扣），利润明细只算实际消费。
   // 走 isDeductionItem 而非 isDeductionProductName：前者在 systemProductId 存在时
   // 优先按系统商品 ID 判定，商品被改名也不会漏判。
@@ -127,7 +127,7 @@ function isEligibleSaleRow(row: SaleOrderItemRow): boolean {
   return !isDeductionItem({ productName: row.productName });
 }
 
-function isInRange(timestamp: number, range: ProfitDateRange): boolean {
+export function isInRange(timestamp: number, range: ProfitDateRange): boolean {
   return timestamp >= range.start && timestamp <= range.end;
 }
 
@@ -136,7 +136,7 @@ function isInRange(timestamp: number, range: ProfitDateRange): boolean {
  * 返回需要整体跳过的下标集合；配对按「同订单 + 同商品名 + 行金额相等」精确识别，
  * 避免同名手动加购行被误排除。
  */
-function resolveSelfOrderExcludedIndexes(
+export function resolveSelfOrderExcludedIndexes(
   rows: SaleOrderItemRow[],
 ): Set<number> {
   // 直接复用查询行 + order.id 读取器，避免为配对再构造一份 O(n) 的临时行对象数组
@@ -390,7 +390,7 @@ function shouldPrefixProfitSpaceName(productName: string): boolean {
   return TABLE_FEE_NAME_RE.test(productName);
 }
 
-function resolveProfitProductName(row: SaleOrderItemRow): string {
+export function resolveProfitProductName(row: SaleOrderItemRow): string {
   const spaceName = toOptionalText(row.order.spaceSession?.space?.name);
   if (!spaceName || !shouldPrefixProfitSpaceName(row.productName)) {
     return row.productName;

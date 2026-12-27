@@ -159,7 +159,8 @@ describe('S12 空间套餐回滚开关（真实库）', () => {
     expect(checkedOut.preview.preview.totalAmount).toBe(0);
     expect(checkedOut.checkout.salesOrder).toMatchObject({
       totalRevenue: 15,
-      paymentMethod: 'cash',
+      // 零应收套餐统一归一为团购套餐已付（与 checkout.service 及单测口径一致）
+      paymentMethod: 'groupon_voucher',
     });
 
     // 4) 已售未绑定券：关闭后仍可按原余额渠道退款（不调用微信）

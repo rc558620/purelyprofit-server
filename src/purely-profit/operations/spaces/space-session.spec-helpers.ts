@@ -165,11 +165,95 @@ export const expectedSalesRecordCreateOptions = {
   preserveCallerPrices: true,
 } as const;
 
+export interface SettlementTxMockOverrides {
+  latestSession?: Record<string, unknown>;
+  latestSpace?: Record<string, unknown>;
+  sessionItems?: unknown[];
+  renewRecords?: unknown[];
+  packageItems?: unknown[];
+  commissionServices?: unknown[];
+  backStatusFacts?: Record<string, unknown>;
+}
+
+/** 按合并后 SQL 文本路由 $queryRaw mock：FOR UPDATE 会话 → FOR UPDATE 空间 → 合并明细包 → 空间状态事实 */
+export const mockSettlementTxReads = (
+  transactionClient: {
+    $queryRaw: jest.Mock;
+    spaceSession: { updateMany: jest.Mock };
+  },
+  session: SpaceSessionSettlementRecord,
+  overrides: SettlementTxMockOverrides = {},
+): void => {
+  const latestSession = {
+    status: 'active',
+    updatedAt: session.updatedAt,
+    reservationId: session.reservationId,
+    guestName: session.guestName,
+    guestPhone: session.guestPhone,
+    startTime: session.startTime,
+    countdownMinutes: session.countdownMinutes ?? null,
+    spaceId: session.spaceId,
+    customerId: null,
+    activeCardId: null,
+    voucherOrderId: session.voucherOrderId ?? null,
+    packageSpacePolicy: session.packageSpacePolicy ?? null,
+    packageIncludedMinutes: session.packageIncludedMinutes ?? null,
+    packageHourlyRateFen: session.packageHourlyRateFen ?? null,
+    packagePaidAmountFen: session.packagePaidAmountFen ?? null,
+    packageCostFen: session.packageCostFen ?? null,
+    packageNameSnapshot: session.packageNameSnapshot ?? null,
+    ...overrides.latestSession,
+  };
+  const latestSpace = {
+    id: session.spaceId,
+    enableDirtyRoom: session.space.enableDirtyRoom,
+    name: session.space.name,
+    typeName: session.space.type.name,
+    cleanedAt: null,
+    ...overrides.latestSpace,
+  };
+  const sourceBundle = {
+    txSessionItems: overrides.sessionItems ?? session.sessionItems ?? [],
+    txRenewRecords: overrides.renewRecords ?? [],
+    txPackageItems: overrides.packageItems ?? [],
+    commissionServices: overrides.commissionServices ?? [],
+  };
+  const backStatusFacts = overrides.backStatusFacts ?? {
+    hasActiveSession: false,
+    hasPendingReservation: false,
+    lastSettledEndTime: null,
+  };
+  transactionClient.$queryRaw.mockImplementation(
+    (strings: unknown, ..._values: unknown[]) => {
+      const sql = Array.isArray(strings)
+        ? strings.join(' ')
+        : typeof strings === 'string'
+          ? strings
+          : '';
+      if (sql.includes('FROM space_sessions') && sql.includes('FOR UPDATE')) {
+        return Promise.resolve([latestSession]);
+      }
+      if (sql.includes('FROM spaces') && sql.includes('FOR UPDATE')) {
+        return Promise.resolve([latestSpace]);
+      }
+      if (sql.includes('"txSessionItems"')) {
+        return Promise.resolve([sourceBundle]);
+      }
+      if (sql.includes('"hasActiveSession"')) {
+        return Promise.resolve([backStatusFacts]);
+      }
+      return Promise.resolve([]);
+    },
+  );
+  transactionClient.spaceSession.updateMany.mockResolvedValue({ count: 1 });
+};
+
 export const createSpaceTransactionClient = () => ({
   $queryRaw: jest.fn(),
   spaceSession: {
     findUnique: jest.fn(),
     update: jest.fn(),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   },
   /// Step 8.1: 新增 spaceSessionItem 和 spaceSessionRenewRecord
   spaceSessionItem: {

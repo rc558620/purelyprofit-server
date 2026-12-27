@@ -19,6 +19,24 @@ import type {
   SpaceReservationSessionSnapshot,
 } from './space-reservations.types';
 import type { SpaceStatusValue } from './spaces.constants';
+import type { SpaceBackStatusFacts } from './space-session-settlement-tx-queries.shared';
+
+/** 纯内存优先级推导：occupied > reserved > cleaning > idle（与下方原逐步查询分支同一口径） */
+const deriveBackStatusFromFacts = (
+  facts: SpaceBackStatusFacts & { cleanedAt: Date | null },
+  enableDirtyRoom?: boolean,
+): SpaceStatusValue => {
+  if (facts.hasActiveSession) return SpaceStatusValues.occupied;
+  if (facts.hasPendingReservation) return SpaceStatusValues.reserved;
+  if (
+    enableDirtyRoom &&
+    facts.lastSettledEndTime &&
+    facts.lastSettledEndTime.getTime() > (facts.cleanedAt?.getTime() ?? 0)
+  ) {
+    return SpaceStatusValues.cleaning;
+  }
+  return SpaceStatusValues.idle;
+};
 
 /**
  * 空间状态枚举值（与已移除的 Prisma.SpaceStatus 保持兼容）
@@ -93,7 +111,11 @@ export class SpaceReservationsStateService {
     transaction: Prisma.TransactionClient,
     spaceId: number,
     enableDirtyRoom?: boolean,
+    preloadedFacts?: SpaceBackStatusFacts & { cleanedAt: Date | null },
   ): Promise<SpaceStatusValue> {
+    if (preloadedFacts) {
+      return deriveBackStatusFromFacts(preloadedFacts, enableDirtyRoom);
+    }
     // 1. occupied 优先：存在活跃会话
     if (await this.hasActiveSession(transaction, spaceId)) {
       return SpaceStatusValues.occupied;

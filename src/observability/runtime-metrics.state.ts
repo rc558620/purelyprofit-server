@@ -246,7 +246,9 @@ export function normalizeQueryWhitespace(query: string): string {
   return query.replace(/\s+/g, ' ').trim();
 }
 
+const SQL_OPERATION_PREFIX_PATTERN = /^\s*([A-Za-z]+)/;
+
 export function resolveOperation(query: string): string {
-  const [operation = 'unknown'] = normalizeQueryWhitespace(query).split(' ');
-  return operation.toUpperCase();
+  const match = SQL_OPERATION_PREFIX_PATTERN.exec(query.slice(0, 32));
+  return match?.[1]?.toUpperCase() ?? 'unknown';
 }

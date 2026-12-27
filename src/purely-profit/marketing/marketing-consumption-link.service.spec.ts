@@ -6,6 +6,7 @@ import { MarketingConsumptionLinkService } from './marketing-consumption-link.se
 
 function createTransactionMock() {
   return {
+    $queryRaw: jest.fn().mockResolvedValue([{ totalAmount: 0, levels: null }]),
     marketingCustomer: {
       findFirst: jest.fn(),
       update: jest.fn(),
@@ -13,11 +14,10 @@ function createTransactionMock() {
     },
     marketingConsumption: {
       create: jest.fn(),
-      // tier 判定基准：默认 0，需要升级的用例自行 mock 聚合金额
-      aggregate: jest.fn().mockResolvedValue({ _sum: { amount: 0 } }),
+      aggregate: jest.fn(),
     },
     marketingMemberLevelSetting: {
-      findUnique: jest.fn().mockResolvedValue(null),
+      findUnique: jest.fn(),
     },
   };
 }
@@ -196,19 +196,20 @@ describe('MarketingConsumptionLinkService', () => {
     expect(payTypes).toEqual(['wechat', 'cash']);
   });
 
-  it('累计消费达到 gold 门槛时等级升级', async () => {
+  it('累计消费达到 gold 门槛时等级升级（流水 SUM 与等级阈值合并为 1 次查询）', async () => {
     tx.marketingCustomer.findFirst.mockResolvedValue({ id: 9 });
     // 消费流水聚合 ¥5000.00：本次 ¥100 + 历史 ¥4900，刚好达到 gold 门槛
     // （gold 门槛取自会员等级设置 platinum.spendThreshold，默认 ¥5000）
-    tx.marketingConsumption.aggregate.mockResolvedValue({
-      _sum: { amount: 500000 },
-    });
+    tx.$queryRaw.mockResolvedValue([{ totalAmount: 500000, levels: null }]);
 
     await service.linkSpaceSettlementConsumption(tx as never, {
       ...baseParams,
       totalRevenueYuan: 100,
     });
 
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.marketingConsumption.aggregate).not.toHaveBeenCalled();
+    expect(tx.marketingMemberLevelSetting.findUnique).not.toHaveBeenCalled();
     expect(tx.marketingCustomer.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ tier: 'gold' }),
@@ -217,26 +218,27 @@ describe('MarketingConsumptionLinkService', () => {
   });
 
   it('等级阈值按门店会员等级设置判定，而非硬编码 ¥2000', async () => {
-    tx.marketingMemberLevelSetting.findUnique.mockResolvedValue({
-      levels: {
-        levels: [
-          { id: 'gold', spendThreshold: 0 },
-          { id: 'platinum', spendThreshold: 1000 }, // → gold 门槛 ¥1000
-          { id: 'diamond', spendThreshold: 10000 },
-        ],
-      },
-    });
     tx.marketingCustomer.findFirst.mockResolvedValue({ id: 9 });
-    // 消费流水聚合 ¥1000.00：本次 ¥100 + 历史 ¥900，达到配置门槛
-    tx.marketingConsumption.aggregate.mockResolvedValue({
-      _sum: { amount: 100000 },
-    });
+    // 消费流水聚合 ¥1000.00：本次 ¥100 + 历史 ¥900，达到门店自定义门槛
+    tx.$queryRaw.mockResolvedValue([
+      {
+        totalAmount: 100000,
+        levels: {
+          levels: [
+            { id: 'gold', spendThreshold: 0 },
+            { id: 'platinum', spendThreshold: 1000 }, // → gold 门槛 ¥1000
+            { id: 'diamond', spendThreshold: 10000 },
+          ],
+        },
+      },
+    ]);
 
     await service.linkSpaceSettlementConsumption(tx as never, {
       ...baseParams,
       totalRevenueYuan: 100, // → ¥1000，达到配置门槛
     });
 
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
     expect(tx.marketingCustomer.update).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ tier: 'gold' }),

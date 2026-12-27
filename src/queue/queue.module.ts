@@ -2,65 +2,31 @@ import { Global, Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { ConfigService } from '@nestjs/config';
 import { createBullMqConnection } from './queue-bullmq.config';
-import { CachePrewarmProcessor } from './cache-prewarm.processor';
-import { SpaceAutoCheckoutProcessor } from './space-auto-checkout.processor';
-import { SpaceLivePreviewProcessor } from './space-live-preview.processor';
-import { SpaceSessionLivePreviewModule } from '../purely-profit/operations/spaces/space-session-live-preview.module';
-import { QueueSchedulerService } from './queue-scheduler.service';
 import { RedisModule } from '../redis/redis.module';
-import { SpacesModule } from '../purely-profit/operations/spaces/spaces.module';
-import { ScanOrderingModule } from '../purely-profit/operations/scan-ordering/scan-ordering.module';
-import { ScanOrderingSessionArchiveProcessor } from './scan-ordering-session-archive.processor';
-import { RetentionCleanupProcessor } from './retention-cleanup.processor';
-import { RetentionCleanupService } from './retention-cleanup.service';
-import { SaleOrderItemsArchiveProcessor } from './sale-order-items-archive.processor';
-import { SaleOrderItemsArchiveService } from './sale-order-items-archive.service';
-import { SmsBroadcastRecoveryProcessor } from './sms-broadcast-recovery.processor';
-import { SmsDeliveryReconcileProcessor } from './sms-delivery-reconcile.processor';
-import { ProfitPaymentReconcileProcessor } from './profit-payment-reconcile.processor';
-import {
-  CLUB_VOUCHER_ORDER_EXPIRY_QUEUE,
-  ClubVoucherOrderExpiryProcessor,
-} from './club-voucher-order-expiry.processor';
-import { ClubVoucherOrderExpiryService } from './club-voucher-order-expiry.service';
-import {
-  CLUB_VOUCHER_REFUND_RECONCILE_QUEUE,
-  ClubVoucherRefundReconcileProcessor,
-} from './club-voucher-refund-reconcile.processor';
-import { ClubVoucherRefundReconcileModule } from '../purely-club/voucher-orders/club-voucher-refund-reconcile.module';
-import {
-  CLUB_VOUCHER_PAYMENT_RECONCILE_QUEUE,
-  ClubVoucherPaymentReconcileProcessor,
-} from './club-voucher-payment-reconcile.processor';
-import { ClubVoucherPaymentReconcileModule } from '../purely-club/voucher-orders/club-voucher-payment-reconcile.module';
-import {
-  SCAN_ORDERING_PAYMENT_RECONCILE_QUEUE,
-  ScanOrderingPaymentReconcileProcessor,
-} from './scan-ordering-payment-reconcile.processor';
-// 补偿服务由 club 扫码点餐模块提供（与 C 端支付共用一个 provider 实例）
-import { ClubScanOrderingModule } from '../purely-club/scan-ordering/club-scan-ordering.module';
-import {
-  SELF_ORDERING_PAYMENT_RECONCILE_QUEUE,
-  SelfOrderingPaymentReconcileProcessor,
-} from './self-ordering-payment-reconcile.processor';
-import { ClubSelfOrderingModule } from '../purely-club/self-ordering/club-self-ordering.module';
+import { CLUB_VOUCHER_ORDER_EXPIRY_QUEUE } from './club-voucher-order-expiry.processor';
+import { CLUB_VOUCHER_REFUND_RECONCILE_QUEUE } from './club-voucher-refund-reconcile.processor';
+import { CLUB_VOUCHER_PAYMENT_RECONCILE_QUEUE } from './club-voucher-payment-reconcile.processor';
 import { ClubPaymentCallbackQueueModule } from '../purely-club/payments/club-payment-callback-queue.module';
-import { ClubPaymentCallbackProcessorModule } from '../purely-club/payments/club-payment-callback-processor.module';
 import { PrismaModule } from '../prisma/prisma.module';
-import { SmsModule } from '../purely-profit/marketing/sms/sms.module';
-import { PlatformPaymentReconcileModule } from '../purely-profit/payments/platform-payment-reconcile.module';
+import { SCAN_ORDERING_PAYMENT_RECONCILE_QUEUE } from './scan-ordering-payment-reconcile.processor';
+import { SELF_ORDERING_PAYMENT_RECONCILE_QUEUE } from './self-ordering-payment-reconcile.processor';
 
 /**
- * 消息队列模块
+ * 消息队列共享注册模块（纯生产者 / 队列注册）。
  *
- * 功能：
- * - 基于 BullMQ + Redis 提供异步任务调度能力
- * - 支持定时任务、延时任务、优先级队列、重试与超时策略
- * - 替代原有 setInterval 轮询模式，提升多 worker 环境下的任务调度可靠性
+ * 职责边界：
+ * - 仅保留 BullMQ 根连接配置、15 个队列注册（本模块 14 个 registerQueue +
+ *   ClubPaymentCallbackQueueModule）与 Redis / Prisma 基础设施，供 HTTP 进程
+ *   生产者入队（@InjectQueue）与队列消费者进程共享队列配置。
+ * - 不再声明任何 @Processor 或 QueueSchedulerService：
+ *   消费者与定时调度统一由 `QueueConsumersModule` 装配，并仅在独立队列进程
+ *   （`worker-main.ts` → `WorkerAppModule`）中启动，避免后台重活与 HTTP 请求抢占
+ *   同一批事件循环、堆内存与 Prisma 连接池。
  *
- * 当前队列：
+ * 队列清单：
  * - `cache-prewarm`：定时预热首页、经营分析等热点缓存（每 15s）
  * - `space-auto-checkout`：定时扫描并自动结账超时空间会话（每 60s）
+ * - `space-live-preview`：空间会话实时金额预览推送
  * - `scan-ordering-session-archive`：定时归档过期扫码会话（每 5min）
  * - `retention-cleanup`：定时清理无界增长表（idempotency 每 6h / audit_logs 每 24h）
  * - `sale-order-items-archive`：定时归档 sale_order_items 冷数据到归档表（每 24h）
@@ -148,40 +114,11 @@ import { PlatformPaymentReconcileModule } from '../purely-profit/payments/platfo
       },
     ),
     ClubPaymentCallbackQueueModule,
-    // 回调 worker 的装配模块：只注册队列不 import 本模块，等于没有消费者
-    ClubPaymentCallbackProcessorModule,
-    ClubVoucherRefundReconcileModule, // 提供 ClubVoucherRefundReconcileService（中断退款补偿）
-    ClubVoucherPaymentReconcileModule, // 提供 ClubVoucherPaymentReconcileService（支付回调缺失补落账）
-    ClubScanOrderingModule, // 提供 ScanOrderingPaymentReconcileService（扫码点餐支付回调缺失补落账）
-    ClubSelfOrderingModule, // 提供 ClubSelfOrderingPaymentReconcileService（自助下单支付回调缺失补落账）
-    RedisModule, // 提供 CachePrewarmCycleService
-    SpacesModule, // 提供 SpaceSessionAutoCheckoutService
-    SpaceSessionLivePreviewModule, // 提供空间实时预览发布器
-    ScanOrderingModule,
-    PrismaModule, // 提供 PrismaService（RetentionCleanupService / SaleOrderItemsArchiveService 依赖）
-    SmsModule, // 提供 SmsBroadcastRecoveryService（群发派发补偿）
-    PlatformPaymentReconcileModule, // 提供 PlatformPaymentReconcileService（平台收款对账）
+    RedisModule,
+    PrismaModule,
   ],
-  providers: [
-    CachePrewarmProcessor,
-    SpaceAutoCheckoutProcessor,
-    SpaceLivePreviewProcessor,
-    ScanOrderingSessionArchiveProcessor,
-    RetentionCleanupProcessor,
-    RetentionCleanupService,
-    SaleOrderItemsArchiveProcessor,
-    SaleOrderItemsArchiveService,
-    SmsBroadcastRecoveryProcessor,
-    SmsDeliveryReconcileProcessor,
-    ProfitPaymentReconcileProcessor,
-    ClubVoucherOrderExpiryProcessor,
-    ClubVoucherOrderExpiryService,
-    ClubVoucherRefundReconcileProcessor,
-    ClubVoucherPaymentReconcileProcessor,
-    ScanOrderingPaymentReconcileProcessor,
-    SelfOrderingPaymentReconcileProcessor,
-    QueueSchedulerService,
-  ],
-  exports: [],
+  providers: [],
+  // 导出 BullModule 动态模块的队列 provider，供直接 import QueueModule 的消费者模块注入队列
+  exports: [BullModule],
 })
 export class QueueModule {}

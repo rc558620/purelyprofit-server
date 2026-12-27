@@ -9,20 +9,31 @@ import {
 import {
   PROFIT_DETAIL_COST_RECORD_SELECT,
   PROFIT_DETAIL_SALE_ORDER_ITEM_SELECT,
+  type CostAggregationResult,
   type CostRecordRow,
   type ProfitAccessibleRange,
   type ProfitDateRange,
   type ProfitPreviousTotals,
   type SaleOrderItemRow,
+  type SalesAggregationResult,
 } from './profit-detail.types';
+import {
+  streamAggregateCosts,
+  streamAggregateSales,
+  type ProfitStreamCursor,
+} from './profit-detail.stream-accumulator';
 
 /**
- * 游标翻页单页行数。窗口内数据最终仍全量载入内存聚合，页大小只决定往返次数：
+ * 游标翻页单页行数。当期明细按页流式消费聚合，页大小只决定 DB 往返次数与单页缓冲大小：
  * 从 5000 提到 10000 可让大店 / 年维度的 DB 往返减半，且不改变行序与聚合口径。
  * 不再放大是为了避免单页查询逼近 statement_timeout（默认 10s）与单次结果集过大。
  */
 export const PROFIT_DETAIL_PAGE_SIZE = 10_000;
 
+/**
+ * @deprecated 生产聚合已改走 fetchAndAggregateProfitSnapshot（流式逐页消费）；
+ * 保留本类型与 fetchProfitRows 仅供既有单测及全量对拍使用。
+ */
 export interface ProfitRowsSnapshot {
   saleRows: SaleOrderItemRow[];
   costRows: CostRecordRow[];
@@ -161,9 +172,79 @@ async function fetchProfitPreviousTotals(
   };
 }
 
+export interface ProfitStreamFetchOptions {
+  /** 是否收集日趋势与成本分类/日成本（报表中心传 false，但商品排行始终收集） */
+  daily: boolean;
+  /** 单页行数，默认 PROFIT_DETAIL_PAGE_SIZE */
+  pageSize?: number;
+}
+
+export interface ProfitStreamSnapshot {
+  currentSales: SalesAggregationResult;
+  currentCosts: CostAggregationResult;
+  previousTotals: ProfitPreviousTotals;
+}
+
 /**
- * 只拉取当期明细；上一周期改为一条 SQL 标量聚合，三路并发。
- * 这样行数、DB 传输量与后续 JS 聚合量都不再随「上一周期」翻倍。
+ * 流式拉取并直接聚合当期销售行与成本行（游标逐页消费，不累积全量明细数组）；
+ * 上一周期仍走单条 SQL 标量聚合，三路并发，返回结构与 buildProfitSnapshot 下游完全兼容。
+ */
+export async function fetchAndAggregateProfitSnapshot(
+  prisma: PrismaService,
+  storeId: number,
+  currentRange: ProfitAccessibleRange,
+  previousRange: ProfitAccessibleRange | null,
+  options: ProfitStreamFetchOptions,
+): Promise<ProfitStreamSnapshot> {
+  const pageSize = options.pageSize ?? PROFIT_DETAIL_PAGE_SIZE;
+  const { where: saleWhere, orderBy: saleOrderBy } = buildSaleOrderItemQuery(
+    storeId,
+    currentRange,
+  );
+  const { where: costWhere, orderBy: costOrderBy } = buildCostRecordQuery(
+    storeId,
+    currentRange,
+  );
+
+  const fetchSalePage = async (
+    cursor: ProfitStreamCursor | null,
+  ): Promise<SaleOrderItemRow[]> =>
+    prisma.saleOrderItem.findMany({
+      where: { ...saleWhere, ...buildSaleOrderItemCursorWhere(cursor) },
+      orderBy: saleOrderBy,
+      select: PROFIT_DETAIL_SALE_ORDER_ITEM_SELECT,
+      take: pageSize,
+    });
+
+  const fetchCostPage = async (
+    cursor: ProfitStreamCursor | null,
+  ): Promise<CostRecordRow[]> =>
+    prisma.costRecord.findMany({
+      where: { ...costWhere, ...buildCostRecordCursorWhere(cursor) },
+      orderBy: costOrderBy,
+      select: PROFIT_DETAIL_COST_RECORD_SELECT,
+      take: pageSize,
+    });
+
+  const [currentSales, currentCosts, previousTotals] = await Promise.all([
+    streamAggregateSales(fetchSalePage, currentRange, pageSize, {
+      daily: options.daily,
+    }),
+    streamAggregateCosts(fetchCostPage, currentRange, pageSize, {
+      daily: options.daily,
+      category: options.daily,
+    }),
+    fetchProfitPreviousTotals(prisma, storeId, previousRange),
+  ]);
+
+  return { currentSales, currentCosts, previousTotals };
+}
+
+/**
+ * @deprecated 生产代码（ProfitDetailService.buildProfitSnapshot）已改走
+ * fetchAndAggregateProfitSnapshot；本函数保留导出仅供既有 spec、real-db 对账 e2e
+ * 与「全量数组聚合 oracle」对拍测试使用，避免把全量明细重新引入生产内存链路。
+ * 只拉取当期明细；上一周期为一条 SQL 标量聚合，三路并发。
  */
 export async function fetchProfitRows(
   prisma: PrismaService,

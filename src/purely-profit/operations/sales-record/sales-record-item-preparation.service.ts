@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { Money } from '../../../shared/money.utils';
@@ -7,76 +7,53 @@ import type {
   CreateSalesRecordDto,
   SalesRecordItemInputDto,
 } from './dto/sales-record.dto';
-import { isAmountDeductionSalesRecordRow } from '../../commerce/commerce.utils';
 import {
   normalizeSignedMoney,
   parseNumericProductId,
 } from './sales-record.utils';
+import {
+  buildCatalogProductsFindManyArgs,
+  mapCatalogProductRows,
+  mapPreparedSalesItems,
+  type CatalogProductRecord,
+  type PreparedSalesItem,
+} from './sales-record-item-preparation.mapper';
+
+export type {
+  CatalogProductRecord,
+  PreparedSalesItem,
+} from './sales-record-item-preparation.mapper';
+
+/** 预读操作员员工行形状（与建单 select 中 operatorStaff 子集一致，另含 name） */
+export const PRELOADED_OPERATOR_STAFF_SELECT = {
+  name: true,
+  role: true,
+  employeeProfile: {
+    select: { subAccounts: { select: { role: true } } },
+  },
+} as const satisfies Prisma.StaffSelect;
+
+export type PreloadedOperatorStaffRow = Prisma.StaffGetPayload<{
+  select: typeof PRELOADED_OPERATOR_STAFF_SELECT;
+}>;
 
 /**
- * 手动项（非目录商品）的「件数 / 金额」双口径标记。
- *
- * 件数与金额必须分开判定，二者并不总是相等：
- * - 抵扣行（预付款 / 续费抵扣 / 自助下单抵扣）：件数与金额都不计；
- * - 台位费行、券面消费行「XX（团购券）」：**件数照计、金额计入**。
- *
- * ⚠️ 件数口径刻意不按 isNonQuantitySalesRecordRow 排除虚拟行：
- * sale_orders.total_quantity 上有 DB 约束 chk_sale_orders_total_quantity_gt_0，
- * 排除后台位费-only / 纯消费券-only 的会话会让 total_quantity = 0 而直接 500。
- * 销量统计的正确口径在**读取侧**（resolveSalesRecordAmounts →
- * buildAmountsPreparedItems，按商品名排除虚拟行），写侧只需满足约束。
+ * 空间结算主事务外预读快照：仅供 SpaceSessionSaleOrderService 传入。
+ * 预读查询原本就在事务外通过普通 Prisma 客户端执行（非 FOR UPDATE 保护），
+ * 提前到 $transaction 之前只是移出空间行锁持有窗口；商品 ID 未覆盖时回退原查询。
  */
-function resolvePreparedItemCountFlags(
-  salePrice: Money,
-  productName: string,
-): { countsTowardTotalQuantity: boolean; countsTowardAmounts?: boolean } {
-  const countsTowardTotalQuantity = !salePrice.isNegative();
-  const countsTowardAmounts =
-    !salePrice.isNegative() && !isAmountDeductionSalesRecordRow(productName);
-  return countsTowardAmounts === countsTowardTotalQuantity
-    ? { countsTowardTotalQuantity }
-    : { countsTowardTotalQuantity, countsTowardAmounts };
-}
-
-export interface CatalogProductRecord {
-  id: number;
-  name: string;
-  category: string;
-  code: string;
-  price: number;
-  profit: number;
-  costPrice: number | null;
-  stock: number;
-  isActive: boolean;
-  image: string | null;
-  /** 关联扫码菜单商品上的未接单预留量（普通销售不可占用） */
-  reservedQuantity?: number;
-}
-
-export interface PreparedSalesItem {
-  productId: number | null;
-  productName: string;
-  categoryName: string;
-  salePrice: Money;
-  profit: Money;
-  quantity: number;
-  /** 是否计入销售件数（抵扣行与台位费等虚拟行为 false） */
-  countsTowardTotalQuantity: boolean;
-  /**
-   * 是否计入营业额 / 利润。与件数是两个独立口径：台位费不计件数但必须计入金额。
-   * 缺省（undefined）回退 countsTowardTotalQuantity，保持既有调用方行为不变。
-   */
-  countsTowardAmounts?: boolean;
-  image?: string;
-  /**
-   * P2b fix: 保留系统级虚拟商品 ID（如 'SYS_RENEW_DEDUCTION'），
-   * 使下游可用 productId 而非 productName 判定抵扣项。
-   */
-  systemProductId?: string;
+export interface SpaceSettlementSaleOrderPreload {
+  catalogProductMap: Map<number, CatalogProductRecord>;
+  catalogQueriedIds: ReadonlySet<number>;
+  operatorStaffId: number | null;
+  operatorName: string | null;
+  operatorStaff: Omit<PreloadedOperatorStaffRow, 'name'> | null;
 }
 
 export interface CreateSalesRecordOptions {
   skipInventoryValidationAndDeduction?: boolean;
+  /** 空间结算专用：主事务外预读的商品目录与操作员快照；普通建单不传，行为不变 */
+  spaceSettlementPreload?: SpaceSettlementSaleOrderPreload;
   /** 跳过 sales:create 权限校验，由调用方自行保证已完成上游权限检查（如空间结账） */
   skipAccessCheck?: boolean;
   /** 复用外层事务，避免跨业务写链路出现部分提交 */
@@ -152,52 +129,10 @@ export class SalesRecordItemPreparationService {
     storeId: number,
     items: SalesRecordItemInputDto[],
   ): Promise<Map<number, CatalogProductRecord>> {
-    const numericProductIds = Array.from(
-      new Set(
-        items
-          .map((item) => parseNumericProductId(item.productId))
-          .filter((item): item is number => item !== null),
-      ),
-    );
-
-    if (numericProductIds.length === 0) {
-      return new Map();
-    }
-
-    const products = await this.prisma.product.findMany({
-      where: {
-        storeId,
-        deletedAt: null,
-        id: { in: numericProductIds },
-      },
-      select: {
-        id: true,
-        name: true,
-        category: true,
-        code: true,
-        price: true,
-        profit: true,
-        costPrice: true,
-        stock: true,
-        isActive: true,
-        image: true,
-        scanOrderingMenuProducts: {
-          where: { reservedQuantity: { gt: 0 } },
-          select: { reservedQuantity: true },
-        },
-      },
-    });
-
-    return new Map(
-      products.map((item) => {
-        const { scanOrderingMenuProducts, ...product } = item;
-        const reservedQuantity = (scanOrderingMenuProducts ?? []).reduce(
-          (sum, row) => sum + row.reservedQuantity,
-          0,
-        );
-        return [product.id, { ...product, reservedQuantity }] as const;
-      }),
-    );
+    const queryArgs = buildCatalogProductsFindManyArgs(storeId, items);
+    if (!queryArgs) return new Map();
+    const products = await this.prisma.product.findMany(queryArgs);
+    return mapCatalogProductRows(products);
   }
 
   /**
@@ -259,95 +194,35 @@ export class SalesRecordItemPreparationService {
     dto: CreateSalesRecordDto,
     options: CreateSalesRecordOptions = {},
   ): Promise<PreparedSalesItem[]> {
-    const productMap = await this.loadProductMap(storeId, dto.items);
+    const productMap = await this.resolveProductMapForPrepare(
+      storeId,
+      dto,
+      options,
+    );
+    return mapPreparedSalesItems(
+      dto,
+      productMap,
+      (matched, item) => this.resolveItemPrices(matched, item, options),
+      options,
+    );
+  }
 
-    return dto.items.map((item, index) => {
-      const numericProductId = parseNumericProductId(item.productId);
-      const matchedProduct =
-        numericProductId === null
-          ? null
-          : (productMap.get(numericProductId) ?? null);
-      const quantity = item.quantity;
-
-      if (quantity <= 0) {
-        throw new BadRequestException(`第 ${index + 1} 条销售数量必须大于 0`);
-      }
-
-      if (matchedProduct) {
-        if (!matchedProduct.isActive) {
-          throw new BadRequestException(
-            `商品【${matchedProduct.name}】已下架，无法销售`,
-          );
-        }
-        /*
-         * 这里只是「快速提示」：本次读的是事务外的目录快照，并发下可能已过期。
-         * 权威校验在 `recordInventoryStockChanges`（事务内按 productId 升序
-         * `FOR UPDATE` 加锁后重新读库存），因此并发超卖仍会以同样的
-         * 「商品【xx】库存不足」文案被拦下，而不是撞数据库非负约束。
-         */
-        if (
-          !options.skipInventoryValidationAndDeduction &&
-          matchedProduct.stock - (matchedProduct.reservedQuantity ?? 0) <
-            quantity
-        ) {
-          throw new BadRequestException(
-            `商品【${matchedProduct.name}】库存不足`,
-          );
-        }
-
-        const { salePrice, profit } = this.resolveItemPrices(
-          matchedProduct,
-          item,
-          options,
-        );
-
-        return {
-          productId: matchedProduct.id,
-          productName: matchedProduct.name,
-          categoryName: matchedProduct.category,
-          salePrice,
-          profit,
-          quantity,
-          countsTowardTotalQuantity: true,
-          image: matchedProduct.image ?? undefined,
-        };
-      }
-
-      const productName = item.productName.trim();
-      const categoryName = item.categoryName.trim();
-
-      if (productName === '') {
-        throw new BadRequestException(`第 ${index + 1} 条商品名称不能为空`);
-      }
-      if (categoryName === '') {
-        throw new BadRequestException(`第 ${index + 1} 条商品分类不能为空`);
-      }
-
-      const { salePrice, profit } = this.resolveItemPrices(
-        matchedProduct,
-        item,
-        options,
-      );
-
-      // P2b fix: 非数值型 productId 保留为 systemProductId
-      const rawProductId = item.productId?.trim();
-      const systemProductId =
-        rawProductId && numericProductId === null ? rawProductId : undefined;
-
-      return {
-        productId: null,
-        productName,
-        categoryName,
-        salePrice,
-        profit,
-        quantity,
-        // 系统虚拟行（券面消费行「XX（团购券）」/ 台位费行 / 抵扣行）不是真实
-        // 商品销量，件数一律不计，否则销量统计会被虚拟行虚高。
-        // ⚠️ 抵扣行在空间结账里以**正数**存储，仅凭金额正负无法区分，
-        // 必须按商品名判定。
-        ...resolvePreparedItemCountFlags(salePrice, productName),
-        ...(systemProductId ? { systemProductId } : {}),
-      };
-    });
+  /** 预读快照覆盖全部数值商品 ID 时直接复用；否则回退原目录查询（兼容并发新加商品） */
+  private async resolveProductMapForPrepare(
+    storeId: number,
+    dto: CreateSalesRecordDto,
+    options: CreateSalesRecordOptions,
+  ): Promise<Map<number, CatalogProductRecord>> {
+    const preload = options.spaceSettlementPreload;
+    if (
+      preload &&
+      dto.items.every((item) => {
+        const id = parseNumericProductId(item.productId);
+        return id === null || preload.catalogQueriedIds.has(id);
+      })
+    ) {
+      return preload.catalogProductMap;
+    }
+    return this.loadProductMap(storeId, dto.items);
   }
 }

@@ -17,6 +17,7 @@ import type {
 } from './sales-record-item-preparation.service';
 import {
   buildSaleOrderCreateData,
+  SALE_ORDER_CREATE_COMPACT_SELECT,
   SALE_ORDER_CREATE_SELECT,
 } from './sales-record-create-flow.args';
 import {
@@ -77,9 +78,12 @@ export class SalesRecordCreateFlowService {
       params.orderDate,
       params.options?.manualEntry ? 'manual' : 'standard',
     );
+    const preload = params.options?.spaceSettlementPreload;
     const createdOrder = await transaction.saleOrder.create({
       data: buildSaleOrderCreateData({ ...params, orderNo }),
-      select: SALE_ORDER_CREATE_SELECT,
+      select: preload
+        ? SALE_ORDER_CREATE_COMPACT_SELECT
+        : SALE_ORDER_CREATE_SELECT,
     });
 
     await this.deductInventoryIfNeeded(transaction, params, createdOrder.id);
@@ -91,10 +95,24 @@ export class SalesRecordCreateFlowService {
       deltaFen: Money.fromInputYuan(params.totalRevenue).toDbCents(),
     });
 
+    if (preload) {
+      // 保持旧路径建单当刻的关系快照：spaceSession 尚未回写 saleOrderId 故为 null，
+      // operatorStaff 用事务外已预读的同形状员工角色对象，省去 10 条关系回查 SQL。
+      return {
+        ...createdOrder,
+        refund: null,
+        spaceSession: null,
+        operatorStaff:
+          preload.operatorStaffId === params.operatorStaffId
+            ? preload.operatorStaff
+            : null,
+      } as unknown as SaleOrderWithItems;
+    }
+
     return {
       ...createdOrder,
       refund: null,
-    };
+    } as unknown as SaleOrderWithItems;
   }
 
   private async deductInventoryIfNeeded(

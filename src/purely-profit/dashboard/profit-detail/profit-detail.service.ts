@@ -20,18 +20,14 @@ import type {
   ProfitDetailQueryInput,
   ProfitMetricsSnapshot,
 } from './profit-detail.types';
-import {
-  aggregateCosts,
-  aggregateSales,
-  buildPreviousAggregations,
-} from './profit-detail.domain';
+import { buildPreviousAggregations } from './profit-detail.domain';
 import {
   buildEmptyProfitDetailResponse,
   buildEmptyProfitReportResponse,
   buildProfitDetailResponse,
   buildProfitReportResponse,
 } from './profit-detail.mapper';
-import { fetchProfitRows } from './profit-detail.query';
+import { fetchAndAggregateProfitSnapshot } from './profit-detail.query';
 import {
   buildClampedRanges,
   buildCurrentRange,
@@ -307,25 +303,16 @@ export class ProfitDetailService {
       return null;
     }
 
-    const { saleRows, costRows, previousTotals } = await fetchProfitRows(
-      this.prisma,
-      storeId,
-      clampedCurrentRange,
-      clampedPreviousRange.empty ? null : clampedPreviousRange,
-    );
-    // 当期明细在内存里做聚合；上一周期只由 SQL 提供 5 个标量，不再拉明细。
-    const currentSales = aggregateSales(
-      saleRows,
-      clampedCurrentRange.start,
-      clampedCurrentRange.end,
-      { daily: withDailyDetails },
-    );
-    const currentCosts = aggregateCosts(
-      costRows,
-      clampedCurrentRange.start,
-      clampedCurrentRange.end,
-      { daily: withDailyDetails, category: withDailyDetails },
-    );
+    // 当期明细游标逐页流式累加（不累积全量数组）；上一周期仍由 SQL 提供 5 个标量。
+    // 销售侧商品排行始终收集，与原先 aggregateSales(..., { daily }) 的参数语义一致。
+    const { currentSales, currentCosts, previousTotals } =
+      await fetchAndAggregateProfitSnapshot(
+        this.prisma,
+        storeId,
+        clampedCurrentRange,
+        clampedPreviousRange.empty ? null : clampedPreviousRange,
+        { daily: withDailyDetails },
+      );
     const { sales: previousSales, costs: previousCosts } =
       buildPreviousAggregations(previousTotals);
     // 净利润 = 商品利润总和（售价 − 成本价，销售行快照） − 经营费用记录。

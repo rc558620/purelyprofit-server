@@ -255,7 +255,8 @@ describe('S11 空间套餐真实库验收流程（01/02/03/04/05/10）', () => {
     expect(checkout.salesOrder).toMatchObject({
       totalRevenue: 398,
       totalProfit: 98,
-      paymentMethod: 'cash',
+      // 零应收套餐按 b364b7d4 口径统一归一为团购套餐已付，避免显示成现金收款
+      paymentMethod: 'groupon_voucher',
     });
     const saleOrder = await prisma.saleOrder.findUniqueOrThrow({
       where: { id: Number(checkout.salesOrder.id) },

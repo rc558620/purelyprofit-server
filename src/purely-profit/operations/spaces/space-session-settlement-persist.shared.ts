@@ -4,36 +4,25 @@
 // 不会出现「销售单开了、卡没扣」或「钱已收、流水没挂单」的半成品状态。
 import type { Prisma } from '@prisma/client';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
+import type { SpaceSettlementSaleOrderPreload } from '../sales-record/sales-record-item-preparation.service';
 import type { MarketingConsumptionLinkService } from '../../marketing/marketing-consumption-link.service';
-import type { CommissionAssignmentRecord } from '../commission/commission.types';
 import type { CommissionCoreService } from '../commission/commission-core.service';
 import type { SalesRecordResponseDto } from '../sales-record/dto/sales-record.dto';
 import { createAutoCheckoutSystemUser } from './space-session-auto-checkout.shared';
 import { applyCheckoutAssets } from './space-session-checkout-assets.shared';
-import { buildCheckoutSettlementData } from './space-session-checkout-data.shared';
 import { backfillSpaceAddItemInventoryLogs } from './space-session-inventory-backfill.shared';
-import { SPACE_SESSION_PACKAGE_ITEMS_INCLUDE } from './space-session-package-include.shared';
 import {
   prepareSettlementInTransaction,
   type PreparedSettlementTransaction,
-  type SettlementLatestSession,
 } from './space-session-settlement-prepare.shared';
-import { recomputeAndSettleCommissions } from './space-session-settlement-commission.shared';
-import {
-  buildSettlementSaleOrderParams,
-  buildSettlementSessionItemRows,
-} from './space-session-settlement-order.shared';
+import { finalizeSettlementTransaction } from './space-session-settlement-finalize.shared';
+import { buildSettlementSaleOrderParams } from './space-session-settlement-order.shared';
 import type {
   SettleSpaceSessionParams,
   SettleSpaceSessionResult,
 } from './space-session-settlement.types';
 import type { SpaceSessionSaleOrderService } from './space-session-sale-order.service';
 import type { SpaceReservationsStateService } from './space-reservations-state.service';
-import type { SpaceReservationSessionSnapshot } from './space-reservations.types';
-import type {
-  SpaceSessionRecord,
-  SpaceSessionSettlement,
-} from './space-sessions.types';
 import type { SpaceStatusValue } from './spaces.constants';
 
 /** 结账落账阶段需要的业务服务（由主 service 注入实例透传） */
@@ -55,55 +44,21 @@ export interface RunSettlementTransactionContext {
   user: AuthenticatedUser;
   params: SettleSpaceSessionParams;
   services: SettlementPersistenceServices;
+  /** 主事务外并行预读的建单目录与操作员快照 */
+  preloadedSaleOrder: SpaceSettlementSaleOrderPreload;
 }
 
-interface SettlementOutcome {
+export interface SettlementOutcome {
   cancelledReservationId: number | null;
   spaceStatus: SpaceStatusValue;
 }
 
-interface ResolveSettlementOutcomeInput {
-  latestSession: SettlementLatestSession;
-  spaceId: number;
-  enableDirtyRoom: boolean;
-  reservationsStateService: SpaceReservationsStateService;
-}
-
-interface CheckoutSettlementDataInput {
-  params: SettleSpaceSessionParams;
-  settlement: SpaceSessionSettlement;
-  saleOrderId: number;
-  commissionAssignments?: CommissionAssignmentRecord[];
-}
-
-/** 结账侧团购/券/平台字段 + 提成快照 → 会话落库更新数据 */
-const toCheckoutSettlementData = (
-  input: CheckoutSettlementDataInput,
-): Record<string, unknown> =>
-  buildCheckoutSettlementData({
-    checkoutAt: input.params.checkoutAt,
-    freshSettlement: input.settlement,
-    saleOrderId: input.saleOrderId,
-    grouponCode: input.params.grouponCode,
-    grouponPlatform: input.params.grouponPlatform,
-    customerPaymentMethod: input.params.customerPaymentMethod,
-    settlementChannel: input.params.settlementChannel,
-    voucherCode: input.params.voucherCode,
-    voucherPlatform: input.params.voucherPlatform,
-    voucherFaceAmount: input.params.voucherFaceAmount,
-    skipPrepaidVoucherPersistence: input.params.skipPrepaidVoucherPersistence,
-    settlementStatus: input.params.settlementStatus,
-    platformReceivable: input.params.platformReceivable,
-    platformSettledAmount: input.params.platformSettledAmount,
-    platformFee: input.params.platformFee,
-    timeFeeMode: input.params.timeFeeMode,
-    commissionAssignments: input.commissionAssignments,
-  });
-
 /** 创建结账销售单，并完成多资产核销落账与追加点单库存流水回填 */
 const createSettlementSaleOrder = async (
   transaction: Prisma.TransactionClient,
-  context: PersistSettlementContext,
+  context: PersistSettlementContext & {
+    preloadedSaleOrder: SpaceSettlementSaleOrderPreload;
+  },
 ): Promise<SalesRecordResponseDto> => {
   const { user, params, prepared, services } = context;
   // autoCheckout 会话统一使用系统用户创建销售单：
@@ -119,6 +74,7 @@ const createSettlementSaleOrder = async (
       prepared.freshSettlement,
       prepared.checkoutAssets,
     ),
+    spaceSettlementPreload: context.preloadedSaleOrder,
   });
   // be-06：资产核销落账（卡确认扣次 → 余额条件扣减 → 团购券核销绑定），
   // 全部与销售单同一事务：任何一步失败都整笔回滚，不会出现「单开了卡没扣」。
@@ -134,8 +90,7 @@ const createSettlementSaleOrder = async (
   });
   // 追加点单扣库存发生在加单时（早于销售单创建），流水当时无单号可挂；
   // 结账按 relatedSpaceSessionId 等值回填结账单号 —— 命中
-  // idx_inventory_adjustment_logs_pending_space_session（partial，sale_order_id IS NULL），
-  // 扫描范围与该会话的流水条数相关，不再随全店库存流水增长线性恶化。
+  // idx_inventory_adjustment_logs_pending_space_session（partial，sale_order_id IS NULL）。
   await backfillSpaceAddItemInventoryLogs(transaction, {
     storeId: params.session.storeId,
     sessionId: params.session.id,
@@ -168,127 +123,10 @@ const linkSettlementMarketingConsumption = async (
   );
 };
 
-/** Step 8.1: 删除旧 items，重新写入结算时的 items（renewRecords 已在续费时写入独立表） */
-const rewriteSettlementSessionItems = async (
-  transaction: Prisma.TransactionClient,
-  sessionId: number,
-  settlement: SpaceSessionSettlement,
-): Promise<void> => {
-  await transaction.spaceSessionItem.deleteMany({
-    where: { sessionId },
-  });
-  await transaction.spaceSessionItem.createMany({
-    data: buildSettlementSessionItemRows(sessionId, settlement),
-  });
-};
-
-/** 重算服务人员提成并回写会话最终结算快照 */
-const updateSettledSession = async (
-  transaction: Prisma.TransactionClient,
-  context: PersistSettlementContext,
-  createdOrder: SalesRecordResponseDto,
-): Promise<SpaceSessionRecord> => {
-  const { params, prepared, services } = context;
-  const commissionAssignments = await recomputeAndSettleCommissions(
-    services.commissionCoreService,
-    transaction,
-    params,
-    {
-      packageItems: prepared.packageItems,
-      isPackageSession: prepared.isPackageSession,
-    },
-  );
-  const nextSession = await transaction.spaceSession.update({
-    where: { id: params.session.id },
-    data: toCheckoutSettlementData({
-      params,
-      settlement: prepared.freshSettlement,
-      saleOrderId: Number(createdOrder.id),
-      commissionAssignments,
-    }),
-    include: {
-      space: {
-        select: {
-          id: true,
-          name: true,
-          type: {
-            select: {
-              name: true,
-            },
-          },
-        },
-      },
-      sessionItems: {
-        orderBy: { sortOrder: 'asc' },
-      },
-      sessionRenewRecords: {
-        orderBy: { id: 'asc' },
-      },
-      packageItems: SPACE_SESSION_PACKAGE_ITEMS_INCLUDE,
-    },
-  });
-  return nextSession as unknown as SpaceSessionRecord;
-};
-
-/** 取消匹配预约并在事务内推导结账后空间状态（保证与写入数据一致，BUG-8） */
-const resolveSettlementOutcome = async (
-  transaction: Prisma.TransactionClient,
-  input: ResolveSettlementOutcomeInput,
-): Promise<SettlementOutcome> => {
-  const { reservationsStateService, latestSession } = input;
-  const cancelledReservationId =
-    await reservationsStateService.cancelMatchedReservationAfterCheckout(
-      transaction,
-      {
-        reservationId: latestSession.reservationId,
-        guestName: latestSession.guestName,
-        guestPhone: latestSession.guestPhone,
-        startTime: latestSession.startTime,
-        spaceId: latestSession.spaceId,
-      } satisfies SpaceReservationSessionSnapshot,
-    );
-  const spaceStatus =
-    await reservationsStateService.resolveReservationBackStatus(
-      transaction,
-      input.spaceId,
-      input.enableDirtyRoom,
-    );
-  return { cancelledReservationId, spaceStatus };
-};
-
-/** 结账事务后半程：落账销售单、核销资产、重写明细、回写会话并推导空间状态 */
-export const persistSettlementTransaction = async (
-  transaction: Prisma.TransactionClient,
-  context: PersistSettlementContext,
-): Promise<SettleSpaceSessionResult> => {
-  const { params, prepared } = context;
-  const createdOrder = await createSettlementSaleOrder(transaction, context);
-  await linkSettlementMarketingConsumption(transaction, context);
-  await rewriteSettlementSessionItems(
-    transaction,
-    params.session.id,
-    prepared.freshSettlement,
-  );
-  const nextSession = await updateSettledSession(
-    transaction,
-    context,
-    createdOrder,
-  );
-  const outcome = await resolveSettlementOutcome(transaction, {
-    latestSession: prepared.latestSession,
-    spaceId: params.session.spaceId,
-    enableDirtyRoom: prepared.latestSpace.enableDirtyRoom,
-    reservationsStateService: context.services.reservationsStateService,
-  });
-  return {
-    session: nextSession,
-    cancelledReservationId: outcome.cancelledReservationId,
-    salesOrder: createdOrder,
-    spaceStatus: outcome.spaceStatus,
-  };
-};
-
-/** 在结账主事务内执行完整落账链路（前半程校验重建 + 后半程写入） */
+/**
+ * 结账主事务落账链路：锁行与快照校验/资产复核 → 销售单+资产落账 → 营销联动 → 明细/提成/会话回写 → 空间状态。
+ * 锁顺序（FOR UPDATE）与跨表写顺序保持原样，未调整的纯配置查询已并入事务内单条合并 SQL。
+ */
 export const runSettlementTransaction = async (
   transaction: Prisma.TransactionClient,
   context: RunSettlementTransactionContext,
@@ -297,10 +135,29 @@ export const runSettlementTransaction = async (
     transaction,
     context.params,
   );
-  return persistSettlementTransaction(transaction, {
+  const persistContext: PersistSettlementContext & {
+    preloadedSaleOrder: SpaceSettlementSaleOrderPreload;
+  } = {
     user: context.user,
     params: context.params,
     prepared,
     services: context.services,
+    preloadedSaleOrder: context.preloadedSaleOrder,
+  };
+  const createdOrder = await createSettlementSaleOrder(
+    transaction,
+    persistContext,
+  );
+  await linkSettlementMarketingConsumption(transaction, persistContext);
+  const { session, outcome } = await finalizeSettlementTransaction({
+    transaction,
+    context: persistContext,
+    createdOrder,
   });
+  return {
+    session,
+    cancelledReservationId: outcome.cancelledReservationId,
+    salesOrder: createdOrder,
+    spaceStatus: outcome.spaceStatus,
+  };
 };

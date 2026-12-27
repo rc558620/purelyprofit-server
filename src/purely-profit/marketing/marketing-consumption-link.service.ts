@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { Money } from '../../shared/money.utils';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../redis/cache-invalidator.service';
-import { queryCustomerTierThresholds } from './marketing.query';
+import { queryCustomerSpendSumAndTierThresholds } from './marketing-tier.query';
 import {
   calcCustomerTier,
   normalizePhone,
@@ -124,21 +124,15 @@ export class MarketingConsumptionLinkService {
       },
     });
 
-    // tier 必须与列表/详情的展示口径同源：展示侧以 marketing_consumptions 的
-    // 实时聚合覆盖物化字段（F9）。若这里按物化 totalSpent 读-改-写算 tier，
-    // 两者一旦漂移（历史迁移、线下退款不冲减流水）就会出现「展示金额已达
-    // gold、等级仍为 regular」；并发结算同一顾客时也会按旧值算低等级。
-    // 故统一以聚合结果作为阈值判定基准。
-    const aggregated = await tx.marketingConsumption.aggregate({
-      where: { customerId },
-      _sum: { amount: true },
-    });
-    // 与 B 端手动消费同源：读门店会员等级设置的可配置阈值
-    const thresholds = await queryCustomerTierThresholds(tx, params.storeId);
-    const newTier = calcCustomerTier(
-      aggregated._sum.amount ?? 0,
-      thresholds,
-    ) as never;
+    // tier 仍以 marketing_consumptions 实时 SUM 为基准（不读 totalSpent 物化字段），
+    // 阈值仍读门店会员等级设置；两者合并为 1 条 SQL 往返，减少结算主事务内往返。
+    const { totalAmountCents, thresholds } =
+      await queryCustomerSpendSumAndTierThresholds(
+        tx,
+        customerId,
+        params.storeId,
+      );
+    const newTier = calcCustomerTier(totalAmountCents, thresholds) as never;
     await tx.marketingCustomer.update({
       where: { id: customerId },
       data: { tier: newTier },

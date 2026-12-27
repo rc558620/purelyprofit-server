@@ -116,9 +116,7 @@ export function recordSqlQuery(input: {
   durationMs: number;
   slowThresholdMs: number;
 }): void {
-  const normalizedQuery = normalizeQueryWhitespace(input.query);
-  const operation = resolveOperation(normalizedQuery);
-  const nowIso = new Date().toISOString();
+  const operation = resolveOperation(input.query);
 
   runtimeMetricsState.sql.totalQueries += 1;
   runtimeMetricsState.sql.totalDurationMs += input.durationMs;
@@ -138,12 +136,16 @@ export function recordSqlQuery(input: {
   runtimeMetricsState.sql.byOperation.set(operation, byOperationMetric);
 
   if (input.durationMs >= input.slowThresholdMs) {
+    const nowIso = new Date().toISOString();
+    const queryPreview = normalizeQueryWhitespace(
+      input.query.slice(0, 400),
+    ).slice(0, 240);
     runtimeMetricsState.sql.slowQueries += 1;
     pushCappedItem(runtimeMetricsState.sql.recentSlowQueries, {
       durationMs: roundMetric(input.durationMs),
       operation,
       target: 'postgres',
-      queryPreview: normalizedQuery.slice(0, 240),
+      queryPreview,
       capturedAt: nowIso,
     });
   }

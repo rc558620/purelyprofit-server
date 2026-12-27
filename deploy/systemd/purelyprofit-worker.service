@@ -1,0 +1,36 @@
+[Unit]
+Description=PurelyProfit Queue Worker (BullMQ consumers for purelyprofit-server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=purelyprofit
+Group=purelyprofit
+# 目录由 deploy/scripts/remote-release.sh 维护：current -> releases/<release-id>
+# 与 HTTP 服务共用同一份代码软链，但仅启动 dist/src/worker-main.js（不监听业务 HTTP 端口）
+WorkingDirectory=/opt/purelyprofit-server/current
+EnvironmentFile=/etc/purelyprofit-server/production.env
+# 注意：以下 Environment= 必须写在 EnvironmentFile 之后，systemd 后出现的同名变量才生效。
+# 队列进程独立建池（poolMax=8），不受共享 production.env 中 HTTP 的 DATABASE_POOL_MAX 影响。
+# 预算核算（CLUSTER_WORKERS=4、HTTP poolMax=12）：4 × 12 + 8 = 56 < PG max_connections=100。
+Environment=NODE_ENV=production
+Environment=TZ=Asia/Shanghai
+Environment=DATABASE_POOL_MAX=8
+Environment=DATABASE_POOL_MIN=2
+# libuv 线程池供 bcrypt / DNS / zlib 共享，必须在 Node 启动前注入
+Environment=UV_THREADPOOL_SIZE=16
+# 队列消费与 repeatable job 调度统一收口在本进程（单进程即可，BullMQ 按各 Processor concurrency 并发）
+# --max-old-space-size=1024：限制 V8 老生代堆上限为 1GB，与 HTTP 进程隔离堆内存
+ExecStart=/usr/bin/node --max-old-space-size=1024 dist/src/worker-main.js
+Restart=always
+RestartSec=5
+# 支付回调在途落账需要更充裕的优雅停机窗口（worker-main 内 55s 兜底退出）
+TimeoutStopSec=60
+KillSignal=SIGTERM
+LimitNOFILE=65535
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

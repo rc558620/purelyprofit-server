@@ -19,18 +19,41 @@ import {
 export const SELF_ORDER_DEDUCTION_ROW_SUFFIX = ` · ${SELF_ORDER_DEDUCTION_PRODUCT_NAME}`;
 
 /**
+ * 把代码内固定的抵扣商品名转义为 SQL 字符串字面量。
+ * 仅用于模块加载期生成静态谓词，禁止传入外部用户输入。
+ */
+function escapeSqlStringLiteral(value: string): string {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.includes(';') ||
+    value.includes('\0')
+  ) {
+    throw new Error(`非法的 SQL 字面量常量: ${String(value)}`);
+  }
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+const SALES_ITEM_EXCLUDED_NAMES_SQL = Prisma.raw(
+  [
+    PREPAID_DEDUCTION_PRODUCT_NAME,
+    '预付抵扣',
+    RENEW_DEDUCTION_PRODUCT_NAME,
+    SELF_ORDER_DEDUCTION_PRODUCT_NAME,
+    PACKAGE_PAID_PRODUCT_NAME,
+    CARD_DEDUCTION_PRODUCT_NAME,
+  ]
+    .map(escapeSqlStringLiteral)
+    .join(', '),
+);
+
+/**
  * 虚拟抵扣行过滤条件（固定使用 `soi` 表别名，要求调用方 SQL 以 `soi` 引用明细表）。
  * 注意：不包含自助下单后缀行——该行需要以负向金额参与净额计算，而非整行剔除。
+ * 使用内联 SQL 字面量而非 $n 占位符，保证 PG generic plan 能静态匹配部分索引谓词。
  */
 export const SALES_ITEM_EXCLUDED_WHERE_SQL = Prisma.sql`
-  soi.product_name NOT IN (
-    ${PREPAID_DEDUCTION_PRODUCT_NAME},
-    '预付抵扣',
-    ${RENEW_DEDUCTION_PRODUCT_NAME},
-    ${SELF_ORDER_DEDUCTION_PRODUCT_NAME},
-    ${PACKAGE_PAID_PRODUCT_NAME},
-    ${CARD_DEDUCTION_PRODUCT_NAME}
-  )
+  soi.product_name NOT IN (${SALES_ITEM_EXCLUDED_NAMES_SQL})
 `;
 
 /** 销售营业额（分）表达式：自助下单抵扣行落库为正数，SQL 侧取负号冲减配对正向行 */

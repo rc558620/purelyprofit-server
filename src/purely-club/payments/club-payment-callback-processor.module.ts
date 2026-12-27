@@ -10,7 +10,7 @@ import { ClubPaymentCallbackProcessor } from '../../queue/club-payment-callback.
  * 处理器依赖支付业务分发服务，因此放在业务模块旁边装配，
  * 避免 QueueModule 同时承担“队列注册 + 业务 provider 组装”的双重职责。
  *
- * ⚠️ 本模块**必须被一个应用级模块 import**（当前挂在 `QueueModule.imports`）。
+ * ⚠️ 本模块**必须被一个应用级模块 import**（当前挂在 `QueueConsumersModule.imports`，仅由队列进程加载）。
  * BullExplorer 只扫描「已注册的 provider」来创建 worker：模块只声明不注册时，
  * processor 不会进入容器，回调照常入队却无人消费 —— 表现为「钱已扣、订单永不落账」，
  * 而且因为 HTTP 回调已返回 200，微信不会重投，属于最难发现的资金事故。

@@ -258,3 +258,79 @@ describe('applyCheckoutAssets - 券核销', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 });
+
+describe('consumeCheckoutVoucher 去重读与并发抢占回归', () => {
+  const buildVoucherTx = (updateCount: number) => {
+    const order = {
+      id: 1,
+      storeId: 3,
+      status: 'pending',
+      usedSessionId: null,
+      usedScanOrderId: null,
+      paidAmountFen: 2000,
+      customerId: null,
+      voucherCode: 'VC-OK',
+      usage: 'space',
+      expiresAt: null,
+      refundNo: null,
+      orderNo: 'VO-1',
+    };
+    const findFirst = jest
+      .fn()
+      .mockResolvedValueOnce(order)
+      .mockResolvedValueOnce({ ...order, status: 'used', usedSessionId: 99 });
+    const updateMany = jest.fn().mockResolvedValue({ count: updateCount });
+    const tx = createTransactionClient({
+      clubVoucherOrder: { findFirst, updateMany },
+    });
+    const resolution = {
+      cardDeductionMoney: Money.zero(),
+      voucherDeductionMoney: Money.fromInputYuan(15),
+      balanceDeductionMoney: Money.zero(),
+      payableMoney: Money.fromInputYuan(5),
+      card: null,
+      voucherCode: 'VC-OK',
+      balanceAssetId: null,
+      customerId: null,
+    } as CheckoutAssetsResolution;
+    return { tx, findFirst, updateMany, resolution };
+  };
+
+  const apply = (
+    tx: ReturnType<typeof createTransactionClient>,
+    resolution: CheckoutAssetsResolution,
+  ) =>
+    applyCheckoutAssets(tx, {
+      resolution,
+      storeId: 3,
+      sessionId: 21,
+      saleOrderNo: 'SO-1',
+      spaceNameSnapshot: 'A 台',
+    });
+
+  it('正常核销：复用 assertVoucherReadable 结果，clubVoucherOrder.findFirst 只查 1 次且仍走原子条件 updateMany', async () => {
+    const { tx, findFirst, updateMany, resolution } = buildVoucherTx(1);
+    await apply(tx, resolution);
+    expect(findFirst).toHaveBeenCalledTimes(1);
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 1,
+          status: { in: ['pending', 'used'] },
+          usedSessionId: null,
+          refundNo: null,
+        }),
+        data: expect.objectContaining({ status: 'used', usedSessionId: 21 }),
+      }),
+    );
+  });
+
+  it('并发抢占 updateMany 命中 0 行：回读最新行并抛「该团购券已使用」（仅 2 次读）', async () => {
+    const { tx, findFirst, updateMany, resolution } = buildVoucherTx(0);
+    await expect(apply(tx, resolution)).rejects.toThrow('该团购券已使用');
+    expect(updateMany).toHaveBeenCalledTimes(1);
+    expect(findFirst).toHaveBeenCalledTimes(2);
+    expect(findFirst).toHaveBeenNthCalledWith(2, { where: { id: 1 } });
+  });
+});

@@ -174,6 +174,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f dist/src/main.js || { echo '::error::dist/src/main.js 缺失'; exit 1; }
+          test -f dist/src/worker-main.js || { echo '::error::dist/src/worker-main.js 缺失'; exit 1; }
           test -f dist/cluster-main.js || { echo '::error::dist/cluster-main.js 缺失'; exit 1; }
           test -f dist/config/cluster.configuration.js || { echo '::error::dist/config/cluster.configuration.js 缺失'; exit 1; }
           echo '构建产物校验通过'
@@ -288,7 +289,7 @@ jobs:
         run: |
           set -euo pipefail
           archive="release-${{ steps.target.outputs.sha }}.tar.gz"
-          paths=(dist prisma prisma.config.ts package.json pnpm-lock.yaml deploy/scripts/remote-release.sh)
+          paths=(dist prisma prisma.config.ts package.json pnpm-lock.yaml deploy/scripts/remote-release.sh deploy/systemd/purelyprofit-worker.service)
           if [ -d public/print-agent ]; then
             paths+=(public/print-agent)
             echo '本次产物包含打印代理安装包：'

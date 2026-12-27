@@ -21,6 +21,7 @@ import { SalesRecordCreateFlowService } from './sales-record-create-flow.service
 import {
   SalesRecordItemPreparationService,
   type CreateSalesRecordOptions,
+  type SpaceSettlementSaleOrderPreload,
 } from './sales-record-item-preparation.service';
 import { SalesRecordAmountsDomain } from './sales-record-amounts.domain';
 import { SalesRecordIdempotencyService } from './sales-record-idempotency.service';
@@ -100,7 +101,10 @@ export class SalesRecordWriteService {
         dto,
         options,
       ),
-      this.resolveOperatorNameSnapshot(operatorStaffId),
+      this.resolveOperatorNameSnapshot(
+        operatorStaffId,
+        options.spaceSettlementPreload,
+      ),
     ]);
 
     // 使用统一金额聚合域计算权威金额（确保与 preview 计算一致）
@@ -355,13 +359,7 @@ export class SalesRecordWriteService {
     return storeId;
   }
 
-  /**
-   * 操作员归属：始终取当前账号自身的 staffId。
-   *
-   * 曾经声明过一个 `assignToCurrentShiftOperator` 选项（意思是「把单子记到待交班
-   * 班次员工名下」），但实现从未落地、参数被忽略，调用方却一直在传——比没有这个
-   * 能力更糟，因为它会让人误以为班次归属已经生效。该选项已删除。
-   */
+  /** 操作员归属：始终取当前账号自身的 staffId（历史 assignToCurrentShiftOperator 已删除）。 */
   private async resolveOperatorStaffId(
     user: AuthenticatedUser,
     storeId: number,
@@ -387,8 +385,11 @@ export class SalesRecordWriteService {
 
   private async resolveOperatorNameSnapshot(
     operatorStaffId: number | null,
+    preload?: SpaceSettlementSaleOrderPreload,
   ): Promise<string | null> {
     if (operatorStaffId === null) return null;
+    if (preload?.operatorStaffId === operatorStaffId)
+      return preload.operatorName;
     const staff = await this.prisma.staff.findUnique({
       where: { id: operatorStaffId },
       select: { name: true },

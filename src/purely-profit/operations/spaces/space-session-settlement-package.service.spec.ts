@@ -18,6 +18,7 @@ import {
   createSpaceSessionRecord,
   createSpaceTestUser,
   createSpaceTransactionClient,
+  mockSettlementTxReads,
 } from './space-session.spec-helpers';
 
 const PACKAGE_ITEMS = [
@@ -89,6 +90,8 @@ describe('SpaceSessionSettlementService — 空间套餐结账', () => {
   const transactionClient = createSpaceTransactionClient();
   const prismaService = {
     $transaction: jest.fn(),
+    product: { findMany: jest.fn().mockResolvedValue([]) },
+    staff: { findUnique: jest.fn().mockResolvedValue(null) },
     clubVoucherOrder: { findFirst: jest.fn() },
   };
   const salesRecordService = { create: jest.fn() };
@@ -189,43 +192,30 @@ describe('SpaceSessionSettlementService — 空间套餐结账', () => {
   });
 
   const arrangePackageSettlement = (session: SpaceSessionSettlementRecord) => {
-    transactionClient.$queryRaw.mockResolvedValue(undefined);
-    transactionClient.spaceSession.findUnique.mockResolvedValue({
-      status: 'active',
-      updatedAt: session.updatedAt,
-      reservationId: session.reservationId,
-      guestName: session.guestName,
-      guestPhone: session.guestPhone,
-      startTime: session.startTime,
-      spaceId: session.spaceId,
-      customerId: null,
-      activeCardId: null,
-      voucherOrderId: session.voucherOrderId,
-      packageSpacePolicy: session.packageSpacePolicy,
-      packageIncludedMinutes: session.packageIncludedMinutes,
-      packageHourlyRateFen: session.packageHourlyRateFen,
-      packagePaidAmountFen: session.packagePaidAmountFen,
-      packageCostFen: session.packageCostFen,
-      packageNameSnapshot: session.packageNameSnapshot,
-    });
-    transactionClient.space.findUnique.mockResolvedValue({
-      id: 7,
-      enableDirtyRoom: true,
-    });
-    transactionClient.spaceSessionItem.findMany.mockResolvedValue([]);
-    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([]);
-    transactionClient.spaceSessionPackageItem.findMany.mockResolvedValue(
-      PACKAGE_ITEMS,
-    );
-    transactionClient.spaceSession.update.mockResolvedValue({
-      ...session,
-      status: 'settled',
-      saleOrderId: 12,
+    mockSettlementTxReads(transactionClient, session, {
+      sessionItems: [],
       packageItems: PACKAGE_ITEMS,
-      commissionAssignments: null,
+      commissionServices: [
+        {
+          id: 1,
+          name: '针灸',
+          defaultCommission: 1000,
+          enabled: true,
+          sortOrder: 1,
+          overrides: null,
+          deletedAt: null,
+        },
+        {
+          id: 2,
+          name: '按摩',
+          defaultCommission: 500,
+          enabled: true,
+          sortOrder: 2,
+          overrides: null,
+          deletedAt: null,
+        },
+      ],
     });
-    transactionClient.spaceReservation.findMany.mockResolvedValue([]);
-    transactionClient.spaceReservation.findFirst.mockResolvedValue(null);
   };
 
   it('套餐结账：销售单落父行/已付行/空间费，提成按分配聚合一次，库存流水回填并写护理档案', async () => {
@@ -271,8 +261,10 @@ describe('SpaceSessionSettlementService — 空间套餐结账', () => {
       }),
     );
     expect(
-      transactionClient.spaceSessionPackageItem.findMany,
-    ).toHaveBeenCalled();
+      transactionClient.$queryRaw.mock.calls.some((call) =>
+        (call[0] as string[]).join(' ').includes('"txPackageItems"'),
+      ),
+    ).toBe(true);
     expect(commissionCoreService.createSettledRecords).toHaveBeenCalledTimes(1);
     expect(commissionCoreService.createSettledRecords).toHaveBeenCalledWith(
       transactionClient,
@@ -343,22 +335,26 @@ describe('SpaceSessionSettlementService — 空间套餐结账', () => {
     const session = makePackageSession();
     const checkoutAt = createSpaceCheckoutAt();
     arrangePackageSettlement(session);
-    transactionClient.spaceSessionRenewRecord.findMany.mockResolvedValue([
-      {
-        id: 1,
-        sessionId: 9,
-        recordId: 'rn_1',
-        amount: 3000,
-        addedMinutes: 30,
-        paymentMethod: 'cash',
-        grouponCode: null,
-        grouponPlatform: null,
-        voucherFaceAmount: null,
-        note: null,
-        renewedAt: BigInt(0),
-        createdAt: new Date(),
-      },
-    ]);
+    mockSettlementTxReads(transactionClient, session, {
+      sessionItems: [],
+      packageItems: PACKAGE_ITEMS,
+      renewRecords: [
+        {
+          id: 1,
+          sessionId: 9,
+          recordId: 'rn_1',
+          amount: 3000,
+          addedMinutes: 30,
+          paymentMethod: 'cash',
+          grouponCode: null,
+          grouponPlatform: null,
+          voucherFaceAmount: null,
+          note: null,
+          renewedAt: BigInt(0),
+          createdAt: new Date(),
+        },
+      ],
+    });
     const settlement = buildSpaceSessionSettlement({
       session,
       checkoutAt,

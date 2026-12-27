@@ -296,3 +296,15 @@ export const SALE_ORDER_CREATE_SELECT = {
     },
   },
 } satisfies Prisma.SaleOrderSelect;
+
+/**
+ * 空间结算专用紧凑回查：只查标量列 + items（保留真实 item id / createdAt），
+ * 不回查 spaceSession / operatorStaff 等关系（旧路径此时 spaceSession 本就为 null）。
+ */
+const compactSaleOrderSelectCopy: Prisma.SaleOrderSelect = {
+  ...SALE_ORDER_CREATE_SELECT,
+};
+delete compactSaleOrderSelectCopy.spaceSession;
+delete compactSaleOrderSelectCopy.operatorStaff;
+
+export const SALE_ORDER_CREATE_COMPACT_SELECT = compactSaleOrderSelectCopy;
