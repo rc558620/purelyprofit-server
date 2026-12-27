@@ -178,6 +178,29 @@ describe('ClubScanOrderingQrTokenService - resolveQrToken', () => {
     });
   });
 
+  describe('resolveVerifiedTableContext（一步建会话直用）', () => {
+    it('校验通过返回桌台与门店上下文，但不签发一次性 scanToken（不写 Redis）', async () => {
+      prismaService.scanOrderingTableQrCode.findFirst.mockResolvedValue(
+        buildQrCodeResult(),
+      );
+      prismaService.store.findUnique.mockResolvedValue({
+        businessMode: 'catering',
+        memberCareEnabled: true,
+      });
+
+      const result =
+        await service.resolveVerifiedTableContext('valid-qr-token');
+
+      expect(result).toMatchObject({
+        storeId: 100,
+        tableId: 1,
+        store: { id: 100, businessMode: 'catering', memberCareEnabled: true },
+        table: { id: 1, tableCode: 'T001', area: { name: '大厅' } },
+      });
+      expect(redisService.set).not.toHaveBeenCalled();
+    });
+  });
+
   describe('consumeScanToken', () => {
     it('换取进店上下文后立即作废，防止凭据被重放', async () => {
       // GETDEL 原子取删：并发下同一凭据只可能被一个请求拿到

@@ -74,7 +74,9 @@ export class CustodyPickupVerifyService {
     if (!PHONE_SUFFIX_PATTERN.test(suffix)) {
       throw new BadRequestException(CUSTODY_PHONE_SUFFIX_REQUIRED_MESSAGE);
     }
-    if (suffix !== (memberPhoneSnapshot ?? '').slice(-4)) {
+    // 快照必须是真实 11 位手机号：club_wechat 占位串末 4 位即便碰巧是数字也不是客户手机号
+    const snapshot = (memberPhoneSnapshot ?? '').trim();
+    if (!/^1\d{10}$/.test(snapshot) || suffix !== snapshot.slice(-4)) {
       throw new BadRequestException(CUSTODY_PHONE_SUFFIX_INVALID_MESSAGE);
     }
     return reason;

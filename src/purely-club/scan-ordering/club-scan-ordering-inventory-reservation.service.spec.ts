@@ -38,6 +38,9 @@ function createTx() {
     product: {
       findMany: jest.fn().mockResolvedValue([{ id: 101, stock: 20 }]),
     },
+    custodyOrder: {
+      groupBy: jest.fn().mockResolvedValue([]),
+    },
     $queryRaw: jest.fn().mockResolvedValue([{ id: 101 }]),
     $executeRaw: jest.fn().mockResolvedValue(2),
   };
@@ -93,6 +96,31 @@ describe('ClubScanOrderingInventoryReservationService', () => {
       ),
     ).rejects.toThrow(ConflictException);
     expect(tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('关联商品库有客存冻结量时，预留校验必须扣除冻结量（stock 20 − 已预留 1 − 冻结 16 = 可用 3）', async () => {
+    const tx = createTx();
+    tx.custodyOrder.groupBy.mockResolvedValue([
+      { productId: 101, _sum: { remainingQty: 16 } },
+    ]);
+
+    await expect(
+      service.reserveMenuProductStock(
+        asTransactionClient(tx),
+        [{ productId: 2, inventoryProductId: 101, quantity: 4 }],
+        7,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+
+    // 边界值 3 件可用库存仍可预留
+    tx.$executeRaw.mockResolvedValue(1);
+    await service.reserveMenuProductStock(
+      asTransactionClient(tx),
+      [{ productId: 2, inventoryProductId: 101, quantity: 3 }],
+      7,
+    );
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
   });
 
   it('同一商品重复下单合并数量后只预留一次', async () => {

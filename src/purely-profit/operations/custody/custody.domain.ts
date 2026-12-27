@@ -150,14 +150,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * 惰性判定 effective status：DB 不落 expired，读取时按到期时间推导。
  *
- * 只有 stored 状态会随时间流转为 expired，其余终态（finished/void/draft）保持不变。
+ * stored 与 draft 都会随时间越过 expireAt 流转为 expired（过期草稿同样不可确认）；
+ * 其余终态（finished/void）保持不变。未传 expireAt（长期有效）时不流转。
  */
 export function resolveEffectiveStatus(
   status: CustodyStatusValue,
   expireAt: Date | null,
   now: Date,
 ): CustodyStatusValue {
-  if (status !== 'stored' || !expireAt) {
+  if ((status !== 'stored' && status !== 'draft') || !expireAt) {
     return status;
   }
   return expireAt.getTime() <= now.getTime() ? 'expired' : status;

@@ -89,14 +89,14 @@ function buildFilterConditions(
   const conditions: Prisma.CustodyOrderWhereInput[] = [
     { storeId: params.storeId, deletedAt: null },
   ];
-  // 到期预警查询忽略状态 Tab：直接取在存且临期阈值内到期（含已到期）的存单
+  // 到期预警查询忽略状态 Tab：直接取在存且临期阈值内到期（不含已到期）的存单，与 expiringCount 对齐
   if (params.expiring) {
     const expiringEdge = new Date(
       now.getTime() + CUSTODY_EXPIRING_SOON_DAYS * DAY_MS,
     );
     conditions.push({
       status: 'stored',
-      expireAt: { not: null, lte: expiringEdge },
+      expireAt: { gt: now, lte: expiringEdge },
     });
   } else {
     const statusCondition = buildStatusCondition(params.status, now);
@@ -129,7 +129,8 @@ export function buildPickupWhere(
 
 /**
  * 状态条件：expired 为惰性派生状态，DB 不落库；
- * stored 需排除已到期记录，expired 则取 stored 且已到期的记录。
+ * draft 与 stored 都需排除已到期记录（与 resolveEffectiveStatus 一致），
+ * expired 则取 stored / draft 中已到期的记录。
  */
 function buildStatusCondition(
   status: string,
@@ -142,8 +143,15 @@ function buildStatusCondition(
         OR: [{ expireAt: null }, { expireAt: { gt: now } }],
       };
     case 'expired':
-      return { status: 'stored', expireAt: { not: null, lte: now } };
+      return {
+        status: { in: ['stored', 'draft'] },
+        expireAt: { not: null, lte: now },
+      };
     case 'draft':
+      return {
+        status: 'draft',
+        OR: [{ expireAt: null }, { expireAt: { gt: now } }],
+      };
     case 'finished':
     case 'void':
       return { status: status as Prisma.EnumCustodyStatusFilter['equals'] };

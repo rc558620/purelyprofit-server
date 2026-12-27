@@ -30,17 +30,18 @@ describe('CustodyCodeService 取件码换码', () => {
 
   const service = new CustodyCodeService(redisService);
 
-  /** eval 调用参数：脚本 / key 数 / KEYS[1] / ARGV */
+  /** eval 调用参数：脚本 / key 数 / KEYS / ARGV */
   const lastEval = (): {
     numKeys: number;
     key: unknown;
     args: string[];
   } => {
     const call = evalMock.mock.calls.at(-1)!;
+    const numKeys = call[1] as number;
     return {
-      numKeys: call[1] as number,
+      numKeys,
       key: call[2],
-      args: call.slice(3) as string[],
+      args: call.slice(2 + numKeys) as string[],
     };
   };
 
@@ -63,8 +64,8 @@ describe('CustodyCodeService 取件码换码', () => {
     );
 
     const call = lastEval();
-    expect(call.numKeys).toBe(1);
-    // KEYS[1] 是存单绑定键；码键由脚本按前缀拼出，不必逐个当 key 传入
+    expect(call.numKeys).toBe(2);
+    // KEYS[1] 是存单绑定键、KEYS[2] 是取消墓碑；码键由脚本按前缀拼出
     expect(call.key).toBe(`${CUSTODY_PICKUP_ORDER_KEY_PREFIX}88`);
     expect(call.args[0]).toBe(CUSTODY_PICKUP_CODE_KEY_PREFIX);
     expect(call.args[1]).toBe('88');

@@ -48,10 +48,11 @@ interface ClubSummaryCachePayload {
   validUntil: string | null;
 }
 
-/** 汇总聚合行（原生 SQL 返回）：4 个计数 + 2 个口径漂移临界点 */
+/** 汇总聚合行（原生 SQL 返回）：4 个计数 + 3 个口径漂移临界点 */
 interface CustodySummaryAggregateRow {
   storedCount: number;
   nextExpiring: Date | string | null;
+  nextDraftExpiring: Date | string | null;
   pendingCount: number;
   expiringCount: number;
   nextEnteringWindow: Date | string | null;
@@ -71,14 +72,13 @@ export class ClubCustodyReadService {
     private readonly custodyCodeService: CustodyCodeService,
   ) {}
 
-  /** 会员在当前门店的会员档案 ID（找不到返回 null，对应未登记会员） */
+  /** 会员在当前门店的会员档案 ID（先 clubUserId 锚点，再无主 phone 认领；找不到返回 null） */
   findMemberId(context: ClubCurrentContext): Promise<number | null> {
     // 与 C 端实时房间共用同一口径，避免"能查客存但收不到推送"
-    return resolveCustodyMemberId(
-      this.prisma,
-      context.store.id,
-      context.user.phone,
-    );
+    return resolveCustodyMemberId(this.prisma, context.store.id, {
+      clubUserId: context.user.id,
+      phone: context.user.phone,
+    });
   }
 
   /**
@@ -155,6 +155,8 @@ export class ClubCustodyReadService {
         storeId: context.store.id,
         memberId,
         deletedAt: null,
+        // 与列表「作废单永不透出」保持一致：作废单详情也按不存在返回 404，不能伪装成 stored
+        status: { not: 'void' },
       },
       select: CLUB_CUSTODY_ORDER_VIEW_SELECT,
     });
@@ -182,7 +184,10 @@ export class ClubCustodyReadService {
     };
   }
 
-  /** 会员可见范围条件：draft 仅待确认入口透出，void 永不透出 */
+  /**
+   * 会员可见范围条件：draft 仅待确认入口透出（未过期条件由 buildListQuery 的 draft 条件叠加），
+   * void 永不透出；非 draft 列表（含 expired Tab）仍不透出草稿，过期草稿从待确认区块消失、详情页可看已到期态。
+   */
   private buildVisibilityWhere(
     status: string | undefined,
   ): Prisma.CustodyOrderWhereInput {
@@ -230,10 +235,9 @@ export class ClubCustodyReadService {
   /**
    * 会员维度汇总聚合：在存单量 / 待确认量 / 临期单量 / 已取件数。
    *
-   * 口径漂移临界点（见 getSummary）需要两个 MIN：最近的到期时间、最近的
-   * 「进入临期窗口」时间。这与 3 个计数都落在 `custody_orders` 上、条件只差
-   * status / expire_at 谓词，因此用一条 `FILTER` 聚合一次算完：
-   * 原先 5 条查询（aggregate + 2×count + findFirst + pickup 求和）压到 2 条。
+   * 口径漂移临界点（见 getSummary）需要三个 MIN：在存最近的到期时间、待确认草稿
+   * 最近的到期时间、最近的「进入临期窗口」时间。计数与临界点都落在 `custody_orders` 上、
+   * 条件只差 status / expire_at 谓词，因此用一条 `FILTER` 聚合一次算完。
    */
   private async aggregateSummary(
     storeId: number,
@@ -247,9 +251,9 @@ export class ClubCustodyReadService {
       now.getTime() + CUSTODY_EXPIRING_SOON_DAYS * DAY_MS,
     );
     const [orderRows, pickedAgg] = await Promise.all([
-      // 一条 SQL 覆盖 4 个指标 + 2 个临界点。
-      // 谓词逐条对应改造前的 where：stored(+未过期) / draft / stored 且进入临期窗口 /
-      // stored 且未进入临期窗口；`MIN` 自动忽略 NULL（长期有效的存单）。
+      // 一条 SQL 覆盖 4 个指标 + 3 个临界点。
+      // 谓词与列表/派生状态口径一致：stored(+未过期) / draft(+未过期) / stored 且未过期临期 /
+      // stored 且未进入临期窗口；`MIN` 自动忽略 NULL（长期有效的存单/草稿）。
       this.prisma.$queryRaw<CustodySummaryAggregateRow[]>`
         SELECT
           COUNT(*) FILTER (
@@ -260,7 +264,13 @@ export class ClubCustodyReadService {
             WHERE "status" = 'stored'
               AND ("expire_at" IS NULL OR "expire_at" > ${now})
           ) AS "nextExpiring",
-          COUNT(*) FILTER (WHERE "status" = 'draft')::int AS "pendingCount",
+          COUNT(*) FILTER (
+            WHERE "status" = 'draft'
+              AND ("expire_at" IS NULL OR "expire_at" > ${now})
+          )::int AS "pendingCount",
+          MIN("expire_at") FILTER (
+            WHERE "status" = 'draft' AND "expire_at" > ${now}
+          ) AS "nextDraftExpiring",
           COUNT(*) FILTER (
             WHERE "status" = 'stored'
               AND "expire_at" > ${now}
@@ -300,14 +310,18 @@ export class ClubCustodyReadService {
     }
 
     /*
-     * 汇总随时间漂移有两个来源，各自对应一个临界时间点：
+     * 汇总随时间漂移有三个来源，各自对应一个临界时间点：
      * 1. 在存单越过 expireAt → 跌出 storedCount；
-     * 2. 存单进入临期窗口（expireAt − 临期阈值）→ expiringCount 加一。
-     * 取两个临界点中最早的那个作为口径有效截止时间；都没有则永不漂移。
+     * 2. 待确认草稿越过 expireAt → 派生为 expired 并跌出 pendingCount；
+     * 3. 存单进入临期窗口（expireAt − 临期阈值）→ expiringCount 加一。
+     * 取所有临界点中最早的那个作为口径有效截止时间；都没有则永不漂移。
      */
     const boundaries: number[] = [];
     if (row.nextExpiring) {
       boundaries.push(toDate(row.nextExpiring).getTime());
+    }
+    if (row.nextDraftExpiring) {
+      boundaries.push(toDate(row.nextDraftExpiring).getTime());
     }
     if (row.nextEnteringWindow) {
       boundaries.push(

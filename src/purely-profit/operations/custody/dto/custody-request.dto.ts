@@ -1,5 +1,5 @@
 // 客存 B 端入参 DTO：发起存入、列表筛选、核销与门店配置，统一承担校验与 Swagger 说明
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
@@ -115,7 +115,7 @@ export class CreateCustodyOrderDto {
   @IsIn(['sold', 'frozen'], { message: '库存口径不合法' })
   stockMode?: string;
 
-  /** 来源销售单 ID：sold 口径下证明已收款 */
+  /** 来源销售单 ID：选填收款凭证，非空时后端校验属于本店且未退款 */
   @ApiPropertyOptional({ description: '来源销售单 ID' })
   @IsOptional()
   @Type(() => Number)
@@ -195,12 +195,20 @@ export class ListCustodyOrdersQueryDto {
   @MaxLength(30, { message: 'keyword 最长 30 个字符' })
   keyword?: string;
 
-  /** 到期预警：true 时忽略状态筛选，返回在存且临期阈值内到期（含已到期）的存单 */
+  /** 到期预警：true 时忽略状态筛选，返回在存且未过期、临期阈值内到期的存单（不含已到期） */
   @ApiPropertyOptional({
-    description: '到期预警筛选：true 返回临期阈值内到期（含已到期）的在存存单',
+    description:
+      '到期预警筛选：true 返回未过期且临期阈值内到期的在存存单（不含已到期）',
   })
   @IsOptional()
-  @Type(() => Boolean)
+  // query 参数为字符串：不能用 @Type(() => Boolean)（会把字符串 'false' 转成 true）；只认 true/'true'，其余非布尔值交给 @IsBoolean 报错
+  @Transform(({ value }: { value: unknown }) =>
+    value === true || value === 'true'
+      ? true
+      : value === false || value === 'false'
+        ? false
+        : value,
+  )
   @IsBoolean({ message: 'expiring 必须是布尔值' })
   expiring?: boolean;
 
@@ -328,14 +336,15 @@ export class UpdateCustodySettingsDto {
   @IsBoolean({ message: 'requireMemberConfirm 必须是布尔值' })
   requireMemberConfirm?: boolean;
 
-  /** 可选计量单位列表 */
+  /** 可选计量单位列表（单项 1~10 字符，与存单 unit 长度口径一致，最多 20 项） */
   @ApiPropertyOptional({
-    description: '可选计量单位列表',
+    description: '可选计量单位列表（单项长度 1 到 10 个字符，最多 20 项）',
     example: ['瓶', '杯'],
   })
   @IsOptional()
   @IsArray({ message: '单位选项必须是数组' })
   @IsString({ each: true, message: '单位选项必须是字符串' })
+  @Length(1, 10, { each: true, message: '单个单位长度需在 1 到 10 之间' })
   @ArrayMaxSize(20, { message: '单位选项最多 20 个' })
   unitOptions?: string[];
 

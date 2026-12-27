@@ -10,7 +10,6 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogService } from '../../../shared/audit-log.service';
 import { CustodyCodeService } from '../../../shared/custody/custody-code.service';
-import { writeCustodyFreezeLog } from '../../../shared/custody/custody-frozen-log';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import {
@@ -25,13 +24,14 @@ import {
   type CustodyOrderMappingSource,
 } from './custody.mapper';
 import {
-  createCustodyOrderRecord,
+  assertSameCustodyCreateRequest,
+  createCustodyOrderWithRetry,
   findIdempotentOrder,
+  normalizeCustodyIdempotencyKey,
 } from './custody-order-record';
 import { CustodyReadService } from './custody-read.service';
 import { maskPhone } from '../../marketing/marketing.utils';
 import { CustodyRealtimePublisher } from './custody-realtime.publisher';
-import { ensureCustodyFrozenStockAvailable } from './custody-stock.guard';
 import type {
   CreateCustodyOrderDto,
   VoidCustodyOrderDto,
@@ -45,6 +45,7 @@ import type {
 import type { CustodyCreateInput } from './custody.types';
 import {
   buildCustodyCreateInput,
+  ensureSourceSaleOrderValid,
   findCustodyMember,
   findCustodyOrder,
   voidCustodyOrderInTransaction,
@@ -70,6 +71,7 @@ export class CustodyWriteService {
   ): Promise<CreateCustodyOrderResponseDto> {
     const storeId = await this.resolveStoreId(user, 'custody:create');
     const now = new Date();
+    const idempotencyKey = normalizeCustodyIdempotencyKey(dto.idempotencyKey);
 
     // 开关校验先于幂等回放：门店已关闭客存时，重复提交旧幂等键不应重放出一张新单
     const settings = await this.custodyReadService.getSettings(storeId);
@@ -77,86 +79,53 @@ export class CustodyWriteService {
       throw new BadRequestException(CUSTODY_DISABLED_MESSAGE);
     }
 
-    /*
-     * 幂等查询与会员查询互不依赖，并行发掉省一次往返。
-     * 商品存在性不再在这里单独查：事务内的冻结校验会统一收口（两种口径都校验），
-     * 一次建单因此少两趟数据库。
-     */
-    const [existing, member] = await Promise.all([
-      findIdempotentOrder(this.prisma, storeId, dto.idempotencyKey),
+    const [existing, member, staffId] = await Promise.all([
+      findIdempotentOrder(this.prisma, storeId, idempotencyKey),
       findCustodyMember(this.prisma, storeId, dto.memberPhone),
+      this.commerceAccessService.findOperatorStaffIdForStore(user, storeId),
     ]);
+    const requireMemberConfirm = settings.requireMemberConfirm;
+    const input: CustodyCreateInput = {
+      ...buildCustodyCreateInput({
+        storeId,
+        user,
+        dto,
+        member,
+        staffId,
+        settings,
+        now,
+      }),
+      idempotencyKey,
+    };
+
     if (existing) {
-      // 诊断：幂等命中直接重放已存在的单，不会再次推送。前端重复提交同一
-      // idempotencyKey 时表现为「点了没反应、小程序毫无动静」，此前全链路无痕。
+      assertSameCustodyCreateRequest(existing, input);
       this.logger.warn(
-        `[custody-realtime] 幂等命中，不推送: storeId=${storeId}, orderId=${existing.id}, ` +
-          `idempotencyKey=${dto.idempotencyKey ?? '-'}`,
+        `[custody] 幂等命中回放原单（不重复推送）: storeId=${storeId}, orderId=${existing.id}`,
       );
       return this.replayExistingOrder(storeId, existing, now);
     }
 
-    const staffId =
-      await this.commerceAccessService.findOperatorStaffIdForStore(
-        user,
-        storeId,
-      );
-    const requireMemberConfirm = settings.requireMemberConfirm;
-    const input: CustodyCreateInput = buildCustodyCreateInput({
-      storeId,
-      user,
-      dto,
-      member,
-      staffId,
-      settings,
-      now,
-    });
-
-    /*
-     * 到期边界校验：expireAt 为空表示长期有效，非空必须晚于当前时间。
-     * 否则会建出一张「创建即过期」的死单，会员确认后立刻不可取出。
-     */
+    // 选填收款凭证：一旦传入就必须是本店真实且未退款的销售单
+    await ensureSourceSaleOrderValid(this.prisma, storeId, input.sourceOrderId);
     if (input.expireAt && input.expireAt.getTime() <= now.getTime()) {
       throw new BadRequestException(CUSTODY_EXPIRE_AT_INVALID_MESSAGE);
     }
 
-    // 冻结口径：寄存量不得超过可用库存（物理库存 − 在存冻结量）。
-    // 校验、落库、台账必须在同一事务内：并发建单否则会各自读到同一份可用库存并双双通过校验，
-    // 台账也不能与占用动作分离，否则盘点时对不上。
-    const order = await this.prisma.$transaction(async (tx) => {
-      const stockContext = await ensureCustodyFrozenStockAvailable(tx, input);
-      const created = await createCustodyOrderRecord(
-        tx,
-        input,
-        requireMemberConfirm,
-      );
-      // 未开启会员确认时此刻直接占用额度；draft 要等会员确认才占用，
-      // 台账由 C 端 confirmStore 写入，这里不重复计数
-      if (
-        input.stockMode === 'frozen' &&
-        input.productId !== null &&
-        created.status === 'stored'
-      ) {
-        await writeCustodyFreezeLog(tx, {
-          storeId,
-          productId: input.productId,
-          productName: input.productName,
-          qty: input.totalQty,
-          operatorStaffId: input.createdByStaffId,
-          orderNo: created.orderNo,
-          // 用冻结校验已读到的物理库存，台账不再重读同一行
-          physicalStock: stockContext?.physicalStock ?? null,
-          note: `客存存入占用 ${input.totalQty}${input.unit}（存单 ${created.orderNo}，物理库存未变动）`,
-        });
-      }
-      return created;
-    });
+    // P2002 捕获与重试在事务外（全新事务逐次重试，杜绝 PG 中止事务内 25P02）
+    const { order, replayed } = await createCustodyOrderWithRetry(
+      this.prisma,
+      input,
+      requireMemberConfirm,
+    );
+    const effectiveRequireConfirm = order.status === 'draft';
 
-    // 草稿单会让会员侧「待确认」徽标变化，会员汇总缓存必须一并失效
-    await this.custodyCodeService.invalidateAfterWrite({
-      storeId,
-      memberId: input.member.memberId,
-    });
+    await this.runSafePostCommitSideEffect('存入缓存失效', () =>
+      this.custodyCodeService.invalidateAfterWrite({
+        storeId,
+        memberId: input.member.memberId,
+      }),
+    );
     this.logWrite('存入', user.id, storeId, {
       orderId: order.id,
       orderNo: order.orderNo,
@@ -164,12 +133,14 @@ export class CustodyWriteService {
       totalQty: input.totalQty,
       unit: input.unit,
       stockMode: input.stockMode,
-      requireMemberConfirm,
+      requireMemberConfirm: effectiveRequireConfirm,
     });
 
-    // 需客户确认的存单此刻是 draft：实时推给客户小程序弹确认层
-    if (requireMemberConfirm) {
-      await this.realtimePublisher.publishStoreRequested(storeId, order);
+    // 仅本次新建且仍需客户确认时才推送确认层；幂等回放绝不重复弹窗
+    if (!replayed && requireMemberConfirm) {
+      await this.runSafePostCommitSideEffect('存入确认推送', () =>
+        this.realtimePublisher.publishStoreRequested(storeId, order),
+      );
     }
 
     return {
@@ -178,8 +149,24 @@ export class CustodyWriteService {
         now,
         await this.resolveCreatorRole(user, storeId, order.createdByStaffId),
       ),
-      requireMemberConfirm,
+      requireMemberConfirm: effectiveRequireConfirm,
     };
+  }
+
+  /** 提交后副作用隔离：缓存失效 / 实时推送失败只记错误日志，不把已落库的写操作包装成失败 */
+  private async runSafePostCommitSideEffect(
+    label: string,
+    action: () => Promise<unknown> | void,
+  ): Promise<void> {
+    try {
+      await action();
+    } catch (error) {
+      this.logger.error(
+        `[custody] ${label}失败: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   /**
@@ -269,11 +256,16 @@ export class CustodyWriteService {
     // 事务内回读的行才是作废时的真实状态与余量（并发取出可能已改小）
     const voided = voidResult.order;
 
-    // 在存单量变化直接影响会员侧汇总，会员缓存与门店缓存一并失效
-    await this.custodyCodeService.invalidateAfterWrite({
-      storeId,
-      memberId: voided.memberId,
-    });
+    // 作废后同步吊销未消费的取件码与 verifyToken，并做提交后副作用隔离
+    await this.runSafePostCommitSideEffect('作废后取件凭证清理', () =>
+      this.custodyCodeService.cancelPickupCodeForOrder(voided.id),
+    );
+    await this.runSafePostCommitSideEffect('作废缓存失效', () =>
+      this.custodyCodeService.invalidateAfterWrite({
+        storeId,
+        memberId: voided.memberId,
+      }),
+    );
     this.logWrite('作废', user.id, storeId, {
       orderId,
       orderNo: voided.orderNo,
@@ -283,8 +275,9 @@ export class CustodyWriteService {
       },
       after: { status: 'void', reason: dto.reason },
     });
-    // 会员侧需知情：存单被作废后取件码全部失效
-    this.realtimePublisher.publishVoided(storeId, voided, dto.reason, now);
+    await this.runSafePostCommitSideEffect('作废实时推送', () => {
+      this.realtimePublisher.publishVoided(storeId, voided, dto.reason, now);
+    });
 
     return {
       order: await this.mapWithOperatorRole(
@@ -311,6 +304,11 @@ export class CustodyWriteService {
 
     if (order.status !== 'draft') {
       throw new ConflictException(CUSTODY_RESEND_REQUIRE_DRAFT_MESSAGE);
+    }
+    if (order.expireAt && order.expireAt.getTime() <= now.getTime()) {
+      throw new ConflictException(
+        '存单已超过有效期，客户无法确认，请作废后重新发起，无需重推',
+      );
     }
     if (order.memberId === null) {
       throw new NotFoundException(CUSTODY_ORDER_NOT_FOUND_MESSAGE);

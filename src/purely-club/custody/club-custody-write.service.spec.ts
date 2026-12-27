@@ -99,6 +99,7 @@ const buildService = (
     invalidateAfterWrite: jest.fn().mockResolvedValue(undefined),
     // 换码是单条 Lua：写服务只允许调这一个方法
     issuePickupCodeReplacing: jest.fn(),
+    cancelPickupCodeForOrder: jest.fn().mockResolvedValue(undefined),
     readPickupCodeBinding: jest.fn(),
     cancelPickupCode: jest.fn(),
     issuePickupCode: jest.fn(),
@@ -258,6 +259,7 @@ describe('ClubCustodyWriteService 确认 / 拒绝授权', () => {
         storeId: STORE_ID,
         deletedAt: null,
         status: 'draft',
+        OR: [{ expireAt: null }, { expireAt: { gt: expect.any(Date) } }],
       },
       data: { status: 'stored' },
     });
@@ -282,6 +284,17 @@ describe('ClubCustodyWriteService 确认 / 拒绝授权', () => {
       },
     });
     expect(realtimeService.publishStoreRejected).toHaveBeenCalled();
+  });
+
+  it('拒绝草稿提交后缓存失效抛错时不反向报拒绝失败（已软删成功，返回 success）', async () => {
+    const { service, custodyCodeService } = buildService();
+    custodyCodeService.invalidateAfterWrite.mockRejectedValueOnce(
+      new Error('redis down'),
+    );
+
+    await expect(
+      service.rejectStore(buildContext(), ORDER_ID),
+    ).resolves.toEqual({ success: true });
   });
 
   it('拒绝非本人的草稿存单时按不存在处理，不产生任何写操作', async () => {
@@ -336,5 +349,31 @@ describe('ClubCustodyWriteService 确认 / 拒绝授权', () => {
       expiresAt: Date.parse(issued.expiresAt),
       qty: 2,
     });
+  });
+
+  it('取消取件码只走一次原子吊销入口（同时作废旧码与未消费 verifyToken），不再拆成三次往返', async () => {
+    const { service, custodyCodeService } = buildService({
+      draftOrder: {
+        id: ORDER_ID,
+        orderNo: 'CO0001',
+        status: 'stored',
+        stockMode: 'sold',
+        productId: null,
+        remainingQty: 2,
+        expireAt: new Date(Date.now() + 86_400_000),
+      },
+    });
+
+    const result = await service.cancelPickupCode(buildContext(), ORDER_ID);
+
+    expect(result).toEqual({ success: true });
+    expect(custodyCodeService.cancelPickupCodeForOrder).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(custodyCodeService.cancelPickupCodeForOrder).toHaveBeenCalledWith(
+      ORDER_ID,
+    );
+    expect(custodyCodeService.readPickupCodeBinding).not.toHaveBeenCalled();
+    expect(custodyCodeService.cancelPickupCode).not.toHaveBeenCalled();
   });
 });

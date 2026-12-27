@@ -59,8 +59,9 @@ export function mapClubPickupRecord(
 }
 
 /**
- * 会员端状态映射：draft 必须原样透出（待确认入口要显示「待确认」），
- * 仅 void 不透出，降级为 stored 兜底。
+ * 会员端状态映射：未过期 draft 原样透出（待确认入口要显示「待确认」）；
+ * 过期 draft / 过期 stored 由 resolveEffectiveStatus 派生为 expired；
+ * void 不透出，降级为 stored 兜底。
  */
 function resolveClubStatus(
   record: ClubCustodyOrderViewRecord,

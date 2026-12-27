@@ -7,11 +7,13 @@ import {
   IsEnum,
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsOptional,
   IsString,
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { ScanOrderServiceCallType } from '@prisma/client';
 import { transformOptionalBoolean } from '../../../purely-profit/stores/dto/store-response.dto';
@@ -38,9 +40,24 @@ export class ResolveClubScanQrDto {
 }
 
 export class CreateClubScanSessionDto {
-  @ApiProperty({ description: '桌码解析后获得的短期扫码凭据' })
+  @ApiPropertyOptional({
+    description:
+      '桌码解析后获得的短期扫码凭据（与 qrToken 二选一；同时传入时优先 qrToken）',
+  })
+  @ValidateIf((o: CreateClubScanSessionDto) => !o.qrToken)
   @IsString({ message: 'scanToken 必须是字符串' })
-  scanToken: string;
+  @IsNotEmpty({ message: 'scanToken 与 qrToken 至少提供一个' })
+  scanToken?: string;
+
+  @ApiPropertyOptional({
+    description:
+      '桌台二维码明文 token（已登录小程序内扫码可直传，一步完成解析与建会话）',
+  })
+  @ValidateIf((o: CreateClubScanSessionDto) => !o.scanToken)
+  @IsString({ message: 'qrToken 必须是字符串' })
+  @MaxLength(1024, { message: 'qrToken 不能超过 1024 个字符' })
+  @IsNotEmpty({ message: 'qrToken 不能为空' })
+  qrToken?: string;
 
   @ApiPropertyOptional({ description: '就餐人数', minimum: 1, maximum: 99 })
   @IsOptional()

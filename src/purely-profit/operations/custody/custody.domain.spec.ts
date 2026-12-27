@@ -4,10 +4,12 @@ import { CUSTODY_EXPIRING_SOON_DAYS } from './custody.constants';
 import {
   buildCustodyFilterKey,
   isExpiringSoon,
+  isPickable,
   parseIsoDate,
   resolveCustodyOperatorRole,
   resolveCustodyOperatorRoleFromMembership,
   resolveCustodyOperatorRoleFromStaff,
+  resolveEffectiveStatus,
 } from './custody.domain';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -33,6 +35,36 @@ describe('parseIsoDate', () => {
     expect(() => parseIsoDate('不是日期', 'expireAt')).toThrow(
       BadRequestException,
     );
+  });
+});
+
+describe('resolveEffectiveStatus 与 isPickable', () => {
+  const now = new Date('2026-10-01T08:00:00.000Z');
+  const past = new Date('2026-10-01T07:59:59.999Z');
+  const edge = new Date(now.getTime());
+  const future = new Date('2026-10-01T08:00:00.001Z');
+
+  it('stored 与 draft 越过 expireAt 都派生为 expired（含到期临界点），长期有效不流转', () => {
+    expect(resolveEffectiveStatus('stored', past, now)).toBe('expired');
+    expect(resolveEffectiveStatus('stored', edge, now)).toBe('expired');
+    expect(resolveEffectiveStatus('draft', past, now)).toBe('expired');
+    expect(resolveEffectiveStatus('draft', edge, now)).toBe('expired');
+    expect(resolveEffectiveStatus('stored', future, now)).toBe('stored');
+    expect(resolveEffectiveStatus('draft', future, now)).toBe('draft');
+    expect(resolveEffectiveStatus('draft', null, now)).toBe('draft');
+    expect(resolveEffectiveStatus('stored', null, now)).toBe('stored');
+  });
+
+  it('终态 finished / void 即使带有过期时间也保持不变', () => {
+    expect(resolveEffectiveStatus('finished', past, now)).toBe('finished');
+    expect(resolveEffectiveStatus('void', past, now)).toBe('void');
+  });
+
+  it('isPickable 仅对未过期 stored 为 true，草稿与过期单均不可取', () => {
+    expect(isPickable('stored', future, now)).toBe(true);
+    expect(isPickable('stored', past, now)).toBe(false);
+    expect(isPickable('draft', future, now)).toBe(false);
+    expect(isPickable('draft', past, now)).toBe(false);
   });
 });
 

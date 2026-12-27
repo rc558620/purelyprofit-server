@@ -5,6 +5,12 @@ export const CUSTODY_PICKUP_CODE_KEY_PREFIX = 'custody:pickup:';
 /** 核销预留令牌 key 前缀（取件码校验成功后签发，用于确认取出阶段防重放） */
 export const CUSTODY_VERIFY_TOKEN_KEY_PREFIX = 'custody:verify:';
 
+/** 存单 → 已签发未清理的核销令牌集合 key 前缀（供取消取件码时批量吊销） */
+export const CUSTODY_VERIFY_ORDER_KEY_PREFIX = 'custody:verify-order:';
+
+/** 存单取消墓碑 key 前缀：阻止在飞核销事务失败后的令牌补偿复活已取消令牌 */
+export const CUSTODY_VERIFY_REVOKED_KEY_PREFIX = 'custody:verify-revoked:';
+
 /** 存单 → 取件码绑定 key 前缀（客户取消或重复签发时定位上一枚码） */
 export const CUSTODY_PICKUP_ORDER_KEY_PREFIX = 'custody:pickup-order:';
 

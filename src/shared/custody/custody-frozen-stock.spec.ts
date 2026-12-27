@@ -65,6 +65,18 @@ describe('sumCustodyFrozenQty', () => {
     });
   });
 
+  it('已过期的 stored 惰性单不再计入有效冻结量（按 expireAt 排除）', async () => {
+    const { client, groupBy } = createClient([]);
+    const now = new Date('2026-12-27T08:00:00.000Z');
+
+    await sumCustodyFrozenQty(client, 7, [101], now);
+
+    expect(groupBy.mock.calls[0][0].where.OR).toEqual([
+      { expireAt: null },
+      { expireAt: { gt: now } },
+    ]);
+  });
+
   it('聚合结果缺失 productId 的行会被跳过', async () => {
     const { client } = createClient([
       { productId: null, _sum: { remainingQty: 9 } },

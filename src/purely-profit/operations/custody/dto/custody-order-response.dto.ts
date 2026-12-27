@@ -197,11 +197,12 @@ export class CustodyStatsDto {
  */
 export class CustodyOrderStatusDto {
   @ApiProperty({
-    description: '存单状态；deleted 表示已被会员拒绝（软删）',
-    enum: ['draft', 'stored', 'finished', 'void', 'deleted'],
+    description:
+      '存单状态（expired 为按到期时间惰性派生的已到期）；deleted 表示已被会员拒绝（软删）',
+    enum: ['draft', 'stored', 'finished', 'expired', 'void', 'deleted'],
   })
   @IsString({ message: '存单状态必须是字符串' })
-  status!: 'draft' | 'stored' | 'finished' | 'void' | 'deleted';
+  status!: CustodyStatusValue | 'deleted';
 
   @ApiProperty({ description: '剩余数量' })
   @IsInt({ message: '剩余数量必须是整数' })
@@ -282,8 +283,11 @@ export class VerifyPickupPreviewDto {
   @IsString({ message: '会员姓名必须是字符串' })
   memberName!: string;
 
-  /** 手机号（已脱敏） */
-  @ApiProperty({ description: '脱敏手机号', example: '138****8000' })
+  /** 会员手机号（核销预览完整展示；后四位核验仍由后端独立强校验） */
+  @ApiProperty({
+    description: '会员手机号（核销预览完整展示，后四位核验由后端独立强校验）',
+    example: '13800138000',
+  })
   @IsString({ message: '脱敏手机号必须是字符串' })
   phoneMasked!: string;
 

@@ -170,7 +170,7 @@ describe('CustodySummaryService 统计缓存口径', () => {
    * 临界点因此退化为下月 1 日。此前漏掉这一条，门店在存的全是长期有效单时
    * validUntil 会写成 null（永不失效），跨月后「本月取出次数」一直挂着上月的数字。
    */
-  it('无到期临界点时，口径临界点退化为下月 1 日', async () => {
+  it('无到期临界点时，口径临界点退化为上海时区下月 1 日零点', async () => {
     const { service, writeSummaryCache, readSummaryCache, prisma } =
       buildService({
         nextExpireAt: null,
@@ -179,9 +179,10 @@ describe('CustodySummaryService 统计缓存口径', () => {
 
     await service.getSummary(STORE_ID, NOW);
 
+    // 上海 11-01 00:00 = UTC 10-31 16:00
     expect(writeSummaryCache).toHaveBeenCalledWith(STORE_ID, {
       stats: expect.objectContaining({ storedCount: 3 }),
-      validUntil: '2026-11-01T00:00:00.000Z',
+      validUntil: '2026-10-31T16:00:00.000Z',
     });
 
     // 月内任何时刻都未漂移，正常命中缓存
@@ -192,7 +193,7 @@ describe('CustodySummaryService 统计缓存口径', () => {
         expiringCount: 0,
         monthPickupCount: 5,
       },
-      validUntil: '2026-11-01T00:00:00.000Z',
+      validUntil: '2026-10-31T16:00:00.000Z',
     });
     const sameMonth = await service.getSummary(
       STORE_ID,
@@ -202,6 +203,87 @@ describe('CustodySummaryService 统计缓存口径', () => {
     // 月内命中缓存：没有再聚合（一次聚合只落一次临期单量 count）
     expect(prisma.custodyOrder.count).toHaveBeenCalledTimes(1);
     expect(readSummaryCache).toHaveBeenCalledTimes(2);
+  });
+
+  it('「本月取出」下界按上海时区当月 1 日 00:00（非 UTC 月界）统计', async () => {
+    const { service, prisma } = buildService();
+
+    // NOW = 2026-10-01T10:00:00Z（北京 10-01 18:00），上海月初为 2026-09-30T16:00:00Z
+    await service.getSummary(STORE_ID, NOW);
+
+    expect(prisma.custodyPickup.count).toHaveBeenCalledWith({
+      where: {
+        storeId: STORE_ID,
+        deletedAt: null,
+        pickedAt: { gte: new Date('2026-09-30T16:00:00.000Z') },
+      },
+    });
+  });
+
+  it('北京时间每月 1 日 00:00–08:00 的取出计入本月（UTC 日期仍停在上月末）', async () => {
+    const { service, prisma } = buildService({
+      nextExpireAt: null,
+      nextEnteringWindowAt: null,
+    });
+    // UTC 仍是 10-31 16:30，但北京已是 11-01 00:30
+    const beijingMonthFirstEarlyMorning = new Date('2026-10-31T16:30:00.000Z');
+
+    await service.getSummary(STORE_ID, beijingMonthFirstEarlyMorning);
+
+    // 下界必须是上海 11 月 1 日 00:00（UTC 10-31 16:00），不能是 UTC 11-01 00:00 或 10-01 月界
+    expect(prisma.custodyPickup.count).toHaveBeenCalledWith({
+      where: {
+        storeId: STORE_ID,
+        deletedAt: null,
+        pickedAt: { gte: new Date('2026-10-31T16:00:00.000Z') },
+      },
+    });
+  });
+
+  it('上海时区月末最后一刻仍归属当月，下一瞬（下月 1 日 00:00）缓存即失效平移', async () => {
+    const { service, writeSummaryCache, readSummaryCache, prisma } =
+      buildService({
+        nextExpireAt: null,
+        nextEnteringWindowAt: null,
+      });
+    // UTC 10-31 15:59:59.999 = 北京 10-31 23:59:59.999
+    const lastMomentOfShanghaiMonth = new Date('2026-10-31T15:59:59.999Z');
+
+    await service.getSummary(STORE_ID, lastMomentOfShanghaiMonth);
+
+    expect(prisma.custodyPickup.count).toHaveBeenLastCalledWith({
+      where: expect.objectContaining({
+        pickedAt: { gte: new Date('2026-09-30T16:00:00.000Z') },
+      }),
+    });
+    expect(writeSummaryCache).toHaveBeenLastCalledWith(
+      STORE_ID,
+      expect.objectContaining({ validUntil: '2026-10-31T16:00:00.000Z' }),
+    );
+
+    // 下一毫秒进入北京 11-01 00:00：旧缓存已过期，重新聚合且区间切到 11 月
+    readSummaryCache.mockResolvedValue({
+      stats: {
+        storedCount: 3,
+        storedQty: 12,
+        expiringCount: 0,
+        monthPickupCount: 99,
+      },
+      validUntil: '2026-10-31T16:00:00.000Z',
+    });
+    prisma.custodyPickup.count.mockClear();
+
+    const stats = await service.getSummary(
+      STORE_ID,
+      new Date('2026-10-31T16:00:00.000Z'),
+    );
+
+    expect(stats.monthPickupCount).toBe(5);
+    expect(prisma.custodyPickup.count).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        pickedAt: { gte: new Date('2026-10-31T16:00:00.000Z') },
+      }),
+    });
   });
 
   /*

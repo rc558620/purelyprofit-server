@@ -14,12 +14,15 @@ export type CustodyFrozenStockClient = Pick<
  * 口径要点：
  * - 只统计 `stock_mode = 'frozen'` 的存单：历史单按各自快照走，门店后续切换口径不影响已有单；
  * - 只统计 `status = 'stored'` 且未软删的存单：已取完 / 已作废 / 待确认单不占用可用库存；
+ * - 已过 `expireAt` 的惰性过期单不再占用可售库存（过期后本就不能核销取出，不能继续锁死销售与盘点），
+ *   作废时已过期单也不再重复写释放台账；
  * - 未开启 frozen 的门店聚合结果恒为 0，对既有库存链路零影响，因此无需调用方做开关判断。
  */
 export async function sumCustodyFrozenQty(
   client: CustodyFrozenStockClient,
   storeId: number,
   productIds: readonly number[],
+  now: Date = new Date(),
 ): Promise<Map<number, number>> {
   const result = new Map<number, number>();
   const uniqueIds = Array.from(new Set(productIds)).filter(
@@ -37,6 +40,7 @@ export async function sumCustodyFrozenQty(
       stockMode: 'frozen',
       status: 'stored',
       deletedAt: null,
+      OR: [{ expireAt: null }, { expireAt: { gt: now } }],
     },
     _sum: { remainingQty: true },
   });

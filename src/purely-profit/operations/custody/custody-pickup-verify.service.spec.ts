@@ -88,6 +88,14 @@ describe('CustodyPickupVerifyService.verifyPhoneSuffix', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
+  it('会员手机号是 club_wechat 占位串时，即便末四位碰巧匹配也不能当作手机号后四位通过', async () => {
+    const { service } = createService({ verifyEnabled: true, threshold: null });
+
+    await expect(
+      service.verifyPhoneSuffix(7, 101, 'club_wechat:abcd8000', '8000'),
+    ).rejects.toThrow(BadRequestException);
+  });
+
   it('单价达到阈值时即使门店未开启也强制核验', async () => {
     const { service } = createService({
       verifyEnabled: false,

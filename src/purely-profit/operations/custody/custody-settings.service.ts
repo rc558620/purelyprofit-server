@@ -1,5 +1,5 @@
 // 客存门店配置服务：读取与更新门店客存口径（属配置信息，任何写操作都会失效统计缓存）
-import { Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { AuditLogService } from '../../../shared/audit-log.service';
@@ -24,9 +24,9 @@ export class CustodySettingsService {
     private readonly auditLogService: AuditLogService,
   ) {}
 
-  /** 读取配置（无记录时返回默认口径） */
+  /** 读取配置（custody:manage 或 custody:create 均可读，与 Controller 一致；无记录时返回默认口径） */
   async getSettings(user: AuthenticatedUser): Promise<CustodySettingsDto> {
-    const storeId = await this.resolveManageStoreId(user);
+    const storeId = await this.resolveReadableStoreId(user);
     return this.custodyReadService.getSettings(storeId);
   }
 
@@ -92,6 +92,22 @@ export class CustodySettingsService {
     });
 
     return mapCustodySettings(record);
+  }
+
+  private async resolveReadableStoreId(
+    user: AuthenticatedUser,
+  ): Promise<number> {
+    const storeIds = await Promise.all([
+      this.commerceAccessService.getManageableStoreId(user, 'custody:manage'),
+      this.commerceAccessService.getManageableStoreId(user, 'custody:create'),
+    ]);
+    const storeId = storeIds.find(
+      (value): value is number => typeof value === 'number' && value > 0,
+    );
+    if (storeId === undefined) {
+      throw new ForbiddenException('无权读取当前门店的客存配置');
+    }
+    return storeId;
   }
 
   private resolveManageStoreId(user: AuthenticatedUser): Promise<number> {

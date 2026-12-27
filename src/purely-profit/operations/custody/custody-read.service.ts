@@ -14,7 +14,9 @@ import {
   buildCustodyFilterKey,
   resolveCustodyOperatorRoleFromMembership,
   resolveCustodyOperatorRoleFromStaff,
+  resolveEffectiveStatus,
   type CustodyOperatorRole,
+  type CustodyStatusValue,
 } from './custody.domain';
 import {
   mapCustodyOrder,
@@ -93,10 +95,11 @@ export class CustodyReadService {
   /**
    * 列表总条数：优先读缓存，未命中才落库 count。
    *
-   * 只有「不随时间漂移」的筛选口径可以缓存：all / draft / finished / void
+   * 只有「不随时间漂移」的筛选口径可以缓存：all / finished / void
    * 的条数只随写操作变化，而任何客存写操作都会整键失效。
-   * stored / expired / 临期预警的条数会随 expireAt 越过当前时刻而变化，
-   * 不能只靠写操作失效，否则缓存 TTL 内会出现「总数说在存 10、列表只剩 9」。
+   * stored / draft / expired / 临期预警的条数都会随 expireAt 越过当前时刻而变化
+   * （过期草稿惰性流转为 expired），不能只靠写操作失效，否则缓存 TTL 内会出现
+   * 「总数说待确认 10、列表只剩 9」。
    */
   private async resolveTotal(
     storeId: number,
@@ -106,6 +109,7 @@ export class CustodyReadService {
     const timeSensitive =
       params.expiring ||
       params.status === 'stored' ||
+      params.status === 'draft' ||
       params.status === 'expired';
     const filterKey = buildCustodyFilterKey(params);
     if (!timeSensitive) {
@@ -171,15 +175,22 @@ export class CustodyReadService {
    *
    * 详情接口对软删（会员拒绝）返回 404，无法区分「请求失败」与「已拒绝」；
    * 这里保留软删行并显式返回 deleted，同时不返回明细，轮询开销更小。
+   * 非 deleted 状态与列表/详情一致走 resolveEffectiveStatus 派生（含 expired）。
    */
   async getOrderStatus(
     user: AuthenticatedUser,
     orderId: number,
   ): Promise<CustodyOrderStatusDto> {
     const storeId = await this.resolveViewStoreId(user);
+    const now = new Date();
     const order = await this.prisma.custodyOrder.findFirst({
       where: { id: orderId, storeId },
-      select: { status: true, remainingQty: true, deletedAt: true },
+      select: {
+        status: true,
+        remainingQty: true,
+        deletedAt: true,
+        expireAt: true,
+      },
     });
     if (!order) {
       throw new NotFoundException(CUSTODY_ORDER_NOT_FOUND_MESSAGE);
@@ -187,7 +198,11 @@ export class CustodyReadService {
     return {
       status: order.deletedAt
         ? 'deleted'
-        : (order.status as CustodyOrderStatusDto['status']),
+        : resolveEffectiveStatus(
+            order.status as CustodyStatusValue,
+            order.expireAt,
+            now,
+          ),
       remainingQty: order.remainingQty,
     };
   }

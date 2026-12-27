@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
@@ -20,26 +21,14 @@ import type {
   UpdateClubScanSessionDto,
 } from './dto/club-scan-ordering.dto';
 
+import type {
+  SessionEntryContext,
+  SessionRecord,
+  SessionTableSnapshot,
+} from './club-scan-ordering-session.types';
+
 /** 会话有效期默认值（4 小时）。可用 `scanOrdering.sessionTtlMs` 覆盖。 */
 const DEFAULT_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
-
-/** 会话响应里的桌台快照；区域 / 桌型按查询口径可选。 */
-interface SessionTableSnapshot {
-  id: number;
-  tableCode: string;
-  name: string;
-  capacity: number;
-  status: string;
-  area?: { name: string } | null;
-  type?: { name: string } | null;
-}
-
-interface SessionRecord {
-  id: number;
-  guestCount: number;
-  status: string;
-  expiresAt: Date;
-}
 
 /**
  * 扫码点餐桌台会话的生命周期（建立 / 恢复 / 查询 / 更新 / 离桌）。
@@ -76,6 +65,74 @@ export class ClubScanOrderingSessionService {
     user: AuthenticatedUser,
     dto: CreateClubScanSessionDto,
   ): Promise<unknown> {
+    const { storeId, table, storeFlags } =
+      await this.resolveSessionEntryContext(dto);
+
+    // 到店消费即成为该门店会员：补齐 Member / MarketingCustomer 档案。
+    // 缺少这一步会导致商家端看不到该顾客，且以「当前门店」为前提的接口
+    // （/club/member/account、余额支付等）返回 404 —— findAccessibleStores
+    // 是按 Member.phone 匹配门店的，桌码链路此前完全没建 Member。
+    await this.storeAccessService.ensureStoreMembership(user, storeId);
+
+    // 桌码进店即入店：把「当前门店」切到桌台所属门店。
+    // 必须在 ensureStoreMembership 之后：切换前会按 Member 关系校验可访问性，
+    // 会员关系还没建立时会查不到这家店。
+    // 用 ensureCurrentStore 而非 switchCurrentStore：当前门店已是这家店时
+    // （多门店用户反复扫同一家的常态）不需要再做一次可访问性查询与 Redis SET。
+    await this.currentStoreContextService.ensureCurrentStore(user, storeId);
+
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + this.sessionTtlMs);
+
+    // 每次使用新的扫码凭据进入桌台都创建新的点餐会话。购物车以 sessionId 为边界，
+    // 不能复用上次未结算会话，否则新一轮扫码会看到旧购物车条目。
+    await this.prisma.scanOrderingSession.updateMany({
+      where: {
+        clubUserId: user.id,
+        tableId: table.id,
+        status: 'active',
+        deletedAt: null,
+      },
+      data: { status: 'left', deletedAt: now, endedAt: now },
+    });
+    const session = await this.upsertSession(
+      storeId,
+      table.id,
+      user.id,
+      dto.guestCount,
+      expiresAt,
+      now,
+    );
+    const sessionResponse = this.toSessionResponse(session, table);
+    // qrToken 直传分支附带门店业态/护理档案档位，前端无需再拉一次 /stores/current
+    return storeFlags
+      ? { ...sessionResponse, store: storeFlags }
+      : sessionResponse;
+  }
+
+  /** 解析建会话上下文：qrToken 一步直传（免 Redis 凭据往返），scanToken 保持原两步链路兼容 */
+  private async resolveSessionEntryContext(
+    dto: CreateClubScanSessionDto,
+  ): Promise<SessionEntryContext> {
+    if (dto.qrToken) {
+      const verified = await this.qrTokenService.resolveVerifiedTableContext(
+        dto.qrToken,
+      );
+      return {
+        storeId: verified.storeId,
+        table: verified.table,
+        storeFlags: verified.store,
+      };
+    }
+
+    if (!dto.scanToken) {
+      throw new BadRequestException(
+        clubScanOrderingError(
+          CLUB_SCAN_ORDERING_ERROR_CODE.PARAM_QR_CREDENTIAL_INVALID,
+          '扫码凭据不能为空',
+        ),
+      );
+    }
     const scanContext = await this.qrTokenService.consumeScanToken(
       dto.scanToken,
     );
@@ -103,56 +160,7 @@ export class ClubScanOrderingSessionService {
         ),
       );
     }
-
-    // 到店消费即成为该门店会员：补齐 Member / MarketingCustomer 档案。
-    // 缺少这一步会导致商家端看不到该顾客，且以「当前门店」为前提的接口
-    // （/club/member/account、余额支付等）返回 404 —— findAccessibleStores
-    // 是按 Member.phone 匹配门店的，桌码链路此前完全没建 Member。
-    await this.storeAccessService.ensureStoreMembership(
-      user,
-      scanContext.storeId,
-    );
-
-    // 桌码进店即入店：把「当前门店」切到桌台所属门店。
-    //
-    // 此前桌码链路只补会员关系、不切门店（只有门店邀请码路径会切），于是
-    // 「当前门店是 B、桌台会话在 A」成了常态错配，带来两个后果：
-    // - 点餐历史按当前门店过滤（ClubScanOrderingOrderHistoryService），
-    //   扫 A 店桌码下的单在 B 店永远看不到；
-    // - 下单时无从做门店一致性校验——拿当前门店比对必然误伤正常扫码。
-    // 切门店后两者恒等，「到店即入店」与门店邀请码路径语义一致。
-    // 必须在 ensureStoreMembership 之后：切换前会按 Member 关系校验可访问性，
-    // 会员关系还没建立时会查不到这家店。
-    // 用 ensureCurrentStore 而非 switchCurrentStore：当前门店已是这家店时
-    // （多门店用户反复扫同一家的常态）不需要再做一次可访问性查询与 Redis SET。
-    await this.currentStoreContextService.ensureCurrentStore(
-      user,
-      scanContext.storeId,
-    );
-
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + this.sessionTtlMs);
-
-    // 每次使用新的扫码凭据进入桌台都创建新的点餐会话。购物车以 sessionId 为边界，
-    // 不能复用上次未结算会话，否则新一轮扫码会看到旧购物车条目。
-    await this.prisma.scanOrderingSession.updateMany({
-      where: {
-        clubUserId: user.id,
-        tableId: table.id,
-        status: 'active',
-        deletedAt: null,
-      },
-      data: { status: 'left', deletedAt: now, endedAt: now },
-    });
-    const session = await this.upsertSession(
-      scanContext.storeId,
-      table.id,
-      user.id,
-      dto.guestCount,
-      expiresAt,
-      now,
-    );
-    return this.toSessionResponse(session, table);
+    return { storeId: scanContext.storeId, table };
   }
 
   async getCurrentSession(

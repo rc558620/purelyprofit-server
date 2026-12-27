@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { CUSTODY_EXPIRING_SOON_DAYS } from '../../purely-profit/operations/custody/custody.constants';
 import { ClubCustodyReadService } from './club-custody-read.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
@@ -10,7 +11,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 describe('ClubCustodyReadService 汇总聚合', () => {
   const prisma = {
     member: { findFirst: jest.fn() },
-    custodyOrder: { findMany: jest.fn() },
+    custodyOrder: { findMany: jest.fn(), findFirst: jest.fn() },
     custodyPickup: { aggregate: jest.fn() },
     $queryRaw: jest.fn(),
   };
@@ -32,6 +33,7 @@ describe('ClubCustodyReadService 汇总聚合', () => {
   const aggregateRow = (overrides: Record<string, unknown> = {}) => ({
     storedCount: 3,
     nextExpiring: new Date(NOW.getTime() + 2 * DAY_MS),
+    nextDraftExpiring: new Date(NOW.getTime() + 5 * DAY_MS),
     pendingCount: 2,
     expiringCount: 1,
     nextEnteringWindow: new Date(NOW.getTime() + 20 * DAY_MS),
@@ -135,9 +137,13 @@ describe('ClubCustodyReadService 汇总聚合', () => {
     );
   });
 
-  it('没有任何长期/临期边界时 validUntil 为 null（永不漂移）', async () => {
+  it('没有任何长期/临期/草稿到期边界时 validUntil 为 null（永不漂移）', async () => {
     prisma.$queryRaw.mockResolvedValue([
-      aggregateRow({ nextExpiring: null, nextEnteringWindow: null }),
+      aggregateRow({
+        nextExpiring: null,
+        nextDraftExpiring: null,
+        nextEnteringWindow: null,
+      }),
     ]);
 
     await service.listOrders(context, { limit: 20, keyword: '' } as never);
@@ -167,5 +173,85 @@ describe('ClubCustodyReadService 汇总聚合', () => {
 
     expect(result.summary.pickedCount).toBe(2);
     expect(prisma.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('详情查询排除已作废 void 单：与列表口径一致，作废单详情返回 404 而非伪装成 stored', async () => {
+    prisma.custodyOrder.findFirst.mockResolvedValue(null);
+
+    await expect(service.getOrderDetail(context, 888)).rejects.toThrow(
+      NotFoundException,
+    );
+    expect(prisma.custodyOrder.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 888,
+          storeId: STORE_ID,
+          memberId: MEMBER_ID,
+          deletedAt: null,
+          status: { not: 'void' },
+        }),
+      }),
+    );
+  });
+
+  it('pendingCount SQL 过滤已过期草稿，并将草稿最近到期时刻纳入缓存临界点', async () => {
+    const draftExpireAt = new Date(NOW.getTime() + 30 * 60 * 1000);
+    prisma.$queryRaw.mockResolvedValue([
+      aggregateRow({
+        nextExpiring: new Date(NOW.getTime() + 2 * DAY_MS),
+        nextDraftExpiring: draftExpireAt,
+        nextEnteringWindow: null,
+      }),
+    ]);
+
+    await service.listOrders(context, { limit: 20, keyword: '' } as never);
+
+    const rawCall = prisma.$queryRaw.mock.calls[0]?.[0] as unknown as string[];
+    const normalizedSql = rawCall.join('?').replace(/\s+/g, ' ');
+    expect(normalizedSql).toContain(
+      `"status" = 'draft' AND ("expire_at" IS NULL OR "expire_at" >`,
+    );
+    expect(custodyCodeService.writeMemberSummary).toHaveBeenCalledWith(
+      STORE_ID,
+      MEMBER_ID,
+      expect.objectContaining({ validUntil: draftExpireAt.toISOString() }),
+    );
+  });
+
+  it('仅有未过期草稿（无在存单、无临期窗口）时 validUntil 取草稿到期时刻而非 null', async () => {
+    const draftExpireAt = new Date(NOW.getTime() + 60 * 60 * 1000);
+    prisma.$queryRaw.mockResolvedValue([
+      aggregateRow({
+        nextExpiring: null,
+        nextDraftExpiring: draftExpireAt,
+        nextEnteringWindow: null,
+      }),
+    ]);
+
+    await service.listOrders(context, { limit: 20, keyword: '' } as never);
+
+    expect(custodyCodeService.writeMemberSummary).toHaveBeenCalledWith(
+      STORE_ID,
+      MEMBER_ID,
+      expect.objectContaining({ validUntil: draftExpireAt.toISOString() }),
+    );
+  });
+
+  it('C 端 status=draft 待确认列表的 Prisma 条件排除已过期草稿', async () => {
+    await service.listOrders(context, {
+      status: 'draft',
+      limit: 20,
+      keyword: '',
+    } as never);
+
+    const where = prisma.custodyOrder.findMany.mock.calls[0]?.[0]?.where;
+    const serialized = JSON.stringify(where);
+    expect(serialized).toContain('"status":"draft"');
+    expect(serialized).toContain(
+      JSON.stringify({
+        status: 'draft',
+        OR: [{ expireAt: null }, { expireAt: { gt: NOW } }],
+      }),
+    );
   });
 });

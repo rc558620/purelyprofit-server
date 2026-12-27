@@ -4,6 +4,7 @@
 
 import { ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { sumCustodyFrozenQty } from '../../../../shared/custody/custody-frozen-stock';
 import type { ManualEntryPricedItem } from './manual-entry-pricing.service';
 
 /** 预留前读取的菜单商品行（商品库库存以加锁后的实时读数为准，兼容仅带关联快照的事务替身） */
@@ -97,9 +98,18 @@ export class ManualEntryStockService {
       storeId,
       linkedProductIds,
     );
+    // 加锁后读取客存有效冻结量，关联商品库预留必须让出这部分库存
+    const frozenMap = await sumCustodyFrozenQty(tx, storeId, linkedProductIds);
 
     for (const { product, quantity } of loadedProducts.values()) {
-      await this.reserveMenuProductStock(tx, product, quantity, lockedStock);
+      await this.reserveMenuProductStock(tx, product, {
+        quantity,
+        lockedStock,
+        frozenQty:
+          product.productId != null
+            ? (frozenMap.get(product.productId) ?? 0)
+            : 0,
+      });
     }
     for (const [specOptionId, quantity] of specQuantities) {
       await this.reserveSpecOptionStock(tx, specOptionId, quantity);
@@ -140,9 +150,13 @@ export class ManualEntryStockService {
   private async reserveMenuProductStock(
     tx: Prisma.TransactionClient,
     product: MenuProductReservationRow,
-    quantity: number,
-    lockedStock: Map<number, number> | null,
+    options: {
+      quantity: number;
+      lockedStock: Map<number, number> | null;
+      frozenQty: number;
+    },
   ): Promise<void> {
+    const { quantity, lockedStock, frozenQty } = options;
     if (product.stockMode === 'sold_out') {
       throw new ConflictException(`商品【${product.name}】已售罄`);
     }
@@ -163,7 +177,7 @@ export class ManualEntryStockService {
       hasLinkedProduct ||
       (product.stockMode === 'finite' && product.stockQuantity !== null);
     if (needsStockCheck) {
-      const available = baseStock - (product.reservedQuantity ?? 0);
+      const available = baseStock - (product.reservedQuantity ?? 0) - frozenQty;
       if (available < quantity) {
         throw new ConflictException(`商品【${product.name}】库存不足`);
       }

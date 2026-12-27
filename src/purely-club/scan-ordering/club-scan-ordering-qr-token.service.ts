@@ -24,6 +24,25 @@ export interface ResolvedScanToken {
   tableId: number;
 }
 
+/** 桌码权威校验通过后的桌台与门店上下文（供两步解析或一步建会话共用）。 */
+export interface VerifiedTableQrContext {
+  storeId: number;
+  tableId: number;
+  store: {
+    id: number;
+    businessMode: string;
+    memberCareEnabled: boolean;
+  };
+  table: {
+    id: number;
+    tableCode: string;
+    name: string;
+    capacity: number;
+    status: string;
+    area: { name: string } | null;
+  };
+}
+
 /**
  * 桌码解析与一次性扫码凭据（scan token）的签发 / 消费。
  *
@@ -44,11 +63,40 @@ export class ClubScanOrderingQrTokenService {
    * 业态消费方，无需再为拿业态多发一次 /stores/current。
    */
   async resolveQrToken(qrToken: string): Promise<unknown> {
+    const verified = await this.resolveVerifiedTableContext(qrToken);
+    const scanToken = await this.issueScanToken({
+      storeId: verified.storeId,
+      tableId: verified.tableId,
+    });
+    return {
+      store: verified.store,
+      table: {
+        id: verified.table.id,
+        tableCode: verified.table.tableCode,
+        name: verified.table.name,
+        areaName: verified.table.area?.name ?? null,
+        capacity: verified.table.capacity,
+        status: verified.table.status,
+        canOrder: true,
+      },
+      scanToken,
+      expiresAt: new Date(
+        Date.now() + SCAN_TOKEN_TTL_SECONDS * 1000,
+      ).toISOString(),
+    };
+  }
+
+  /**
+   * 校验桌码、门店业态与桌台状态并返回权威上下文，但不签发 Redis 一次性凭据。
+   * 供已登录态下的「一步建会话」复用：省去 scanToken 签发/消费两次 Redis 往返与二次查桌台。
+   */
+  async resolveVerifiedTableContext(
+    qrToken: string,
+  ): Promise<VerifiedTableQrContext> {
     const normalizedToken = extractTableQrToken(qrToken);
-    const tokenHash = this.hash(normalizedToken);
     const qrCode = await this.prisma.scanOrderingTableQrCode.findFirst({
       where: {
-        tokenHash,
+        tokenHash: this.hash(normalizedToken),
         status: 'active',
         OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
         table: { isActive: true, deletedAt: null },
@@ -75,11 +123,31 @@ export class ClubScanOrderingQrTokenService {
         ),
       );
 
-    // C 端扫码必须校验门店为餐饮业态，防止非餐饮门店通过历史脏数据或旧二维码被访问
     const store = await this.prisma.store.findUnique({
       where: { id: qrCode.storeId },
       select: { businessMode: true, memberCareEnabled: true },
     });
+    this.assertStoreAndTableOrderable(store, qrCode.table.status);
+
+    return {
+      storeId: qrCode.storeId,
+      tableId: qrCode.tableId,
+      store: {
+        id: qrCode.storeId,
+        businessMode: store.businessMode,
+        // 护理档案档位随门店一起下发：扫码进店后本地 store 要同步该档位，
+        // 否则「我的」页会沿用上一家门店的档位错误显示入口
+        memberCareEnabled: store.memberCareEnabled,
+      },
+      table: { id: qrCode.tableId, ...qrCode.table },
+    };
+  }
+
+  /** C 端扫码必须校验餐饮业态与桌台可用状态，防止历史脏数据/旧码越权点餐 */
+  private assertStoreAndTableOrderable(
+    store: { businessMode: string; memberCareEnabled: boolean } | null,
+    tableStatus: string,
+  ): asserts store is { businessMode: string; memberCareEnabled: boolean } {
     if (!store || store.businessMode !== 'catering') {
       throw new NotFoundException(
         clubScanOrderingError(
@@ -88,10 +156,7 @@ export class ClubScanOrderingQrTokenService {
         ),
       );
     }
-    if (
-      qrCode.table.status === 'disabled' ||
-      qrCode.table.status === 'clearing'
-    ) {
+    if (tableStatus === 'disabled' || tableStatus === 'clearing') {
       throw new ConflictException(
         clubScanOrderingError(
           CLUB_SCAN_ORDERING_ERROR_CODE.STATUS_TABLE_UNAVAILABLE,
@@ -99,33 +164,6 @@ export class ClubScanOrderingQrTokenService {
         ),
       );
     }
-
-    const scanToken = await this.issueScanToken({
-      storeId: qrCode.storeId,
-      tableId: qrCode.tableId,
-    });
-    return {
-      store: {
-        id: qrCode.storeId,
-        businessMode: store.businessMode,
-        // 护理档案档位随门店一起下发：扫码进店后本地 store 要同步该档位，
-        // 否则「我的」页会沿用上一家门店的档位错误显示入口
-        memberCareEnabled: store.memberCareEnabled,
-      },
-      table: {
-        id: qrCode.tableId,
-        tableCode: qrCode.table.tableCode,
-        name: qrCode.table.name,
-        areaName: qrCode.table.area?.name ?? null,
-        capacity: qrCode.table.capacity,
-        status: qrCode.table.status,
-        canOrder: true,
-      },
-      scanToken,
-      expiresAt: new Date(
-        Date.now() + SCAN_TOKEN_TTL_SECONDS * 1000,
-      ).toISOString(),
-    };
   }
 
   /**

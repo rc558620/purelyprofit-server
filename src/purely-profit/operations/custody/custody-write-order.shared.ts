@@ -1,5 +1,9 @@
 // 客存 B 端写服务的纯组装逻辑：存入入参归一化 + 作废事务体（条件更新与解冻台账）
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { writeCustodyVoidReleaseLog } from '../../../shared/custody/custody-frozen-log';
 import type { PrismaService } from '../../../prisma/prisma.service';
@@ -58,16 +62,36 @@ export const buildCustodyCreateInput = (
   };
 };
 
-/** 按手机号定位门店会员（禁用 / 软删会员视同不存在） */
+/**
+ * 按手机号定位门店会员（封禁 / 软删会员视同不存在）。
+ *
+ * 同店存在多条同手机号档案时，优先落到已绑定 clubUserId 的档案（与 C 端
+ * resolveCustodyMemberId 的「锚点优先」口径一致），避免存单挂在无主档案上而会员端看不到。
+ */
 export const findCustodyMember = async (
   prisma: PrismaService,
   storeId: number,
   phone: string,
 ) => {
-  const member = await prisma.member.findFirst({
-    where: { storeId, phone, deletedAt: null, status: { not: 'banned' } },
-    select: { id: true, name: true, phone: true },
+  const baseWhere = {
+    storeId,
+    phone,
+    deletedAt: null,
+    status: { not: 'banned' as const },
+  };
+  const select = { id: true, name: true, phone: true } as const;
+  const boundMember = await prisma.member.findFirst({
+    where: { ...baseWhere, clubUserId: { not: null } },
+    select,
+    orderBy: { id: 'asc' },
   });
+  const member =
+    boundMember ??
+    (await prisma.member.findFirst({
+      where: { ...baseWhere, clubUserId: null },
+      select,
+      orderBy: { id: 'asc' },
+    }));
   if (!member) {
     throw new NotFoundException(CUSTODY_MEMBER_NOT_FOUND_MESSAGE);
   }
@@ -87,6 +111,29 @@ export const findCustodyOrder = async (
     throw new NotFoundException(CUSTODY_ORDER_NOT_FOUND_MESSAGE);
   }
   return order;
+};
+
+/**
+ * 来源销售单凭证校验：sourceOrderId 为选填（兼容自由录入），但一旦传入就必须
+ * 是本店真实存在且未退款的 SaleOrder（refund 为 null），不能填任意数字或他店单号。
+ */
+export const ensureSourceSaleOrderValid = async (
+  prisma: Pick<PrismaService, 'saleOrder'>,
+  storeId: number,
+  sourceOrderId: number | null,
+): Promise<void> => {
+  if (sourceOrderId === null) {
+    return;
+  }
+  const saleOrder = await prisma.saleOrder.findFirst({
+    where: { id: sourceOrderId, storeId, refund: null },
+    select: { id: true },
+  });
+  if (!saleOrder) {
+    throw new BadRequestException(
+      '来源销售单不存在、不属于当前门店或已退款，无法作为寄存凭证',
+    );
+  }
 };
 
 export interface VoidCustodyOrderInTransactionParams {
@@ -153,10 +200,14 @@ export const voidCustodyOrderInTransaction = async (
 
   /*
    * 作废即释放剩余占用，可用库存回升，必须留痕。
-   * draft 单从未占用过额度（冻结只算 stored），不能产生台账，否则两边抵消不平。
+   * draft 单从未占用过额度（冻结只算 stored 且未过期），不能产生台账，否则两边抵消不平。
+   * 已惰性过期的 stored 单在作废前就已不再计入冻结聚合，作废只是清理单据，不能再虚增一次可用库存。
    */
+  const wasStillEffective =
+    voided.expireAt === null || voided.expireAt.getTime() > now.getTime();
   if (
     previousStatus === 'stored' &&
+    wasStillEffective &&
     voided.stockMode === 'frozen' &&
     voided.productId !== null &&
     voided.remainingQty > 0
@@ -168,7 +219,8 @@ export const voidCustodyOrderInTransaction = async (
       qty: voided.remainingQty,
       operatorStaffId: staffId,
       orderNo: voided.orderNo,
-      note: `客存作废解冻 ${voided.remainingQty}${voided.unit}（存单 ${voided.orderNo}，物理库存未变动）`,
+      now,
+      note: `客存作废退架解冻 ${voided.remainingQty}${voided.unit}（存单 ${voided.orderNo}，退回可售、物理库存未变动）`,
     });
   }
 

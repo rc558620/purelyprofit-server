@@ -1,15 +1,22 @@
+// 客存 C 端原生 WebSocket 路由（微信小程序专用，/api/ws/custody）：
+// - 握手鉴权与 60s 会话活性周期复核（CustodyWsAuthService，与 HTTP 会话口径一致）
+// - 订阅串行状态机（CustodyNativeWsSession），杜绝并发订阅覆盖与旧房残留
+// - 推送格式 `{ type: 事件名, payload }`，订阅成功回 `subscribed.custody-member` ACK
+//
+// 注意：@fastify/websocket 插件已由 registerScanOrderingNativeWebsocket 注册，
+// 本函数只追加路由，重复 register 会抛插件已注册错误。
 import { Logger } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { FastifyInstance } from 'fastify';
 import { PrismaService } from '../prisma/prisma.service';
-import { resolveCustodyMemberId } from '../shared/custody/custody-member.resolver';
 import {
   CustodyRealtimeService,
   type CustodyRealtimeEvent,
   type CustodyRealtimePayload,
 } from '../purely-club/custody/custody-realtime.service';
-import type { JwtPayload } from '../purely-profit/auth/strategies/jwt.strategy';
+import { CustodyWsAuthService } from '../purely-club/custody/custody-ws-auth.service';
+import { resolveCustodyMemberId } from '../shared/custody/custody-member.resolver';
+import { CustodyNativeWsSession } from './custody-native-ws-session';
 
 type RawData = string | Buffer | ArrayBuffer | Buffer[];
 
@@ -34,30 +41,8 @@ const resolveWebSocket = (connection: unknown): WebSocket => {
   return socket;
 };
 
-interface ClientMessage {
-  type: 'subscribe.custody-member' | 'unsubscribe.custody-member' | 'ping';
-  storeId?: number;
-}
-
-const send = (socket: WebSocket, message: unknown): void => {
+const send = (socket: WebSocket, message: Record<string, unknown>): void => {
   if (socket.readyState === 1) socket.send(JSON.stringify(message));
-};
-
-const parseMessage = (raw: RawData): ClientMessage | null => {
-  try {
-    const text =
-      typeof raw === 'string'
-        ? raw
-        : Array.isArray(raw)
-          ? Buffer.concat(raw).toString('utf8')
-          : raw instanceof ArrayBuffer
-            ? Buffer.from(new Uint8Array(raw)).toString('utf8')
-            : raw.toString('utf8');
-    const parsed = JSON.parse(text) as ClientMessage;
-    return parsed && typeof parsed.type === 'string' ? parsed : null;
-  } catch {
-    return null;
-  }
 };
 
 const requireStoreId = (value: unknown): number | null => {
@@ -65,24 +50,21 @@ const requireStoreId = (value: unknown): number | null => {
   return Number.isInteger(storeId) && storeId > 0 ? storeId : null;
 };
 
-/**
- * 客存 C 端原生 WebSocket 路由（微信小程序专用）。
- *
- * - token 鉴权：JWT 校验后取出 userId 与 phone
- * - `subscribe.custody-member` 带 storeId，按「门店 + 手机号」解析 memberId 入房，
- *   与 C 端客存接口同一口径（见 custody-member.resolver.ts）
- * - 推送格式 `{ type: 事件名, payload }`，与扫码点餐原生通道一致
- * - 连接关闭时注销订阅，避免连接泄漏（S15）
- *
- * 注意：@fastify/websocket 插件已由 registerScanOrderingNativeWebsocket 注册，
- * 本函数只追加路由，重复 register 会抛插件已注册错误。
- */
+/** C 端客存原生通道允许的 accountScope / audience（与 ClubJwtAuthGuard 一致） */
+const CLUB_WS_AUTH_OPTIONS = {
+  allowedScopes: ['purely_club', 'developer'] as const,
+  allowedAudiences: ['purely_club', 'developer'] as const,
+};
+
+/** 会话活性周期复核间隔：被顶下线 / 登出 / 封禁后最多 60s 内断开并退订 WS */
+const WS_SESSION_RECHECK_INTERVAL_MS = 60_000;
+
 export function registerCustodyNativeWebsocket(
   app: NestFastifyApplication,
 ): void {
   const fastify = app.getHttpAdapter().getInstance() as FastifyInstance;
   const logger = new Logger('CustodyNativeWebsocket');
-  const jwtService = app.get(JwtService);
+  const wsAuthService = app.get(CustodyWsAuthService);
   const prisma = app.get(PrismaService);
   const realtime = app.get(CustodyRealtimeService);
 
@@ -92,135 +74,102 @@ export function registerCustodyNativeWebsocket(
       token?: string;
       storeId?: string;
     };
-
-    let userId: number;
-    let phone: string;
-    try {
-      const payload = jwtService.verify<JwtPayload>(token ?? '');
-      if (!payload.sub) throw new Error('invalid token');
-      userId = payload.sub;
-      phone = payload.phone;
-    } catch {
-      send(socket, {
-        type: 'error',
-        code: 'UNAUTHORIZED',
-        message: '认证失败，请重新登录',
-      });
-      socket.close(4001, 'unauthorized');
-      return;
-    }
-
-    let unsubscribeMember: (() => void) | null = null;
-    let subscribedStoreId: number | null = null;
-
-    const subscribeMember = async (storeId: number): Promise<void> => {
-      if (subscribedStoreId === storeId && unsubscribeMember) return;
-      const memberId = await resolveCustodyMemberId(prisma, storeId, phone);
-      if (memberId === null) {
-        // 诊断：这条分支原本只回 error 帧、不打日志，而客户端又会丢弃非业务帧，
-        // 导致「订阅已发出却永远收不到推送」在全链路无痕，排查成本极高。
-        // 手机号按脱敏口径打印（只留后四位），既能与店员输入的号码比对，也不落全号到日志。
-        logger.warn(
-          `客存订阅无会员档案: userId=${userId}, storeId=${storeId}, ` +
-            `phoneIsPlaceholder=${String(phone).startsWith('club_wechat:')}, ` +
-            `phoneTail=${String(phone).slice(-4)}`,
-        );
-        send(socket, {
-          type: 'error',
-          code: 'NO_MEMBER_PROFILE',
-          message: '该门店未登记会员档案，无法接收客存通知',
-        });
-        return;
-      }
-      unsubscribeMember?.();
-      subscribedStoreId = storeId;
-      unsubscribeMember = realtime.subscribeMember(
-        memberId,
-        (event: CustodyRealtimeEvent, payload: CustodyRealtimePayload) => {
-          send(socket, { type: event, payload });
-        },
-      );
-      logger.log(
-        `客存原生 WebSocket 已订阅: userId=${userId}, storeId=${storeId}, memberId=${memberId}`,
-      );
-      send(socket, { type: 'subscribed.custody-member', storeId, memberId });
-    };
-
-    const handleMessage = async (raw: RawData): Promise<void> => {
-      const message = parseMessage(raw);
-      if (!message) {
-        send(socket, {
-          type: 'error',
-          code: 'BAD_MESSAGE',
-          message: '消息格式错误',
-        });
-        return;
-      }
-      if (message.type === 'ping') {
-        send(socket, { type: 'pong' });
-        return;
-      }
-      if (message.type === 'unsubscribe.custody-member') {
-        unsubscribeMember?.();
-        unsubscribeMember = null;
-        subscribedStoreId = null;
-        return;
-      }
-      const storeId = requireStoreId(message.storeId);
-      if (storeId === null) {
-        send(socket, {
-          type: 'error',
-          code: 'BAD_STORE_ID',
-          message: '门店编号无效',
-        });
-        return;
-      }
-      try {
-        await subscribeMember(storeId);
-      } catch (error: unknown) {
-        logger.warn(
-          `客存原生 WebSocket 订阅失败: userId=${userId}, storeId=${storeId}, error=${error instanceof Error ? error.message : String(error)}`,
-        );
-        send(socket, {
-          type: 'error',
-          code: 'SUBSCRIBE_FAILED',
-          message: '订阅客存通知失败，请稍后重试',
-        });
-      }
-    };
-
-    send(socket, { type: 'authenticated' });
-
-    const subscribeInitialStore = async (storeId: number): Promise<void> => {
-      try {
-        await subscribeMember(storeId);
-      } catch (error: unknown) {
-        logger.warn(
-          `客存原生 WebSocket 初始订阅失败: userId=${userId}, storeId=${storeId}, error=${error instanceof Error ? error.message : String(error)}`,
-        );
-        send(socket, {
-          type: 'error',
-          code: 'SUBSCRIBE_FAILED',
-          message: '订阅客存通知失败，请稍后重试',
-        });
-      }
-    };
-
-    // 页面带 storeId 打开时首帧即订阅，省掉一次往返
-    const initialStoreId = requireStoreId(storeIdQuery);
-    if (initialStoreId !== null) {
-      void subscribeInitialStore(initialStoreId);
-    }
+    const rawToken = token ?? '';
+    const earlyMessages: RawData[] = [];
+    let session: CustodyNativeWsSession | null = null;
+    let closed = false;
+    let recheckTimer: ReturnType<typeof setInterval> | null = null;
 
     const cleanup = (): void => {
-      unsubscribeMember?.();
-      unsubscribeMember = null;
-      subscribedStoreId = null;
+      if (closed) return;
+      closed = true;
+      if (recheckTimer) clearInterval(recheckTimer);
+      recheckTimer = null;
+      session?.close();
+      session = null;
+      earlyMessages.length = 0;
     };
+
     socket.on('message', (raw: RawData) => {
-      void handleMessage(raw);
+      if (closed) return;
+      if (session) {
+        session.handleRawMessage(raw);
+      } else {
+        earlyMessages.push(raw);
+      }
     });
     socket.on('close', cleanup);
     socket.on('error', cleanup);
+
+    const closeUnauthorized = (message: string): void => {
+      send(socket, { type: 'error', code: 'UNAUTHORIZED', message });
+      try {
+        socket.close(4001, 'unauthorized');
+      } finally {
+        cleanup();
+      }
+    };
+
+    void (async (): Promise<void> => {
+      try {
+        const verified = await wsAuthService.verifyToken(
+          rawToken,
+          CLUB_WS_AUTH_OPTIONS,
+        );
+        if (closed || socket.readyState !== 1) {
+          cleanup();
+          return;
+        }
+
+        session = new CustodyNativeWsSession({
+          logger,
+          send: (message) => send(socket, message),
+          resolveMemberId: (storeId) =>
+            resolveCustodyMemberId(prisma, storeId, {
+              clubUserId: verified.userId,
+              phone: verified.phone,
+            }),
+          subscribeMemberRoom: (
+            memberId: number,
+            onEvent: (
+              event: CustodyRealtimeEvent,
+              payload: CustodyRealtimePayload,
+            ) => void,
+          ) => realtime.subscribeMember(memberId, onEvent),
+        });
+
+        send(socket, { type: 'authenticated' });
+
+        // URL 带 storeId 的首帧订阅先于消息缓冲入队，同店重复订阅由状态机幂等合并并回 ACK
+        const initialStoreId = requireStoreId(storeIdQuery);
+        if (initialStoreId !== null) {
+          session.subscribe(initialStoreId);
+        }
+        for (const raw of earlyMessages) {
+          session?.handleRawMessage(raw);
+        }
+        earlyMessages.length = 0;
+
+        const recheckSession = async (): Promise<void> => {
+          try {
+            await wsAuthService.verifyToken(rawToken, CLUB_WS_AUTH_OPTIONS);
+            if (closed || socket.readyState !== 1) cleanup();
+          } catch {
+            if (!closed) closeUnauthorized('登录态已失效，请重新登录');
+          }
+        };
+        recheckTimer = setInterval(() => {
+          void recheckSession();
+        }, WS_SESSION_RECHECK_INTERVAL_MS);
+        recheckTimer.unref?.();
+      } catch (error) {
+        if (!closed) {
+          logger.warn(
+            `客存原生 WebSocket 握手鉴权拒绝: reason=${error instanceof Error ? error.message : String(error)}`,
+          );
+          closeUnauthorized('认证失败，请重新登录');
+        }
+      }
+    })();
   });
 }

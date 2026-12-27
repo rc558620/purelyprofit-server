@@ -18,10 +18,10 @@ export interface CustodyListParams {
   /** 状态筛选：all 或具体状态 */
   status: string;
   /**
-   * 到期预警筛选：true 时忽略状态条件，改取「在存且临期阈值内到期（含已到期）」。
+   * 到期预警筛选：true 时忽略状态条件，改取「在存且未过期、临期阈值内到期」。
    *
-   * 已到期存单在 DB 中仍为 stored（expired 为读取时惰性派生），
-   * 因此预警口径直接用 expireAt 上界即可覆盖「临期 + 已到期」两类。
+   * 口径与 summary.expiringCount、expiringSoon 字段一致：expireAt ∈ (now, now + N 天]，
+   * 已过期单由 expired 状态筛选单独表达，避免「预警卡片数 < 预警列表数」。
    */
   expiring: boolean;
   /** 关键字：会员姓名/手机号/商品名/存放位置 */

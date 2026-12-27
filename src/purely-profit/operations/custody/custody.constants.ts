@@ -76,7 +76,7 @@ export const CUSTODY_MAX_LIMIT = 50;
 /** 取出流水默认返回条数 */
 export const CUSTODY_PICKUP_RECORD_LIMIT = 50;
 
-/** 临期阈值（天）：到期预警口径，剩余有效期 ≤ 3 天（含已到期）即触发预警 */
+/** 临期阈值（天）：到期预警口径，未过期且剩余有效期 ≤ 3 天才触发预警（不含已到期，已到期由 expired 口径单独表达） */
 export const CUSTODY_EXPIRING_SOON_DAYS = 3;
 
 /** 存单号前缀 */

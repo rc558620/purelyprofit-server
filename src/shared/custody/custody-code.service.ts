@@ -37,6 +37,12 @@ import type {
   IssuedShortCode,
 } from './custody-code.types';
 import { ISSUE_PICKUP_CODE_REPLACING_LUA } from './custody-code.lua';
+import {
+  buildVerifyOrderTokensKey,
+  buildVerifyRevokedKey,
+  cancelPickupCodeAndTokensInRedis,
+  restoreVerifyTokenInRedis,
+} from './custody-verify-token';
 
 /** 生成指定长度的纯数字短码（门店与会员均通过数字键盘输入） */
 function generateNumericCode(length: number): string {
@@ -116,8 +122,9 @@ export class CustodyCodeService {
       .getClient()
       .eval(
         ISSUE_PICKUP_CODE_REPLACING_LUA,
-        1,
+        2,
         `${CUSTODY_PICKUP_ORDER_KEY_PREFIX}${custodyOrderId}`,
+        buildVerifyRevokedKey(custodyOrderId),
         `${CUSTODY_PICKUP_CODE_KEY_PREFIX}`,
         String(custodyOrderId),
         JSON.stringify(payload),
@@ -143,37 +150,17 @@ export class CustodyCodeService {
     );
   }
 
-  /** 取消取件码：客户主动作废尚未核销的码 */
-  async cancelPickupCode(code: string): Promise<void> {
-    await this.redisService.del(this.buildPickupKey(code));
+  /** 取消取件码：一次 Lua 原子作废绑定码、解绑并吊销该存单全部未消费 verifyToken（幂等） */
+  async cancelPickupCodeForOrder(custodyOrderId: number): Promise<void> {
+    await cancelPickupCodeAndTokensInRedis(this.redisService, custodyOrderId);
   }
 
-  /** 绑定取件码与存单：支持客户取消与覆盖签发 */
-  async bindPickupCode(
-    custodyOrderId: number,
-    issued: IssuedShortCode,
+  /** 核销事务回滚补偿恢复令牌：若存单已被会员取消则墓碑拦截不恢复 */
+  async restoreVerifyToken(
+    token: string,
+    payload: CustodyVerifyTokenPayload,
   ): Promise<void> {
-    await this.redisService.setJson(
-      `${CUSTODY_PICKUP_ORDER_KEY_PREFIX}${custodyOrderId}`,
-      issued,
-      PICKUP_CODE_TTL_SECONDS,
-    );
-  }
-
-  /** 读取存单当前取件码绑定（已过期返回 null） */
-  readPickupCodeBinding(
-    custodyOrderId: number,
-  ): Promise<IssuedShortCode | null> {
-    return this.redisService.getJson<IssuedShortCode>(
-      `${CUSTODY_PICKUP_ORDER_KEY_PREFIX}${custodyOrderId}`,
-    );
-  }
-
-  /** 解除存单取件码绑定 */
-  async unbindPickupCode(custodyOrderId: number): Promise<void> {
-    await this.redisService.del(
-      `${CUSTODY_PICKUP_ORDER_KEY_PREFIX}${custodyOrderId}`,
-    );
+    await restoreVerifyTokenInRedis(this.redisService, token, payload);
   }
 
   /** 读取核销预留令牌载荷（不消费）：先校验后四位/数量，避免输错就烧掉一次性令牌 */
@@ -336,12 +323,16 @@ export class CustodyCodeService {
   ): Promise<string> {
     const token = randomBytes(VERIFY_TOKEN_LENGTH).toString('hex');
     await this.redisService.executePipeline((pipeline) => {
+      const orderTokensKey = buildVerifyOrderTokensKey(payload.custodyOrderId);
       pipeline.set(
         `${CUSTODY_VERIFY_TOKEN_KEY_PREFIX}${token}`,
         safeJsonStringify({ ...payload, pickupCode }),
         'EX',
         VERIFY_TOKEN_TTL_SECONDS,
       );
+      // 同时登记进存单令牌集合，供会员取消取件码时批量吊销未消费令牌
+      pipeline.sadd(orderTokensKey, token);
+      pipeline.expire(orderTokensKey, VERIFY_TOKEN_TTL_SECONDS);
       pipeline.del(this.buildFailKey(storeId, lockId));
     });
     return token;

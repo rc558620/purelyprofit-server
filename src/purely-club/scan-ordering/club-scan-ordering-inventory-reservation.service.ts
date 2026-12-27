@@ -5,6 +5,7 @@ import {
 } from './club-scan-ordering.errors';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { sumCustodyFrozenQty } from '../../shared/custody/custody-frozen-stock';
 
 interface ReservationItem {
   productId: number;
@@ -52,6 +53,7 @@ function buildReservationUpdates(
   groupedItems: Map<number, ReservationItem>,
   productMap: Map<number, MenuProductStockRow>,
   inventoryMap: Map<number, number>,
+  frozenByProductId: Map<number, number>,
 ): ReservationUpdate[] {
   const updates: ReservationUpdate[] = [];
   for (const item of groupedItems.values()) {
@@ -67,7 +69,11 @@ function buildReservationUpdates(
     const baseStock = current.productId
       ? (inventoryMap.get(current.productId) ?? 0)
       : (current.stockQuantity ?? 0);
-    const availableStock = baseStock - current.reservedQuantity;
+    // 关联商品库的可用库存必须扣除客存冻结量（冻结的实物已归客户，不可再被扫码点餐卖掉）
+    const frozenQty = current.productId
+      ? (frozenByProductId.get(current.productId) ?? 0)
+      : 0;
+    const availableStock = baseStock - current.reservedQuantity - frozenQty;
     if (current.stockMode !== 'unlimited' && availableStock < item.quantity) {
       throw new ConflictException(
         clubScanOrderingError(
@@ -204,11 +210,17 @@ export class ClubScanOrderingInventoryReservationService {
     const inventoryMap = new Map(
       inventoryProducts.map((product) => [product.id, product.stock] as const),
     );
+    const frozenByProductId = await sumCustodyFrozenQty(
+      tx,
+      storeId,
+      inventoryIds,
+    );
 
     const updates = buildReservationUpdates(
       groupedItems,
       productMap,
       inventoryMap,
+      frozenByProductId,
     );
     await applyReservationUpdates(tx, storeId, updates);
   }

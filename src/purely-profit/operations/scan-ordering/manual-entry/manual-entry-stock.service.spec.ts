@@ -46,6 +46,9 @@ const buildTx = () => ({
   product: {
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   },
+  custodyOrder: {
+    groupBy: jest.fn().mockResolvedValue([]),
+  },
   $queryRaw: jest.fn().mockResolvedValue([]),
 });
 
@@ -179,6 +182,28 @@ describe('ManualEntryStockService.reserveStock', () => {
 
     await expect(
       service.reserveStock(tx as never, 11, [buildItem()]),
+    ).rejects.toThrow('库存不足');
+    expect(tx.scanOrderingMenuProduct.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('录入订单关联商品库有客存冻结量时须扣除冻结量（10 − 0 − 9 = 可用 1，不足 2 拒绝）', async () => {
+    const tx = buildTx();
+    tx.scanOrderingMenuProduct.findFirst.mockResolvedValue({
+      id: 201,
+      name: '白酒',
+      stockMode: 'unlimited',
+      stockQuantity: null,
+      reservedQuantity: 0,
+      version: 4,
+      productId: 901,
+    });
+    tx.$queryRaw.mockResolvedValue([{ id: 901, stock: 10 }]);
+    tx.custodyOrder.groupBy.mockResolvedValue([
+      { productId: 901, _sum: { remainingQty: 9 } },
+    ]);
+
+    await expect(
+      service.reserveStock(tx as never, 11, [buildItem({ quantity: 2 })]),
     ).rejects.toThrow('库存不足');
     expect(tx.scanOrderingMenuProduct.updateMany).not.toHaveBeenCalled();
   });

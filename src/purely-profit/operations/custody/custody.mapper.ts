@@ -5,7 +5,6 @@ import type {
   CustodySetting,
   Prisma,
 } from '@prisma/client';
-import { maskPhone } from '../../marketing/marketing.utils';
 import { CUSTODY_DEFAULT_UNIT_OPTIONS } from './custody.constants';
 import {
   isExpiringSoon,
@@ -125,6 +124,18 @@ export function mapCustodySettings(
   };
 }
 
+/**
+ * 核销预览电话：按产品要求展示完整 11 位手机号（不隐藏后四位）。
+ *
+ * 注意：后四位核验仍由后端 confirmPickup 独立强校验；预览同屏展示完整号码会降低该验证因子的
+ * 防冒领强度，属已确认的产品取舍。字段名沿用 phoneMasked，避免变更前端契约。
+ * 非真实 11 位手机号的占位串仍回退星号，避免脏快照原文泄露到页面。
+ */
+const normalizeCustodyVerifyPhone = (phone: string | null): string => {
+  const normalized = (phone ?? '').trim();
+  return /^1\d{10}$/.test(normalized) ? normalized : '********';
+};
+
 /** 存单 + 核销令牌 → 核销预览 DTO */
 export function mapVerifyPreview(
   record: CustodyOrder,
@@ -134,7 +145,7 @@ export function mapVerifyPreview(
     id: String(record.id),
     orderNo: record.orderNo,
     memberName: record.memberNameSnapshot ?? '',
-    phoneMasked: maskPhone(record.memberPhoneSnapshot ?? ''),
+    phoneMasked: normalizeCustodyVerifyPhone(record.memberPhoneSnapshot),
     productName: record.productName,
     specName: record.specName ?? '',
     unit: record.unit,

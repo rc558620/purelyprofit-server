@@ -41,7 +41,7 @@ model CustodyOrder {
   /// 到期时间：null 表示长期有效
   expireAt              DateTime?        @map("expire_at")
   status                CustodyStatus    @default(draft) @map("status")
-  /// 来源销售单：stock_mode=sold 时必填，证明已收款
+  /// 来源销售单：选填收款凭证（兼容自由录入），传入时后端强制校验属于本店且未退款
   sourceOrderId         Int?             @map("source_order_id")
   /// 存入经手店员（含姓名快照）
   createdByStaffId      Int?             @map("created_by_staff_id")

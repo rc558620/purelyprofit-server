@@ -2,6 +2,7 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { resolveCustodyAvailableStock } from '../../../shared/custody/custody-frozen-stock';
+import { resolveMenuReservedQtyMap } from '../../goods/inventory/inventory-stock.query';
 import {
   CUSTODY_FROZEN_PRODUCT_REQUIRED_MESSAGE,
   CUSTODY_PRODUCT_NOT_FOUND_MESSAGE,
@@ -11,7 +12,8 @@ import {
 export type CustodyStockGuardClient = Pick<
   Prisma.TransactionClient,
   'custodyOrder' | 'product' | '$queryRaw'
->;
+> &
+  Partial<Pick<Prisma.TransactionClient, 'scanOrderingMenuProduct'>>;
 
 /** 参与冻结校验的最小入参：建单入参与已落库的存单都能满足 */
 export interface CustodyFrozenStockScope {
@@ -98,15 +100,23 @@ export async function ensureCustodyFrozenStockAvailable(
     throw new NotFoundException(CUSTODY_PRODUCT_NOT_FOUND_MESSAGE);
   }
 
-  const available = await resolveCustodyAvailableStock(
-    client,
-    input.storeId,
-    productId,
-    product.stock,
-  );
+  // 可用库存必须同时扣除扫码点餐未接单预留（与普通销售扣减公式一致，且此时已持有商品行排他锁）
+  const [custodyAvailable, reservedMap] = await Promise.all([
+    resolveCustodyAvailableStock(
+      client,
+      input.storeId,
+      productId,
+      product.stock,
+    ),
+    resolveMenuReservedQtyMap(client, input.storeId, [productId]),
+  ]);
+  const reservedQty = reservedMap.get(productId) ?? 0;
+  const available = Math.max(0, custodyAvailable - reservedQty);
   if (available < input.totalQty) {
+    const reservedNote =
+      reservedQty > 0 ? `（已扣除扫码点餐预留 ${reservedQty}）` : '';
     throw new BadRequestException(
-      `商品【${product.name}】可用库存不足，当前可用 ${available}，无法按冻结库存口径寄存 ${input.totalQty}`,
+      `商品【${product.name}】可用库存不足，当前可用 ${available}${reservedNote}，无法按冻结库存口径寄存 ${input.totalQty}`,
     );
   }
   return { physicalStock: product.stock };

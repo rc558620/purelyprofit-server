@@ -1,4 +1,8 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
@@ -31,6 +35,7 @@ describe('ClubScanOrderingSessionService - createOrRestoreSession', () => {
 
   const qrTokenService = {
     consumeScanToken: jest.fn(),
+    resolveVerifiedTableContext: jest.fn(),
   };
 
   const storeAccessService = {
@@ -165,6 +170,68 @@ describe('ClubScanOrderingSessionService - createOrRestoreSession', () => {
       service.createOrRestoreSession(user, { scanToken: 'scan-token' }),
     ).rejects.toThrow(ConflictException);
 
+    expect(prismaService.scanOrderingSession.create).not.toHaveBeenCalled();
+  });
+
+  it('qrToken 直传一步建会话：不消费 scanToken、不二次查桌台，返回体附带门店业态与护理档案档位', async () => {
+    qrTokenService.resolveVerifiedTableContext.mockResolvedValue({
+      storeId: 100,
+      tableId: 1,
+      store: { id: 100, businessMode: 'catering', memberCareEnabled: true },
+      table: {
+        id: 1,
+        tableCode: 'T001',
+        name: '1号桌',
+        capacity: 4,
+        status: 'available',
+        area: { name: '大厅' },
+      },
+    });
+    prismaService.scanOrderingSession.updateMany.mockResolvedValue({
+      count: 0,
+    });
+    prismaService.scanOrderingSession.findFirst.mockResolvedValue(null);
+    prismaService.scanOrderingSession.create.mockResolvedValue({
+      id: 296,
+      guestCount: 2,
+      status: 'active',
+      expiresAt: new Date(),
+      diningRoundId: '7f1c2f52-7a1f-4a1e-9f2a-3f0a1b2c3d4e',
+    });
+    storeAccessService.ensureStoreMembership.mockResolvedValue({
+      isNewMember: false,
+    });
+
+    const result = await service.createOrRestoreSession(user, {
+      qrToken: 'direct-table-token',
+      guestCount: 2,
+    });
+
+    expect(qrTokenService.resolveVerifiedTableContext).toHaveBeenCalledWith(
+      'direct-table-token',
+    );
+    expect(qrTokenService.consumeScanToken).not.toHaveBeenCalled();
+    expect(prismaService.scanOrderingTable.findFirst).not.toHaveBeenCalled();
+    expect(storeAccessService.ensureStoreMembership).toHaveBeenCalledWith(
+      user,
+      100,
+    );
+    expect(currentStoreContextService.ensureCurrentStore).toHaveBeenCalledWith(
+      user,
+      100,
+    );
+    expect(result).toMatchObject({
+      id: 296,
+      guestCount: 2,
+      store: { id: 100, businessMode: 'catering', memberCareEnabled: true },
+      table: { id: 1, areaName: '大厅' },
+    });
+  });
+
+  it('scanToken 与 qrToken 均未传时抛参数异常（绕过 DTO 管道的服务层兜底）', async () => {
+    await expect(service.createOrRestoreSession(user, {})).rejects.toThrow(
+      BadRequestException,
+    );
     expect(prismaService.scanOrderingSession.create).not.toHaveBeenCalled();
   });
 });

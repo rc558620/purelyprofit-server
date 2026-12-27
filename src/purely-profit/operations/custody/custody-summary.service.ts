@@ -6,6 +6,12 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CustodyCodeService } from '../../../shared/custody/custody-code.service';
+import {
+  getShanghaiMonth,
+  getShanghaiMonthStartMs,
+  getShanghaiMonthStartMsForYearMonth,
+  getShanghaiYear,
+} from '../../../shared/shanghai-time.utils';
 import { CUSTODY_EXPIRING_SOON_DAYS } from './custody.constants';
 import type { CustodyStatsDto } from './dto/custody-response.dto';
 
@@ -195,21 +201,22 @@ export class CustodySummaryService {
     };
   }
 
-  /** 自然月起始时间（UTC） */
+  /** 上海时区（UTC+8）当月 1 日 00:00 对应的 UTC 瞬时：与业务统计日/月口径一致 */
   private buildMonthStart(now: Date): Date {
-    return new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0),
-    );
+    return new Date(getShanghaiMonthStartMs(now.getTime()));
   }
 
   /**
-   * 下个自然月的起始时间（UTC）：monthPickupCount 的统计区间在这个时刻整体平移。
+   * 上海时区下个自然月 1 日 00:00 对应的 UTC 瞬时：monthPickupCount 的统计区间在这个时刻整体平移。
    *
-   * Date.UTC 会自行处理月份溢出（12 月 → 次年 1 月），无需额外归一。
+   * 底层 Date.UTC 会自行处理月份溢出（monthIndex=12 → 次年 1 月），无需额外归一。
    */
   private buildNextMonthStart(now: Date): Date {
     return new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0, 0),
+      getShanghaiMonthStartMsForYearMonth(
+        getShanghaiYear(now.getTime()),
+        getShanghaiMonth(now.getTime()) + 1,
+      ),
     );
   }
 }

@@ -14,6 +14,7 @@ import { ClubCustodyService } from './club-custody.service';
 import { ClubCustodyWriteService } from './club-custody-write.service';
 import { CustodyGateway } from './custody.gateway';
 import { CustodyRealtimeService } from './custody-realtime.service';
+import { CustodyWsAuthService } from './custody-ws-auth.service';
 
 @Module({
   imports: [
@@ -31,7 +32,8 @@ import { CustodyRealtimeService } from './custody-realtime.service';
     ClubCustodyService,
     CustodyRealtimeService,
     CustodyGateway,
+    CustodyWsAuthService,
   ],
-  exports: [ClubCustodyService, CustodyRealtimeService],
+  exports: [ClubCustodyService, CustodyRealtimeService, CustodyWsAuthService],
 })
 export class ClubCustodyModule {}

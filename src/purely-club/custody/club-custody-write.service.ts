@@ -43,17 +43,7 @@ export class ClubCustodyWriteService {
     private readonly realtimeService: CustodyRealtimeService,
   ) {}
 
-  /**
-   * 确认存入：条件流转 draft → stored。
-   *
-   * 授权口径与 rejectStore 完全一致：存单归属本人 + 仍是草稿，
-   * 由 findOwnDraftOrder 的 memberId 条件保证，不依赖任何一次性凭证。
-   *
-   * 早期版本靠店员口述的 6 位确认码授权，但该码只有 5 分钟有效期，
-   * 而待确认存单会一直留在「待确认」列表里——会员面前永远躺着一个必然 400 的动作。
-   * 去掉码之后，会员端拿得到 orderId 的路径只有「我的客存 → 待确认」，
-   * 归属校验已足以防止他人代确认。
-   */
+  /** 确认存入：条件流转 draft → stored（授权由 findOwnDraftOrder 归属校验保证） */
   async confirmStore(
     context: ClubCurrentContext,
     orderId: number,
@@ -66,10 +56,7 @@ export class ClubCustodyWriteService {
     );
 
     const now = new Date();
-    /*
-     * 到期边界：草稿可能放置很久，超过有效期后再确认会出现
-     * 「确认成功但立刻显示已过期、无法取出」的死单，必须在此拦下。
-     */
+    // 到期边界：超过有效期不可确认成「确认即过期」的死单
     if (order.expireAt && order.expireAt.getTime() <= now.getTime()) {
       throw new ConflictException(
         clubCustodyError(
@@ -79,12 +66,7 @@ export class ClubCustodyWriteService {
       );
     }
 
-    /*
-     * 冻结口径下必须在此复核可用库存：draft 不占用冻结额度（未确认不算真的存进来），
-     * 真正占用发生在这一刻。校验与状态流转放进同一事务并锁住商品行，
-     * 否则多张待确认存单各自通过校验、被会员逐个确认后冻结量会超过物理库存。
-     */
-    // 在条件里直接收窄 productId，事务内两处（校验与台账）都能拿到非空类型
+    // 冻结口径在确认这一刻才占用额度：同事务锁商品行复核可用库存，避免多草稿并发超额冻结
     const frozenScope =
       order.stockMode === 'frozen' && order.productId !== null
         ? {
@@ -94,10 +76,7 @@ export class ClubCustodyWriteService {
             totalQty: order.remainingQty,
           }
         : null;
-    /*
-     * 历史草稿可能是在「冻结必须关联商品」收紧之前创建的（frozen + 无 productId），
-     * 这类单无法真正占用库存；确认时降级为不占库存口径，避免列表继续显示为冻结。
-     */
+    // 历史「frozen 但无 productId」假冻结草稿无法占库存，确认时降级为 sold
     const downgradeFrozenWithoutProduct =
       order.stockMode === 'frozen' && order.productId === null;
     await this.prisma.$transaction(async (tx) => {
@@ -111,6 +90,7 @@ export class ClubCustodyWriteService {
           storeId: context.store.id,
           deletedAt: null,
           status: 'draft',
+          OR: [{ expireAt: null }, { expireAt: { gt: now } }],
         },
         data: {
           status: 'stored',
@@ -145,23 +125,12 @@ export class ClubCustodyWriteService {
       }
     });
 
-    /*
-     * 会员确认会让「待确认」减少、「在存」增加：
-     * 会员汇总缓存与门店缓存都要失效，否则小程序徽标停在旧值。
-     * 事务已提交，缓存失效失败不能反向判为「确认失败」。
-     */
-    try {
-      await this.custodyCodeService.invalidateAfterWrite({
-        storeId: context.store.id,
-        memberId,
-      });
-    } catch (error) {
-      this.logger.error(
-        `[club-custody] 确认后缓存失效失败 storeId=${context.store.id} orderId=${orderId}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
+    await this.runSafeInvalidateAfterWrite(
+      context.store.id,
+      memberId,
+      orderId,
+      '确认',
+    );
     this.logClubWrite('confirm', context, orderId, {
       orderNo: order.orderNo,
       before: { status: order.status },
@@ -227,11 +196,13 @@ export class ClubCustodyWriteService {
       );
     }
 
-    // 拒绝会软删草稿：会员侧「待确认」徽标必须同步减少
-    await this.custodyCodeService.invalidateAfterWrite({
-      storeId: context.store.id,
+    // 拒绝会软删草稿：会员侧「待确认」徽标必须同步减少；事务已提交，缓存失败不能反向判拒绝失败
+    await this.runSafeInvalidateAfterWrite(
+      context.store.id,
       memberId,
-    });
+      orderId,
+      '拒绝',
+    );
     this.logClubWrite('reject', context, orderId, { orderNo: order.orderNo });
     this.realtimeService.publishStoreRejected(context.store.id, {
       custodyOrderId: orderId,
@@ -329,15 +300,31 @@ export class ClubCustodyWriteService {
       );
     }
 
-    const binding =
-      await this.custodyCodeService.readPickupCodeBinding(orderId);
-    if (binding) {
-      await this.custodyCodeService.cancelPickupCode(binding.code);
-    }
-    await this.custodyCodeService.unbindPickupCode(orderId);
+    // 原子作废码 + 解绑 + 吊销本单未消费 verifyToken，避免取消后 300s 内仍可凭旧令牌核销
+    await this.custodyCodeService.cancelPickupCodeForOrder(orderId);
     this.logClubWrite('pickup-cancel', context, orderId, {});
 
     return { success: true };
+  }
+
+  private async runSafeInvalidateAfterWrite(
+    storeId: number,
+    memberId: number,
+    orderId: number,
+    actionLabel: string,
+  ): Promise<void> {
+    try {
+      await this.custodyCodeService.invalidateAfterWrite({
+        storeId,
+        memberId,
+      });
+    } catch (error) {
+      this.logger.error(
+        `[club-custody] ${actionLabel}后缓存失效失败 storeId=${storeId} orderId=${orderId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   /** 会员身份缺失时的统一处理 */
