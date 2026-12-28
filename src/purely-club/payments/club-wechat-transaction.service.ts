@@ -183,8 +183,8 @@ export class ClubWechatTransactionService {
       return 'paid';
     }
 
-    // 微信侧根本没有这笔单（未下单成功 / 已被微信回收），等价于「不可支付」
-    if (result.code === 'ORDER_NOT_EXIST') {
+    // 微信侧不存在或已关闭（前次关单成功但本地失败后的重试），均等价于「不可支付」
+    if (result.code === 'ORDER_NOT_EXIST' || result.code === 'ORDER_CLOSED') {
       return 'closed';
     }
 

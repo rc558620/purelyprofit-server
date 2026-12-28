@@ -110,8 +110,11 @@ const linkSettlementMarketingConsumption = async (
     transaction,
     {
       storeId: params.session.storeId,
+      customerId: prepared.checkoutAssets.customerId,
       guestName: latestSession.guestName,
       guestPhone: latestSession.guestPhone,
+      balancePaidYuan:
+        prepared.checkoutAssets.balanceDeductionMoney.toOutputYuan(),
       // be-06：会员消费额不能被卡抵扣抹掉（卡是权益核销不是折价）
       totalRevenueYuan: freshSettlement.consumptionRevenue,
       paymentMethod: params.paymentMethod,

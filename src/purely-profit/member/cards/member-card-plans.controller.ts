@@ -2,7 +2,10 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseIntPipe,
   Patch,
@@ -13,6 +16,7 @@ import {
 import {
   ApiBearerAuth,
   ApiCreatedResponse,
+  ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
@@ -111,5 +115,21 @@ export class MemberCardPlansController {
     @Body() dto: ToggleMemberCardPlanDto,
   ): Promise<MemberCardPlanDto> {
     return this.memberCardPlansService.togglePlan(user, id, dto);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('member-card:manage')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary: '删除会员卡模板（软删除）',
+    description:
+      '删除后不再对外售卖；已售出的持卡仍可正常使用与核销，历史订单保留；存在待支付/支付确认中订单时拒绝删除',
+  })
+  @ApiNoContentResponse()
+  deletePlan(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseIntPipe) id: number,
+  ): Promise<void> {
+    return this.memberCardPlansService.deletePlan(user, id);
   }
 }

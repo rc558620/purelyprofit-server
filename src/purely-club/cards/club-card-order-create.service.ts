@@ -36,7 +36,7 @@ import {
   CLUB_CARD_PURCHASE_LIMIT_MESSAGE_PREFIX,
   buildCardBalanceInsufficientMessage,
 } from './club-cards.constants';
-import { toOrderView } from './club-cards.mapper';
+import { settleCreatedCardOrderNow } from './club-card-immediate-settlement.helper';
 import type {
   ClubCardPaymentMethod,
   ClubMemberCardOrderView,
@@ -51,6 +51,8 @@ interface ClubCardOrderDraft {
   customer: ClubCardCustomerSnapshot;
   paymentMethod: ClubCardPaymentMethod;
   orderNo: string;
+  /** 本地待支付截止时间，同时传给微信 time_expire 并落库，保证两侧窗口一致 */
+  expiresAt: Date;
   /** 门店处于手动确认支付模式：不调微信预下单 */
   skipWechatPrepay: boolean;
 }
@@ -145,6 +147,9 @@ export class ClubCardOrderCreateService {
       customer,
       paymentMethod,
       orderNo: buildCardOrderNo(Date.now()),
+      expiresAt: new Date(
+        Date.now() + CLUB_CARD_PAY_WINDOW_MINUTES * 60 * 1000,
+      ),
       skipWechatPrepay,
     };
   }
@@ -211,6 +216,7 @@ export class ClubCardOrderCreateService {
       description: `购买${plan.name}`,
       amountFen: plan.price,
       openid,
+      timeExpire: draft.expiresAt,
     });
   }
 
@@ -238,27 +244,20 @@ export class ClubCardOrderCreateService {
         customerPhone: customer.guestPhone,
         clubUserId: currentContext.user.id,
         paymentChannel: paymentMethod,
-        expiresAt: new Date(
-          Date.now() + CLUB_CARD_PAY_WINDOW_MINUTES * 60 * 1000,
-        ),
+        expiresAt: draft.expiresAt,
       },
     });
 
-    // 零元卡与余额支付都不经过微信收银台，需要在本次请求内直接落账发卡
-    const immediate = await this.immediateSettlementService.settle(
-      created,
-      plan.price,
+    // 零元卡与余额支付都不经过微信收银台，需要在本次请求内直接落账发卡；
+    // 建单与落账分事务的补偿与视图降级收敛在独立 helper 中。
+    return settleCreatedCardOrderNow({
+      prisma: this.prisma,
+      readerService: this.readerService,
+      immediateSettlementService: this.immediateSettlementService,
+      order: created,
+      priceFen: plan.price,
       paymentMethod,
-    );
-    if (!immediate) {
-      return toOrderView({ order: created, cardId: null, paymentParams });
-    }
-
-    const paidOrder = await this.readerService.reloadOrder(created.id);
-    return toOrderView({
-      order: paidOrder,
-      cardId: immediate.cardId === null ? null : String(immediate.cardId),
-      cardAggregate: await this.readerService.findCardAggregate(created.id),
+      paymentParams,
     });
   }
 
@@ -349,7 +348,7 @@ export class ClubCardOrderCreateService {
     customer: ClubCardCustomerSnapshot,
     paymentMethod: ClubCardPaymentMethod,
   ): Promise<void> {
-    // 每人限购：以「已持有的未退款卡数」为准。
+    // 每人限购：以「已持有未退款、未作废卡数」为准（与落账事务复核同口径）。
     // 不含未支付订单——用户在支付页反复取消不应被自己的废单拦住。
     if (plan.purchaseLimit !== null) {
       const owned = await this.contextService.countOwnedCards(this.prisma, {

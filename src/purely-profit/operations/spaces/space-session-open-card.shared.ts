@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import {
   assertMemberCardUsable,
@@ -52,6 +52,19 @@ export const resolveOpenSessionMemberCardSnapshot = async (
 
   // 先锁卡行再校验：作废卡（voided）与开台必须互斥，时长卡也必须被拦住
   await lockMemberCardRow(transaction, activeCardId, space.storeId);
+
+  // 卡级活动占用校验：一张卡同一时刻至多绑定一个未结账场次。
+  // 必须在持锁后查询——否则并发的另一台位开台可能在本校验通过后插入新场次；
+  // 时长卡不扣次不改卡状态，仅靠卡行锁串行化无法阻止「1 张卡同时开 N 个台位」。
+  const occupiedSession = await transaction.spaceSession.findFirst({
+    where: { activeCardId, status: 'active' },
+    select: { id: true },
+  });
+  if (occupiedSession) {
+    throw new ConflictException(
+      '该会员卡正在其他未结账的空间场次使用，请先结账后再开台',
+    );
+  }
 
   return assertMemberCardUsable(transaction, {
     storeId: space.storeId,

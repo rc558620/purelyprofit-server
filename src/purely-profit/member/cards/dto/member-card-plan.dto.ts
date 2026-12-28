@@ -21,9 +21,10 @@ import {
 import {
   transformNullableInt,
   transformNullableYuan,
+  transformOptionalStrictInt,
+  transformRawBoolean,
   trimString,
 } from '../../../marketing/dto/marketing-product-transforms';
-import { transformOptionalInt } from '../../../stores/dto/store-response.dto';
 import {
   MEMBER_CARD_KIND_VALUES,
   MEMBER_CARD_PLAN_NAME_MAX_LENGTH,
@@ -60,12 +61,15 @@ export class CreateMemberCardPlanDto {
   @IsIn(MEMBER_CARD_KIND_VALUES, { message: '卡类型不合法' })
   kind: MemberCardKindValue;
 
-  @ApiProperty({ example: 1999, description: '售价，单位：元' })
+  @ApiProperty({
+    example: 1999,
+    description: '售价，单位：元，最多两位小数且不低于 0.01 元',
+  })
   @IsNumber(
-    { allowNaN: false, allowInfinity: false },
-    { message: '售价必须是数字' },
+    { allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 },
+    { message: '售价必须是最多两位小数的数字' },
   )
-  @IsPositive({ message: '售价必须大于 0' })
+  @Min(0.01, { message: '售价最低为 0.01 元' })
   @Max(MEMBER_CARD_PLAN_PRICE_MAX, {
     message: `售价不能超过 ${MEMBER_CARD_PLAN_PRICE_MAX} 元`,
   })
@@ -115,7 +119,7 @@ export class CreateMemberCardPlanDto {
 
   @ApiPropertyOptional({ example: 1, description: '一次开台扣减次数，默认 1' })
   @IsOptional()
-  @Transform(transformOptionalInt)
+  @Transform(transformOptionalStrictInt)
   @IsInt({ message: '单次扣减次数必须是整数' })
   @Min(1, { message: '单次扣减次数必须大于 0' })
   @Max(MEMBER_CARD_PLAN_TIMES_MAX, {
@@ -124,9 +128,10 @@ export class CreateMemberCardPlanDto {
   perUseTimes?: number;
 
   @ApiPropertyOptional({
-    example: ['billiards'],
+    example: ['3'],
     type: [String],
-    description: '可用空间类型编码；不传或空数组表示不限',
+    description:
+      '可用空间类型（空间类型 ID 字符串或名称）；不传或空数组表示不限',
   })
   @IsOptional()
   @IsArray({ message: '可用空间类型必须是数组' })
@@ -158,7 +163,7 @@ export class CreateMemberCardPlanDto {
     description: '单次开台最多人数，不传表示不限',
   })
   @IsOptional()
-  @Transform(transformOptionalInt)
+  @Transform(transformOptionalStrictInt)
   @IsInt({ message: '单次最多人数必须是整数' })
   @Min(1, { message: '单次最多人数必须大于 0' })
   @Max(MEMBER_CARD_PLAN_TIMES_MAX, {
@@ -171,7 +176,7 @@ export class CreateMemberCardPlanDto {
     description: '每人限购张数，不传表示不限',
   })
   @IsOptional()
-  @Transform(transformOptionalInt)
+  @Transform(transformOptionalStrictInt)
   @IsInt({ message: '每人限购张数必须是整数' })
   @Min(1, { message: '每人限购张数必须大于 0' })
   @Max(MEMBER_CARD_PLAN_TIMES_MAX, {
@@ -181,6 +186,7 @@ export class CreateMemberCardPlanDto {
 
   @ApiPropertyOptional({ example: true, description: '是否上架，默认 true' })
   @IsOptional()
+  @Transform(transformRawBoolean)
   @IsBoolean({ message: '上架状态必须是布尔值' })
   isActive?: boolean;
 }
@@ -205,17 +211,20 @@ export class UpdateMemberCardPlanDto {
     enum: MEMBER_CARD_KIND_VALUES,
     description: '卡类型：切换为 times 时必须同时提供总次数',
   })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsIn(MEMBER_CARD_KIND_VALUES, { message: '卡类型不合法' })
   kind?: MemberCardKindValue;
 
-  @ApiPropertyOptional({ example: 1999, description: '售价，单位：元' })
-  @IsOptional()
+  @ApiPropertyOptional({
+    example: 1999,
+    description: '售价，单位：元，最多两位小数且不低于 0.01 元',
+  })
+  @ValidateIf((_, value) => value !== undefined)
   @IsNumber(
-    { allowNaN: false, allowInfinity: false },
-    { message: '售价必须是数字' },
+    { allowNaN: false, allowInfinity: false, maxDecimalPlaces: 2 },
+    { message: '售价必须是最多两位小数的数字' },
   )
-  @IsPositive({ message: '售价必须大于 0' })
+  @Min(0.01, { message: '售价最低为 0.01 元' })
   @Max(MEMBER_CARD_PLAN_PRICE_MAX, {
     message: `售价不能超过 ${MEMBER_CARD_PLAN_PRICE_MAX} 元`,
   })
@@ -239,7 +248,7 @@ export class UpdateMemberCardPlanDto {
   originalPrice?: number | null;
 
   @ApiPropertyOptional({ example: 365, description: '有效天数' })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsInt({ message: '有效天数必须是整数' })
   @Min(1, { message: '有效天数必须大于 0' })
   @Max(MEMBER_CARD_PLAN_VALID_DAYS_MAX, {
@@ -263,7 +272,7 @@ export class UpdateMemberCardPlanDto {
 
   @ApiPropertyOptional({ example: 1, description: '一次开台扣减次数' })
   @IsOptional()
-  @Transform(transformOptionalInt)
+  @Transform(transformOptionalStrictInt)
   @IsInt({ message: '单次扣减次数必须是整数' })
   @Min(1, { message: '单次扣减次数必须大于 0' })
   @Max(MEMBER_CARD_PLAN_TIMES_MAX, {
@@ -272,11 +281,11 @@ export class UpdateMemberCardPlanDto {
   perUseTimes?: number;
 
   @ApiPropertyOptional({
-    example: ['billiards'],
+    example: ['3'],
     type: [String],
-    description: '可用空间类型编码；空数组表示不限',
+    description: '可用空间类型（空间类型 ID 字符串或名称）；空数组表示不限',
   })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsArray({ message: '可用空间类型必须是数组' })
   @ArrayMaxSize(MEMBER_CARD_PLAN_SPACE_TYPES_MAX, {
     message: `可用空间类型最多 ${MEMBER_CARD_PLAN_SPACE_TYPES_MAX} 项`,
@@ -293,7 +302,7 @@ export class UpdateMemberCardPlanDto {
     type: [Number],
     description: '可用星期（1-7）；空数组表示不限',
   })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsArray({ message: '可用星期必须是数组' })
   @ArrayMaxSize(7, { message: '可用星期最多 7 项' })
   @IsInt({ each: true, message: '可用星期必须是整数' })
@@ -330,7 +339,8 @@ export class UpdateMemberCardPlanDto {
   purchaseLimit?: number | null;
 
   @ApiPropertyOptional({ example: false, description: '是否上架' })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(transformRawBoolean)
   @IsBoolean({ message: '上架状态必须是布尔值' })
   isActive?: boolean;
 }

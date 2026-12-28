@@ -113,6 +113,11 @@ export interface CheckoutSettlementPlanParams {
   settlements: CheckoutSettlementInput[];
   /** 会话会员可用储值余额（分）；null = 未识别会员，余额抵扣一律拒绝 */
   customerBalanceCents: number | null;
+  /**
+   * 开台已绑卡（纯消费免台位费）时置 true：卡只按开台预扣确认核销次数，
+   * 不按 `time_fee` 金额重复抵扣（否则 timeCost=0 会让 member_card 传参必 400，且不能拿卡抵商品费）。
+   */
+  memberCardTimeFeeExempt?: boolean;
 }
 
 export interface CheckoutSettlementPlan {
@@ -167,10 +172,9 @@ export const planCheckoutSettlements = (
 ): CheckoutSettlementPlan => {
   const basePayableMoney = Money.max(params.basePayableMoney, Money.zero());
 
-  const cardRequested = findCheckoutSettlementMoney(
-    params.settlements,
-    'member_card',
-  );
+  const cardRequested = params.memberCardTimeFeeExempt
+    ? Money.zero()
+    : findCheckoutSettlementMoney(params.settlements, 'member_card');
   const cardCapMoney = Money.min(params.timeCostMoney, basePayableMoney);
   assertWithinCap(cardRequested, cardCapMoney, '会员卡抵扣', '本次台位费');
   const remainingAfterCard =

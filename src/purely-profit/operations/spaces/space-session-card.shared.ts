@@ -15,6 +15,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { getShanghaiWeekday } from '../../../shared/shanghai-time.utils';
 
 /** 开台会员卡校验入参 */
 export interface MemberCardOpenCheckParams {
@@ -79,10 +80,10 @@ export const MEMBER_CARD_STATUS_REASONS: Record<string, string> = {
   voided: '该会员卡已作废，无法使用',
 };
 
-/** ISO 星期（周一=1 … 周日=7），与 card plan 的 usableWeekdays 口径一致 */
+/** ISO 星期（周一=1 … 周日=7），按上海时区计算，与 card plan 的 usableWeekdays 口径一致 */
 const resolveIsoWeekday = (date: Date): number => {
-  const day = date.getDay();
-  return day === 0 ? 7 : day;
+  const weekday = getShanghaiWeekday(date.getTime());
+  return weekday === 0 ? 7 : weekday;
 };
 
 /**
@@ -95,7 +96,10 @@ export const resolvePerUseTimes = (perUseTimes: number | null): number =>
     : 1;
 
 /** 星期限制校验：空数组表示不限 */
-const assertWeekdayAllowed = (usableWeekdays: number[], now: Date): void => {
+export const assertWeekdayAllowed = (
+  usableWeekdays: number[],
+  now: Date,
+): void => {
   if (usableWeekdays.length === 0) {
     return;
   }
@@ -105,7 +109,7 @@ const assertWeekdayAllowed = (usableWeekdays: number[], now: Date): void => {
 };
 
 /** 人数限制校验：maxGuestPerUse 为 null 表示不限 */
-const assertGuestCountAllowed = (
+export const assertGuestCountAllowed = (
   maxGuestPerUse: number | null,
   guestCount: number | undefined,
 ): void => {
@@ -125,7 +129,7 @@ const assertGuestCountAllowed = (
  * 模板侧入参为「空间类型编码」，但 space_types 表当前只有 id 与 name 两列（无编码列），
  * 因此兼容两种历史写法：类型 ID 字符串、类型名称（大小写不敏感）。
  */
-const assertSpaceTypeAllowed = (
+export const assertSpaceTypeAllowed = (
   usableSpaceTypes: string[],
   spaceTypeId: number,
   spaceTypeName: string,

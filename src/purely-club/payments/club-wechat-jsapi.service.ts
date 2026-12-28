@@ -40,6 +40,13 @@ import {
 const STORE_JSAPI_ORDER_PATH = '/v3/pay/transactions/jsapi';
 /** JSAPI 下单路径：服务商模式 */
 const PARTNER_JSAPI_ORDER_PATH = '/v3/pay/partner/transactions/jsapi';
+/** 上海时区偏移（毫秒），用于输出不依赖进程 TZ 的 +08:00 时间 */
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60_000;
+
+/** 格式化为微信下单要求的秒级 RFC3339 时间（yyyy-MM-DDTHH:mm:ss+08:00） */
+export function formatWechatTimeExpire(date: Date): string {
+  return `${new Date(date.getTime() + SHANGHAI_OFFSET_MS).toISOString().slice(0, 19)}+08:00`;
+}
 
 export interface WechatJsapiOrderRequest {
   storeId: number;
@@ -47,6 +54,11 @@ export interface WechatJsapiOrderRequest {
   description: string;
   amountFen: number;
   openid: string;
+  /**
+   * 微信支付结束时间（对应下单 `time_expire`）。建议传入本地订单 expiresAt，
+   * 避免本地已过期而微信侧预下单仍可支付；不传时保持微信默认有效期。
+   */
+  timeExpire?: Date;
   /**
    * 同一请求内已经解析好的收款身份（缺配前置校验刚解析出来的那一份）。
    *
@@ -119,6 +131,7 @@ export class ClubWechatJsapiService {
         description: params.description,
         amountFen: params.amountFen,
         openid: params.openid,
+        timeExpire: params.timeExpire,
       }),
     ]);
 
@@ -136,6 +149,7 @@ export class ClubWechatJsapiService {
     description: string;
     amountFen: number;
     openid: string;
+    timeExpire?: Date;
   }): Promise<string> {
     const urlPath =
       opts.target.mode === 'partner'
@@ -201,11 +215,15 @@ export class ClubWechatJsapiService {
     description: string;
     amountFen: number;
     openid: string;
+    timeExpire?: Date;
   }): string {
     const common = {
       description: opts.description,
       out_trade_no: opts.orderNo,
       notify_url: opts.target.notifyUrl,
+      ...(opts.timeExpire
+        ? { time_expire: formatWechatTimeExpire(opts.timeExpire) }
+        : {}),
       amount: { total: opts.amountFen, currency: 'CNY' },
     };
 

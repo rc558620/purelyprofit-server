@@ -24,7 +24,6 @@ import type {
   ClubMemberCardPlanListView,
   ClubMemberCardView,
 } from './club-cards.types';
-import { buildMemberCardStatusWhere } from '../../purely-profit/member/cards/member-card-status.query';
 import type { ListClubCardsQueryDto } from './dto/club-cards.dto';
 import {
   buildClubKeysetWhere,
@@ -33,10 +32,74 @@ import {
   type ClubCursorKeySpec,
 } from '../shared/club-keyset-cursor.util';
 
+/**
+ * 跨店本人资产只读上下文：只依赖登录用户身份，不读 `store`。
+ * 未显式选店（多门店账号无 current store）时同样可安全查询本人卡包与卡详情。
+ */
+export type ClubCardOwnerContext = Pick<ClubCurrentContext, 'user'>;
+
 /** 前端状态枚举 → 数据库枚举（exhausted 在前端叫 usedUp） */
 const toDbCardStatus = (
   status: ClubMemberCardListStatusValue,
 ): MemberCardStatus => (status === 'usedUp' ? 'exhausted' : status);
+
+const PENDING_RESERVE_FILTER = {
+  changeType: 'reserve',
+  status: 'pending',
+} as const;
+
+/**
+ * C 端卡包状态筛选：与 `toCardView`「加回未确认预扣次数」的派生口径严格一致。
+ * 未确认预扣只是锁定而非已消费，不计入「次数用尽」；B 端商家后台仍用共用的 buildMemberCardStatusWhere。
+ */
+const buildOwnerCardStatusWhere = (
+  status: ClubMemberCardListStatusValue,
+  now: Date,
+): Prisma.MemberCardWhereInput => {
+  if (status === 'usedUp') {
+    return {
+      OR: [
+        { status: 'exhausted' },
+        {
+          status: 'active',
+          kind: 'times',
+          remainTimes: { lte: 0 },
+          transactions: { none: PENDING_RESERVE_FILTER },
+        },
+      ],
+    };
+  }
+  if (status === 'active' || status === 'expired') {
+    const hasRemainingAfterReserve: Prisma.MemberCardWhereInput = {
+      OR: [
+        { kind: { not: 'times' } },
+        { remainTimes: { gt: 0 } },
+        { transactions: { some: PENDING_RESERVE_FILTER } },
+      ],
+    };
+    if (status === 'active') {
+      return {
+        status: 'active',
+        AND: [
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+          hasRemainingAfterReserve,
+        ],
+      };
+    }
+    // 展示优先级「次数用尽 > 已过期」：已过期筛选排除「加回预扣后仍<=0 判为用尽」的卡
+    return {
+      OR: [
+        { status: 'expired' },
+        {
+          status: 'active',
+          expiresAt: { lte: now },
+          ...hasRemainingAfterReserve,
+        },
+      ],
+    };
+  }
+  return { status: toDbCardStatus(status) };
+};
 
 /**
  * 卡包列表排序键：`createdAt` 不可变（办卡后不会被写操作刷新），
@@ -121,9 +184,9 @@ export class ClubCardQueryService {
     return { items };
   }
 
-  /** 我的卡包（跨门店，按创建时间倒序） */
+  /** 我的卡包（跨门店，按创建时间倒序；只按本人档案过滤，不依赖当前门店） */
   async listMyCards(
-    currentContext: ClubCurrentContext,
+    currentContext: ClubCardOwnerContext,
     query?: ListClubCardsQueryDto,
   ): Promise<ClubMemberCardPageView> {
     // 是否统计总数：默认 true，与历史行为完全一致；翻页时前端可传 false 跳过 count
@@ -184,9 +247,10 @@ export class ClubCardQueryService {
 
     const hasMore = rows.length > limit;
     const cards = rows.slice(0, limit);
-    const storeNames = await this.contextService.resolveStoreNames(
-      cards.map((card) => card.storeId),
-    );
+    const [storeNames, pendingMap] = await Promise.all([
+      this.contextService.resolveStoreNames(cards.map((card) => card.storeId)),
+      this.loadPendingReservedTimesMap(cards.map((card) => card.id)),
+    ]);
 
     return {
       items: cards.map((card) =>
@@ -194,6 +258,7 @@ export class ClubCardQueryService {
           card,
           storeName: storeNames.get(card.storeId) ?? '未知门店',
           now,
+          pendingReservedTimes: pendingMap.get(card.id) ?? 0,
         }),
       ),
       nextCursor:
@@ -226,16 +291,16 @@ export class ClubCardQueryService {
     // 「这张卡为什么不能用了」，卡凭空消失会被当成系统丢数据。
     return [
       status
-        ? (buildMemberCardStatusWhere(toDbCardStatus(status), now) ?? {})
+        ? buildOwnerCardStatusWhere(status, now)
         : { status: { not: 'refunded' } },
       // 卡类型筛选与状态条件并列放在 AND 数组内：游标条件与 count 自动继承同一口径
       ...(kind ? [{ kind }] : []),
     ];
   }
 
-  /** 卡详情（含最近使用记录） */
+  /** 卡详情（含最近使用记录；只查本人名下卡，不依赖当前门店） */
   async getCardDetail(
-    currentContext: ClubCurrentContext,
+    currentContext: ClubCardOwnerContext,
     cardId: number,
   ): Promise<ClubMemberCardView> {
     const customerIds = await this.contextService.resolveOwnCustomerIds(
@@ -263,29 +328,52 @@ export class ClubCardQueryService {
       );
     }
 
-    const [storeNames, transactions] = await Promise.all([
+    const [storeNames, transactions, pendingMap] = await Promise.all([
       this.contextService.resolveStoreNames([card.storeId]),
       this.prisma.memberCardTransaction.findMany({
         where: {
           cardId: card.id,
-          // 已取消的开台预扣（reserve → cancelled）次数已由 release 流水回加。
-          // 继续展示会被映射成「开台核销 -1」，与「取消开台释放 +1」并列出现，
-          // 用户会误以为同一场开台被扣了两次。
-          NOT: { status: 'cancelled' },
+          // C 端使用记录只展示「已生效的权益变动」（status = done）：
+          // - 排除 pending 预扣：开台未结账时不提前当成已核销，次数用尽徽标也不会与实际记录错位；
+          // - 排除 cancelled 预扣与 release 释放回滚：避免取消开台后只见一条「+N 释放」而无对应扣减；
+          // 真正消费的开台预扣在结账确认后变为 done，仍作为一条「开台核销」记录展示。
+          status: 'done',
+          changeType: { not: 'release' },
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: CLUB_CARD_USAGE_RECORD_LIMIT,
         select: CARD_TRANSACTION_VIEW_SELECT,
       }),
+      this.loadPendingReservedTimesMap([card.id]),
     ]);
     const storeName = storeNames.get(card.storeId) ?? '未知门店';
 
     return toCardView({
       card,
       storeName,
+      now: new Date(),
+      pendingReservedTimes: pendingMap.get(card.id) ?? 0,
       usageRecords: transactions.map((tx) =>
         toUsageRecordView({ tx, storeName }),
       ),
     });
+  }
+
+  /** 批量汇总各卡处于 pending 的开台预扣次数（deltaTimes 为负数，返回正整数绝对值供展示加回） */
+  private async loadPendingReservedTimesMap(
+    cardIds: readonly number[],
+  ): Promise<Map<number, number>> {
+    const map = new Map<number, number>();
+    if (cardIds.length === 0) return map;
+
+    const groups = await this.prisma.memberCardTransaction.groupBy({
+      by: ['cardId'],
+      where: { cardId: { in: [...cardIds] }, ...PENDING_RESERVE_FILTER },
+      _sum: { deltaTimes: true },
+    });
+    for (const group of groups) {
+      map.set(group.cardId, Math.abs(group._sum.deltaTimes ?? 0));
+    }
+    return map;
   }
 }

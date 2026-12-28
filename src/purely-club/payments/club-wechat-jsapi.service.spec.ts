@@ -296,4 +296,14 @@ describe('ClubWechatJsapiService 下单口径', () => {
       buildService().createJsapiPaymentParams(orderRequest),
     ).rejects.toThrow('微信支付下单失败：参数错误');
   });
+
+  it('传入 timeExpire 时下发 RFC3339 +08:00 秒级 time_expire，不依赖进程本地时区', async () => {
+    await buildService().createJsapiPaymentParams({
+      ...orderRequest,
+      timeExpire: new Date('2026-12-27T13:34:56.789Z'),
+    });
+
+    const body = JSON.parse(httpService.request.mock.calls[0][0].body);
+    expect(body.time_expire).toBe('2026-12-27T21:34:56+08:00');
+  });
 });

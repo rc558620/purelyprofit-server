@@ -171,14 +171,23 @@ export const toCardView = (params: {
   /** 仅卡详情传入 */
   usageRecords?: ClubMemberCardUsageRecordView[];
   now?: Date;
+  /**
+   * 当前未确认的开台预扣次数（正整数）：预扣只是锁定尚未真正核销消费，
+   * 展示剩余次数与 usedUp 状态按「加回预扣后的未消费次数」计算，避免未结账就先显示卡已用尽。
+   */
+  pendingReservedTimes?: number;
 }): ClubMemberCardView => {
   const { card } = params;
   const now = params.now ?? new Date();
+  const pendingTimes =
+    card.kind === 'times' ? Math.max(0, params.pendingReservedTimes ?? 0) : 0;
+  const displayRemainTimes =
+    card.kind === 'times' ? (card.remainTimes ?? 0) + pendingTimes : null;
   const status = resolveStatusValue({
     status: card.status,
     kind: card.kind,
     expiresAt: card.expiresAt,
-    remainTimes: card.remainTimes,
+    remainTimes: displayRemainTimes,
     now,
   });
 
@@ -199,7 +208,7 @@ export const toCardView = (params: {
       expiresAt: card.expiresAt,
       now,
     }),
-    remainTimes: card.kind === 'times' ? (card.remainTimes ?? 0) : null,
+    remainTimes: displayRemainTimes,
     totalTimes: card.kind === 'times' ? card.totalTimes : null,
     // 卡实例归属于单一门店；多门店通用卡（跨店权益）当前模型不支持
     storeNames: [params.storeName],
@@ -252,6 +261,10 @@ const buildUsageDescription = (
 
   switch (tx.changeType) {
     case 'reserve':
+      // 预扣确认后 changeType 仍为 reserve（账本只翻 status），done 必须按已核销文案展示
+      if (tx.status === 'done') {
+        return suffix ? `开台核销 · ${suffix}` : '开台核销';
+      }
       return suffix ? `开台预扣 · ${suffix}` : '开台预扣';
     case 'consume':
       return suffix ? `开台核销 · ${suffix}` : '开台核销';
@@ -270,6 +283,9 @@ const buildUsageDescription = (
     case 'void':
       // 固定文案：不拼接 remark，不透出操作人
       return '门店作废';
+    case 'adjust':
+      // 手动调次 remark 属门店内部原因，与 void 同口径不透给会员，只给方向性固定文案
+      return tx.deltaTimes >= 0 ? '门店补增次数' : '门店扣减次数';
     default:
       return tx.remark ?? '次数调整';
   }

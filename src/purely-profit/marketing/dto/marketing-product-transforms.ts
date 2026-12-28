@@ -2,20 +2,50 @@ import type { TransformFnParams } from 'class-transformer';
 
 export const MARKETING_PRODUCT_IMAGE_MAX_LENGTH = 300000;
 
-/** 严格整数转换：仅接受干净整数串，拒绝浮点（B-4 fix） */
-export function transformRequiredInt({
-  value,
-}: TransformFnParams): number | string {
-  if (value === undefined || value === null || value === '') {
+/**
+ * 从原始请求对象取值：全局开启 enableImplicitConversion 时，class-transformer 会先按
+ * design:type=Number 把 '1e2' 转成 100 再传给 @Transform，必须用 obj[key] 原始值才能拦住非整数串。
+ */
+const readRawValue = ({ obj, key, value }: TransformFnParams): unknown => {
+  if (obj && typeof obj === 'object' && key in (obj as object)) {
+    return (obj as Record<string, unknown>)[key];
+  }
+  return value;
+};
+
+/** 严格整数转换：仅接受干净整数串，拒绝浮点与科学计数法字符串（B-4 fix） */
+export function transformRequiredInt(
+  params: TransformFnParams,
+): number | string {
+  const raw = readRawValue(params);
+  if (raw === undefined || raw === null || raw === '') {
     return '';
   }
-  if (typeof value === 'number') return value;
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
+  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
     if (/^-?\d+$/.test(trimmed)) return Number(trimmed);
-    return value; // 非干净整数串，留给 @IsInt 报错
+    return raw; // 非干净整数串，留给 @IsInt 报错
   }
-  return String(value);
+  // boolean / object 等非法类型统一给空串交给 @IsInt 拒绝，避免对象默认字符串化
+  return '';
+}
+
+/** 可选严格整数转换：空值保持 undefined，非干净整数串留给 @IsInt 拒绝 */
+export function transformOptionalStrictInt(
+  params: TransformFnParams,
+): number | string | undefined {
+  const raw = readRawValue(params);
+  if (raw === undefined || raw === null || raw === '') {
+    return undefined;
+  }
+  if (typeof raw === 'number') return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^-?\d+$/.test(trimmed)) return Number(trimmed);
+    return raw;
+  }
+  return '';
 }
 
 /** 可清空整数转换：null/'' → null（B-1 fix，清空语义） */

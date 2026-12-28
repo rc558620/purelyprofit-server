@@ -94,15 +94,17 @@ export class MemberCardsWriteService {
     this.assertTimesAdjustable(card);
 
     try {
-      await this.prisma.$transaction((tx) =>
-        applyTimesAdjustment(tx, {
-          card,
-          delta: dto.delta,
-          remark: dto.remark.trim(),
-          operatorStaffId: operator.staffId,
-          operatorName: operator.name,
-          requestId,
-        }),
+      await this.prisma.$transaction(
+        (tx) =>
+          applyTimesAdjustment(tx, {
+            card,
+            delta: dto.delta,
+            remark: dto.remark.trim(),
+            operatorStaffId: operator.staffId,
+            operatorName: operator.name,
+            requestId,
+          }),
+        { timeout: TX_TIMEOUT_MEDIUM },
       );
     } catch (error) {
       /*
@@ -127,6 +129,15 @@ export class MemberCardsWriteService {
         );
         if (replay) {
           return replay;
+        }
+        // 唯一约束 (cardId, requestId) 与作废共用：撞到其它操作类型的流水时返回明确 409 而非 500
+        if (
+          isUniqueViolation(error) &&
+          (await this.hasOtherChangeTypeAudit(card.id, requestId, 'adjust'))
+        ) {
+          throw new ConflictException(
+            '该请求键已用于其它会员操作，请刷新后重新发起',
+          );
         }
       }
       throw error;
@@ -245,11 +256,33 @@ export class MemberCardsWriteService {
         this.logger.warn(
           `[会员卡作废] cardId=${card.id} requestId=${requestId} 命中唯一约束但无对应 void 流水，按失败处理`,
         );
+        if (await this.hasOtherChangeTypeAudit(cardId, requestId, 'void')) {
+          throw new ConflictException(
+            '该请求键已用于其它会员操作，请刷新后重新发起',
+          );
+        }
       }
       throw error;
     }
 
     return this.buildConfirmedVoidDto(cardId);
+  }
+
+  /** 检查同一 (cardId, requestId) 是否已被其它 changeType 的流水占用 */
+  private async hasOtherChangeTypeAudit(
+    cardId: number,
+    requestId: string,
+    currentChangeType: 'adjust' | 'void',
+  ): Promise<boolean> {
+    const other = await this.prisma.memberCardTransaction.findFirst({
+      where: {
+        cardId,
+        requestId,
+        changeType: { not: currentChangeType },
+      },
+      select: { id: true },
+    });
+    return other !== null;
   }
 
   /**
@@ -301,6 +334,10 @@ export class MemberCardsWriteService {
     }
     if (!MEMBER_CARD_ADJUSTABLE_STATUS_VALUES.includes(card.status)) {
       throw new ConflictException('当前会员卡状态不允许调整次数');
+    }
+    // 过期是 expiresAt 派生态，DB status 可能仍为 active/exhausted；调次不延长有效期，必须拦下
+    if (card.expiresAt !== null && card.expiresAt.getTime() <= Date.now()) {
+      throw new ConflictException('会员卡已过期，无法调整次数');
     }
     if (card.remainTimes === null) {
       throw new ConflictException('会员卡剩余次数缺失，请先核对卡片数据');

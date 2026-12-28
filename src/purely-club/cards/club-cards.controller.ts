@@ -21,10 +21,16 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { ClubJwtAuthGuard } from '../../purely-profit/auth/guards/jwt-auth.guard';
+import { CurrentUser } from '../../purely-profit/auth/current-user.decorator';
+import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { ClubCurrentContextInterceptor } from '../stores/club-current-context.interceptor';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
 import { CurrentClubContext } from '../stores/current-club-context.decorator';
 import { ClubCardBusinessModeGuard } from './club-card-business-mode.guard';
+import {
+  SkipClubCardBusinessMode,
+  SkipClubCardCurrentStoreContext,
+} from './club-card-asset-access.decorator';
 import { ClubCardOrderService } from './club-card-order.service';
 import { ClubCardQueryService } from './club-card-query.service';
 import { parseCardId } from './club-card-code.utils';
@@ -49,9 +55,10 @@ import {
  * 路由顺序刻意把 `plans` / `orders/:id` 放在 `:id` 之前：
  * 否则 Nest 会把 `/club/cards/plans` 当成卡详情去解析 ID。
  *
- * 业态门禁：餐饮门店整块不可用（与商家端 member-cards 三个 controller 的
- * `@RequireBusinessMode('general')` 同口径），所有路由统一由
- * `ClubCardBusinessModeGuard` 拦截，不依赖前端隐藏入口。
+ * 业态门禁：购卡相关路由（plans / 建单 / 取参 / 确认支付）依赖当前门店，当前店为餐饮时
+ * 由 `ClubCardBusinessModeGuard` 统一 403，不依赖前端隐藏入口。
+ * 「我的卡包 / 卡详情 / 购卡订单状态」是本人跨店资产与单据：均只依赖登录人身份（`@CurrentUser()`），
+ * 未选店也可查，并跳过业态门禁与当前门店上下文解析（详见 `@SkipClubCardBusinessMode`）。
  */
 @ApiTags('Club / Cards')
 @ApiBearerAuth()
@@ -82,24 +89,27 @@ export class ClubCardsController {
   }
 
   @Get('orders/:id')
+  // 本人购卡单据按 clubUserId 查归属：既不受当前店业态限制，也不要求已选当前门店
+  @SkipClubCardBusinessMode()
+  @SkipClubCardCurrentStoreContext()
   @ApiOperation({
     summary: '查询购卡订单状态',
     description:
-      '返回当前用户本人购卡订单的支付状态；verify=true 时先回微信侧核对并补落账，用于支付结果未知时确认是否已扣款。',
+      '返回当前用户本人购卡订单的支付状态（跨门店，不受当前店业态或未选店限制）；verify=true 时先回微信侧核对并补落账，用于支付结果未知时确认是否已扣款。',
   })
   /**
-   * verify=true 是**同步回查微信**并可能当场落账的重接口，不能按全局默认
-   * 100 次/分钟/IP 放行：前端支付后轮询若因某次网络抖动进入重试风暴，
-   * 会把同步 HTTP 与落账事务一起打满。20 次/分钟足够 2~3s 间隔的正常轮询。
+   * verify=true 会触发后端回源微信核对：后端已按基准订单做 3s 整单节流并限制并发，
+   * 这里只需兜底防重放风暴。限额 60 次/分钟/IP 兼容前端 500ms 高频落账轮询
+   * （旧版前端单次支付窗口约 12 次请求，20 次/分钟会导致第二次查询即 429 中断等待）。
    */
-  @Throttle({ default: { ttl: 60_000, limit: 20 } })
+  @Throttle({ default: { ttl: 60_000, limit: 60 } })
   @ApiOkResponse({ type: ClubMemberCardOrderDto })
   getOrder(
-    @CurrentClubContext() currentContext: ClubCurrentContext,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
     @Query() query: GetClubCardOrderQueryDto,
   ): Promise<ClubMemberCardOrderDto> {
-    return this.clubCardOrderService.getOrderStatus(currentContext, id, {
+    return this.clubCardOrderService.getOrderStatus({ user }, id, {
       verify: query.verify,
     });
   }
@@ -164,28 +174,32 @@ export class ClubCardsController {
   }
 
   @Get()
+  @SkipClubCardBusinessMode()
+  @SkipClubCardCurrentStoreContext()
   @ApiOperation({
     summary: '查询我的卡包',
     description:
-      '返回当前登录者本人名下（跨门店）的会员卡，支持状态 / 卡类型筛选与游标分页；不含他人及未绑定手机号的无主档案。',
+      '返回当前登录者本人名下（跨门店，不受当前店业态或未选店限制）的会员卡，支持状态 / 卡类型筛选与游标分页；不含他人及未绑定手机号的无主档案。',
   })
   @ApiOkResponse({ type: ClubMemberCardPageDto })
   listMyCards(
-    @CurrentClubContext() currentContext: ClubCurrentContext,
+    @CurrentUser() user: AuthenticatedUser,
     @Query() query: ListClubCardsQueryDto,
   ): Promise<ClubMemberCardPageDto> {
-    return this.clubCardQueryService.listMyCards(currentContext, query);
+    return this.clubCardQueryService.listMyCards({ user }, query);
   }
 
   @Get(':id')
+  @SkipClubCardBusinessMode()
+  @SkipClubCardCurrentStoreContext()
   @ApiOperation({
     summary: '查询会员卡详情',
     description:
-      '返回本人指定会员卡的完整信息与最近使用记录（办卡/核销/释放）。',
+      '返回本人指定会员卡（跨门店，不受当前店业态或未选店限制）的完整信息与最近使用记录（办卡/核销/释放）。',
   })
   @ApiOkResponse({ type: ClubMemberCardDto })
   getCardDetail(
-    @CurrentClubContext() currentContext: ClubCurrentContext,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id') id: string,
   ): Promise<ClubMemberCardDto> {
     const cardId = parseCardId(id);
@@ -198,6 +212,6 @@ export class ClubCardsController {
         ),
       );
     }
-    return this.clubCardQueryService.getCardDetail(currentContext, cardId);
+    return this.clubCardQueryService.getCardDetail({ user }, cardId);
   }
 }

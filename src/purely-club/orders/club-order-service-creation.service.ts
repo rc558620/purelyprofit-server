@@ -11,7 +11,6 @@ import { settleClubTasksInOrder } from '../shared/club-parallel-settle.helper';
 import { buildOrderNo } from './club-order-drafts.utils';
 import type { ClubServiceOrderMetadata } from './club-order-drafts.types';
 import { resolvePointsDeduction } from './club-order-points.utils';
-import type { ClubServicePricingResolution } from './club-order-promotions.service';
 import { ClubOrderPromotionsService } from './club-order-promotions.service';
 import type { ClubCreateServiceOrderContext } from './club-order-service-context.service';
 import { ClubOrderServiceContextService } from './club-order-service-context.service';
@@ -20,35 +19,14 @@ import { MEMBER_ZONE_ORDER_BLOCKED_MESSAGE } from '../../purely-profit/member/pl
 import { ClubNewCustomerQuotaService } from '../shared/club-new-customer-quota.service';
 import type {
   ClubServiceOrderResponseDto,
-  ClubWechatPaymentParamsDto,
   CreateClubServiceOrderDto,
 } from './dto/club-order.dto';
-
-/** 服务购买订单的幂等作用域（与团购券订单区分开） */
-const SERVICE_ORDER_IDEMPOTENCY_SCOPE = 'club:service-order:create';
-
-/** 建单算价结果（金额口径全部在此固化，后续落库/预下单只读） */
-interface ClubServiceOrderAmounts {
-  pricing: ClubServicePricingResolution;
-  quantity: number;
-  orderReduceFen: number;
-  pointsDeductFen: number;
-  pointsUsed: number;
-  finalAmountFen: number;
-}
-
-/** 落草稿所需参数（对象入参，避免长参数列表） */
-interface PersistServiceOrderParams {
-  currentContext: ClubCurrentContext;
-  context: ClubCreateServiceOrderContext;
-  amounts: ClubServiceOrderAmounts;
-  orderNo: string;
-  paymentParams?: ClubWechatPaymentParamsDto;
-  /** 本单支付方式：余额支付不预下单，结算由 pay-by-balance 入口完成 */
-  paymentMethod: 'wechat' | 'balance';
-  /** 本次建单是否已同步向微信预下单（false 时草稿不带任何支付参数） */
-  prepayInline: boolean;
-}
+import {
+  SERVICE_ORDER_IDEMPOTENCY_SCOPE,
+  type ClubServiceOrderAmounts,
+  executeServiceOrderCreate,
+  findReplayableServiceOrderNo,
+} from './club-order-service-create.helper';
 
 @Injectable()
 export class ClubOrderServiceCreationService {
@@ -77,31 +55,21 @@ export class ClubOrderServiceCreationService {
     idempotencyKey?: string,
   ): Promise<ClubServiceOrderResponseDto> {
     const idempotency = this.idempotencyService.normalizeKey(idempotencyKey);
-
     // 重复提交直接复用上一笔订单：否则双击一次就多一单、多扣一次新客额度
-    if (idempotency) {
-      const existingOrderNo = await this.idempotencyService.findOrderNo({
-        scope: SERVICE_ORDER_IDEMPOTENCY_SCOPE,
-        userId: currentContext.user.id,
-        key: idempotency,
-      });
-      if (existingOrderNo) {
-        return this.replayServiceOrder(currentContext, existingOrderNo);
-      }
+    const replayOrderNo = await findReplayableServiceOrderNo(
+      this.idempotencyService,
+      currentContext.user.id,
+      idempotency,
+    );
+    if (replayOrderNo) {
+      return this.replayServiceOrder(currentContext, replayOrderNo);
     }
 
     const context = await this.resolveOrderContext(currentContext, dto);
     // 支付方式在建单时固化：结算链路据此决定「扣储值余额」还是「仅微信流水」
     const paymentMethod = dto.paymentMethod ?? 'wechat';
-    // prepay=false：建单不碰微信，支付参数改由取参接口按需获取。
-    // 默认 true 保持历史行为不变，老版本小程序无需同步发布。
-    // 余额支付永远不预下单：预下单会生成一个用户根本不会去支付的微信单。
+    // prepay=false 或余额支付不内联预下单；默认 prepay=true 保持历史行为兼容老版本小程序
     const prepayInline = dto.prepay !== false && paymentMethod === 'wechat';
-
-    // 两条互不依赖的分支并行：
-    // 1) 活动快照 → 算价 → 满减 → 积分抵扣（新客额度闸门在其内部与快照并行）；
-    // 2) 支付模式判定 → openid 解析（与金额无关；prepay=false 时整条分支跳过）。
-    // 金额分支的异常优先抛出，与改前「先算完价再解析 openid」的顺序一致。
     const [amounts, prepayOpenid] = await settleClubTasksInOrder([
       this.resolveOrderAmounts(context, currentContext, dto),
       prepayInline
@@ -109,9 +77,9 @@ export class ClubOrderServiceCreationService {
         : Promise.resolve<string | null>(null),
     ]);
 
-    const orderNo = buildOrderNo('service', Date.now());
-
-    // 并发双击：同一幂等键只允许一笔真正落到草稿，后到者复用先到的订单
+    // 统一创建时间锚点：微信 time_expire 与草稿 expiresAtMs 同源计算，避免各自 Date.now() 漂移
+    const nowMs = Date.now();
+    const orderNo = buildOrderNo('service', nowMs);
     if (idempotency) {
       const occupiedOrderNo = await this.idempotencyService.reserve({
         scope: SERVICE_ORDER_IDEMPOTENCY_SCOPE,
@@ -124,34 +92,26 @@ export class ClubOrderServiceCreationService {
       }
     }
 
-    try {
-      // 微信 JSAPI 预下单是远程调用，必须在落草稿之前完成（事务内禁止远程调用）。
-      // 它依赖 finalAmountFen 与 openid，因此只能在两分支都结算后串行执行。
-      // prepay=false 时整段跳过：建单只做本地落草稿，微信慢/挂起不再拖垮下单耗时。
-      const paymentParams =
-        prepayInline && prepayOpenid
-          ? await this.clubWechatJsapiService.createJsapiPaymentParams({
-              storeId: context.store.id,
-              orderNo,
-              description: `购买${context.product.name}`,
-              amountFen: amounts.finalAmountFen,
-              openid: prepayOpenid,
-            })
-          : undefined;
-
-      return await this.persistServiceOrder({
+    return executeServiceOrderCreate(
+      {
+        draftsService: this.clubOrderDraftsService,
+        contextService: this.clubOrderServiceContextService,
+        jsapiService: this.clubWechatJsapiService,
+        quotaService: this.quotaService,
+        idempotencyService: this.idempotencyService,
+      },
+      {
         currentContext,
         context,
         amounts,
         orderNo,
-        paymentParams,
+        nowMs,
+        prepayOpenid,
         paymentMethod,
         prepayInline,
-      });
-    } catch (error) {
-      await this.releaseAfterFailure(idempotency, orderNo, currentContext);
-      throw error;
-    }
+        idempotency,
+      },
+    );
   }
 
   /**
@@ -274,95 +234,6 @@ export class ClubOrderServiceCreationService {
       currentContext.user.id,
       dto.openid,
     );
-  }
-
-  /**
-   * 落草稿 → 扣新客额度 → 组装响应。
-   *
-   * 服务商品草稿只存 Redis、不落数据库，扣减无法与建单共用事务，
-   * 因此用「先落草稿 → 扣额度 → 扣不到就撤销草稿」的补偿顺序保证等价的一致性：
-   * 扣不到额度时草稿被删除、订单不成立，服务的新客数与扣掉的额度仍然严格相等。
-   * 进程崩溃会留下一个没扣到额度的草稿，它自带 TTL 会自动过期，不会造成多扣。
-   */
-  private async persistServiceOrder(
-    params: PersistServiceOrderParams,
-  ): Promise<ClubServiceOrderResponseDto> {
-    const {
-      currentContext,
-      context,
-      amounts,
-      orderNo,
-      paymentParams,
-      paymentMethod,
-      prepayInline,
-    } = params;
-
-    const draft = await this.clubOrderDraftsService.createDraft({
-      user: currentContext.user,
-      orderType: 'service',
-      storeId: context.store.id,
-      storeName: context.store.name,
-      customerId: context.customer.id,
-      title: `购买${context.product.name}`,
-      amountFen: amounts.finalAmountFen,
-      metadata: this.clubOrderServiceContextService.buildDraftMetadata({
-        product: context.product,
-        pricing: {
-          ...amounts.pricing,
-          totalReduceFen: amounts.orderReduceFen,
-          // 订单总优惠 = 单件活动优惠 × 数量 + 整单满减（单次），保证与原价、应付勾稽
-          discountAmountFen:
-            amounts.pricing.discountAmountFen * amounts.quantity +
-            amounts.orderReduceFen,
-        },
-        pointsDeductFen: amounts.pointsDeductFen,
-        pointsUsed: amounts.pointsUsed,
-        quantity: amounts.quantity,
-        paymentMethod,
-      }),
-      orderNo,
-      paymentParams,
-      // 未预下单时不要生成开发态 mock 参数：否则前端会拿伪 prepay_id 拉起收银台
-      skipMockPaymentParams: !prepayInline,
-    });
-
-    await this.quotaService.consumeForOrder(
-      context.store.id,
-      currentContext.user.id,
-      currentContext.user.phone || null,
-    );
-
-    return this.clubOrderDraftsService.toServiceOrderResponse(draft);
-  }
-
-  /**
-   * 失败清理：草稿删掉（它自带 TTL，删失败也无害），幂等键释放掉，
-   * 否则用户 15 分钟内用同一个键重试都只会拿到「处理中」。
-   */
-  private async releaseAfterFailure(
-    idempotency: string | null,
-    orderNo: string,
-    currentContext: ClubCurrentContext,
-  ): Promise<void> {
-    try {
-      await this.clubOrderDraftsService.deleteDraft(orderNo);
-    } catch {
-      // 清理失败不影响主错误，草稿本身有 TTL 兜底
-    }
-
-    if (!idempotency) {
-      return;
-    }
-
-    try {
-      await this.idempotencyService.release({
-        scope: SERVICE_ORDER_IDEMPOTENCY_SCOPE,
-        userId: currentContext.user.id,
-        key: idempotency,
-      });
-    } catch {
-      // 释放失败只会让对方多等一个 TTL，不影响已抛出的业务错误
-    }
   }
 
   /**

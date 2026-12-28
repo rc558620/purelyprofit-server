@@ -83,7 +83,7 @@ const loadCustomerBalanceCents = async (
   customerId: number,
 ): Promise<number> => {
   const customer = await tx.marketingCustomer.findFirst({
-    where: { id: customerId, storeId, deletedAt: null },
+    where: { id: customerId, storeId, deletedAt: null, status: 'active' },
     select: { balance: true },
   });
   return customer?.balance ?? 0;
@@ -97,6 +97,13 @@ export async function resolveCheckoutAssets(
   params: ResolveCheckoutAssetsParams,
 ): Promise<CheckoutAssetsResolution> {
   const { session, settlements } = params;
+  // 收口未闭环的半成品通道：当前结账券抵扣未接入销售单券字段与 paymentEvents 券收款，
+  // 且部分金额抵扣会把整张券置 used 造成剩余券值蒸发；在前端开放前统一拒绝并提示正确路径。
+  if (settlements.some((item) => item.kind === 'voucher')) {
+    throw new BadRequestException(
+      '结账团购券抵扣暂未开放，请使用开台团购券核销或门店既有券结算流程',
+    );
+  }
   const membershipId = session.customerId ?? null;
 
   const card = await resolveCheckoutMemberCard(tx, {
@@ -130,6 +137,8 @@ export async function resolveCheckoutAssets(
     itemsCostMoney: Money.fromInputYuan(params.baseSettlement.itemsCost),
     settlements,
     customerBalanceCents,
+    // 开台已绑卡场次走纯消费卡核销（确认开台预扣次数），不再按 time_fee 金额重复抵扣
+    memberCardTimeFeeExempt: session.activeCardId !== null,
   });
 
   assertExpectedPayableMatches({
@@ -181,12 +190,15 @@ export async function deductCheckoutCustomerBalance(
       id: customerId,
       storeId: params.storeId,
       deletedAt: null,
+      status: 'active',
       balance: { gte: params.amountMoney.toDbCents() },
     },
     data: { balance: { decrement: params.amountMoney.toDbCents() } },
   });
   if (deducted.count !== 1) {
-    throw new ConflictException('储值余额不足或已被并发消费，请刷新后重试');
+    throw new ConflictException(
+      '储值余额不足、会员状态非正常或已被并发消费，请刷新后重试',
+    );
   }
 }
 

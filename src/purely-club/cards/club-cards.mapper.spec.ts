@@ -177,3 +177,56 @@ describe('作废卡 - 会员端可见性与信息边界', () => {
     expect(view.remainTimesSnapshot).toBe(5);
   });
 });
+
+describe('使用记录文案与备注安全补充', () => {
+  it('reserve 流水按 status 区分文案：done 显示开台核销（与 consume 徽标一致），pending 显示开台预扣', () => {
+    const base = {
+      id: 1,
+      storeId: 2,
+      changeType: 'reserve' as const,
+      deltaTimes: -2,
+      afterTimes: 8,
+      relatedSpaceNameSnapshot: '台球1号台',
+      relatedSaleOrderNo: null,
+      remark: '开台预扣次数',
+      createdAt: new Date('2026-11-02T10:00:00.000Z'),
+    };
+    expect(
+      toUsageRecordView({
+        tx: { ...base, status: 'done' as const },
+        storeName: '店',
+      }).description,
+    ).toBe('开台核销 · 台球1号台');
+    expect(
+      toUsageRecordView({
+        tx: { ...base, status: 'pending' as const },
+        storeName: '店',
+      }).description,
+    ).toBe('开台预扣 · 台球1号台');
+  });
+
+  it('手动调次 adjust 不泄露门店内部 remark，只给方向性固定文案', () => {
+    const base = {
+      id: 2,
+      storeId: 2,
+      changeType: 'adjust' as const,
+      status: 'done' as const,
+      afterTimes: 9,
+      relatedSpaceNameSnapshot: null,
+      relatedSaleOrderNo: null,
+      remark: '顾客闹事补偿内部协商',
+      createdAt: new Date('2026-11-02T10:00:00.000Z'),
+    };
+    const plus = toUsageRecordView({
+      tx: { ...base, deltaTimes: 1 },
+      storeName: '店',
+    });
+    const minus = toUsageRecordView({
+      tx: { ...base, deltaTimes: -1 },
+      storeName: '店',
+    });
+    expect(plus.description).toBe('门店补增次数');
+    expect(minus.description).toBe('门店扣减次数');
+    expect(plus.description).not.toContain('协商');
+  });
+});

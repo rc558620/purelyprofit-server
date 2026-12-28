@@ -14,20 +14,27 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
 } from '@nestjs/common';
 import type { MemberCardOrder } from '@prisma/client';
+import { MEMBER_CARD_ORDER_CLOSE_GRACE_MINUTES } from '../../purely-profit/member/cards/member-card-order-expiry.writer';
 import { ClubPaymentModeService } from '../payments/club-payment-mode.service';
 import { ClubPrepayAttemptService } from '../payments/club-prepay-attempt.service';
 import type { ClubPaymentCallbackSettlementParams } from '../payments/club-payments.types';
 import { ClubWechatVerifyService } from '../payments/club-wechat-verify.service';
 import type { ClubWechatVerifiedPayment } from '../payments/club-wechat-verify.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
-import { PrismaService } from '../../prisma/prisma.service';
-import { closeExpiredUnpaidOrders } from '../../purely-profit/member/cards/member-card-order-expiry.writer';
+import {
+  buildCardWechatOrderCandidates,
+  ClubCardAttemptNoService,
+} from './club-card-attempt-no.service';
+import { ClubCardOrderExpirationService } from './club-card-order-expiration.service';
 import { ClubCardOrderCreateService } from './club-card-order-create.service';
 import { ClubCardOrderReaderService } from './club-card-order-reader.service';
+import type { ClubCardOwnerContext } from './club-card-query.service';
 import { CLUB_CARD_ERROR_CODE, clubCardError } from './club-cards.errors';
 import { ClubCardSettlementService } from './club-card-settlement.service';
+import { isClubCardPurchaseLimitError } from './club-card-payment-guard.helper';
 import {
   CLUB_CARD_MANUAL_CONFIRM_DISABLED_MESSAGE,
   CLUB_CARD_ORDER_NOT_FOUND_MESSAGE,
@@ -41,16 +48,10 @@ import type {
 import type { CreateClubCardOrderDto } from './dto/club-cards.dto';
 import type { ClubOrderPaymentParamsResponseDto } from '../orders/dto/club-order.dto';
 
-/**
- * 单次核对最多回源的尝试单号数。
- *
- * 尝试序号上限 99，全量逐一查微信会把商户查单接口打爆；用户通常只在
- * 最近一次取参上完成支付，更早的漏笔仍由微信回调兜底。
- */
-const MAX_VERIFY_ATTEMPTS = 4;
-
 @Injectable()
 export class ClubCardOrderService {
+  private readonly logger = new Logger(ClubCardOrderService.name);
+
   constructor(
     private readonly createService: ClubCardOrderCreateService,
     private readonly readerService: ClubCardOrderReaderService,
@@ -58,7 +59,8 @@ export class ClubCardOrderService {
     private readonly settlementService: ClubCardSettlementService,
     private readonly wechatVerifyService: ClubWechatVerifyService,
     private readonly prepayAttemptService: ClubPrepayAttemptService,
-    private readonly prisma: PrismaService,
+    private readonly attemptNoService: ClubCardAttemptNoService,
+    private readonly expirationService: ClubCardOrderExpirationService,
   ) {}
 
   /** 创建购卡订单（详见 ClubCardOrderCreateService.createOrder） */
@@ -75,9 +77,10 @@ export class ClubCardOrderService {
    *
    * `verify=true` 时先回微信侧核对并补落账，再读本地状态：
    * 前端在拉起支付后结果未知（unknown）时必须用它确认是否已扣款。
+   * 已本地关闭（closed）的单据也允许经微信核验 SUCCESS 后补落账。
    */
   async getOrderStatus(
-    currentContext: ClubCurrentContext,
+    currentContext: ClubCardOwnerContext,
     orderId: string,
     query?: { verify?: boolean },
   ): Promise<ClubMemberCardOrderView> {
@@ -89,30 +92,54 @@ export class ClubCardOrderService {
     // 只有真的发生了落账，库内状态才可能变化；否则复用已读订单，
     // 省掉前端轮询 getOrderStatus 时每次一次的整行重读。
     let latest = order;
-    if (query?.verify === true && order.status === 'unpaid') {
+    let limitBlocked = false;
+    if (
+      query?.verify === true &&
+      (order.status === 'unpaid' || order.status === 'closed')
+    ) {
       const verified = await this.confirmPaidAcrossAttempts(order);
       if (verified) {
-        await this.settlementService.settlePaidOrder(
-          order.id,
-          order.amount,
-          verified,
-        );
-        latest = await this.readerService.reloadOrder(order.id);
+        try {
+          await this.settlementService.settlePaidOrder(
+            order.id,
+            order.amount,
+            verified,
+          );
+          latest = await this.readerService.reloadOrder(order.id);
+        } catch (error: unknown) {
+          // 超限已扣款由落账侧告警人工退款，状态轮询保持本地真实状态、不抛 500/409 打断前端
+          if (!isClubCardPurchaseLimitError(error)) {
+            throw error;
+          }
+          limitBlocked = true;
+        }
       }
     }
 
     /*
-     * 仍需支付且已过期超过宽限期：惰性关单，让用户看到「已过期」而不是
-     * 永远停在「待支付」。放在回源核对之后——用户可能刚付完款、回调未到，
-     * 必须先确认没付款再关单，否则会把已付订单关掉导致「钱收了卡没发」。
+     * 仍需支付且已过期超过宽限期：先做本地超期预检（未超窗直接跳过，不给每次轮询加 DB 扫描），
+     * 再惰性安全关单（先关全部微信预下单）。关单异常只降级返回本地状态，不阻断查单。
      */
-    if (latest.status === 'unpaid') {
-      const closedCount = await closeExpiredUnpaidOrders(this.prisma, {
-        orderId: latest.id,
-        now: new Date(),
-      });
-      if (closedCount > 0) {
-        latest = await this.readerService.reloadOrder(latest.id);
+    if (
+      latest.status === 'unpaid' &&
+      !limitBlocked &&
+      this.isPastCloseGraceWindow(latest)
+    ) {
+      try {
+        const closedCount =
+          await this.expirationService.closeExpiredUnpaidOrders({
+            orderId: latest.id,
+            now: new Date(),
+          });
+        if (closedCount > 0) {
+          latest = await this.readerService.reloadOrder(latest.id);
+        }
+      } catch (error: unknown) {
+        this.logger.warn(
+          `购卡查单触发安全关单失败，降级返回当前本地状态 orderId=${latest.id}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
       }
     }
 
@@ -123,35 +150,52 @@ export class ClubCardOrderService {
     });
   }
 
+  /** 是否已超过「支付窗口 + 关单宽限期」，与本地关单 writer 的 cutoff 口径一致 */
+  private isPastCloseGraceWindow(order: MemberCardOrder): boolean {
+    const cutoffMs =
+      Date.now() - MEMBER_CARD_ORDER_CLOSE_GRACE_MINUTES * 60_000;
+    return this.resolveOrderExpiresAt(order).getTime() < cutoffMs;
+  }
+
   /**
-   * 按「尝试单号 + 基准单号」逐笔回源核对。
+   * 按「持久化尝试单号（合并 Redis 热缓存）+ 基准单号」全量串行核对（不截断候选，保留早期单号付款补落账）。
    *
-   * 取参每次换 `{orderNo}-P{nn}` 单号，只查基准单号会漏掉用户真正付款的那一笔，
-   * 表现就是「钱已扣、订单仍待支付」。基准单号保留兜底：历史订单与
-   * 尝试单号集合被淘汰时仍要靠它。
+   * 防打爆微信接口：先按基准订单抢 3s 整单核对名额（防 500ms 高频轮询每轮都打微信），
+   * 串行逐个核对、找到首个已支付即停（不多打后续未下单单号）；单个候选查询异常只跳过该候选，
+   * 不中断其它候选核对（避免某个脏候选报错让整单查单 500）。
    */
   private async confirmPaidAcrossAttempts(
     order: MemberCardOrder,
   ): Promise<ClubWechatVerifiedPayment | null> {
-    const attemptNos = (
-      await this.prepayAttemptService.listAttemptOrderNos(order.orderNo)
-    ).slice(0, MAX_VERIFY_ATTEMPTS);
+    const allowed = await this.wechatVerifyService.acquireOrderVerifySlot(
+      'card',
+      order.orderNo,
+    );
+    if (!allowed) return null;
 
-    const candidates =
-      attemptNos.length === 0
-        ? [order.orderNo]
-        : attemptNos.includes(order.orderNo)
-          ? attemptNos
-          : [...attemptNos, order.orderNo];
+    const attemptNos =
+      await this.attemptNoService.listAllAttemptOrderNos(order);
+    const candidates = buildCardWechatOrderCandidates(
+      attemptNos,
+      order.orderNo,
+    );
 
     for (const outTradeNo of candidates) {
-      const verified = await this.wechatVerifyService.confirmPaidOnWechat({
-        scope: 'card',
-        storeId: order.storeId,
-        outTradeNo,
-        expectedAmountFen: order.amount,
-      });
-      if (verified) return verified;
+      try {
+        const verified = await this.wechatVerifyService.confirmPaidOnWechat({
+          scope: 'card',
+          storeId: order.storeId,
+          outTradeNo,
+          expectedAmountFen: order.amount,
+        });
+        if (verified) return verified;
+      } catch (error: unknown) {
+        this.logger.warn(
+          `购卡候选单号核对异常 orderNo=${order.orderNo} candidate=${outTradeNo}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
     }
 
     return null;
@@ -181,6 +225,7 @@ export class ClubCardOrderService {
       amountFen: order.amount,
       userId: currentContext.user.id,
       openid,
+      timeExpire: this.resolveOrderExpiresAt(order),
       buildError: (reason) =>
         reason === 'in_flight'
           ? new ConflictException(
@@ -195,6 +240,7 @@ export class ClubCardOrderService {
                 '支付尝试次数过多，请重新下单',
               ),
             ),
+      allocateAttemptNo: () => this.attemptNoService.reserveAttemptNo(order),
     });
 
     return { orderNo: order.orderNo, ...result };

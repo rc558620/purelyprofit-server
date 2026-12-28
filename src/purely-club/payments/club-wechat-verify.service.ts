@@ -182,6 +182,24 @@ export class ClubWechatVerifyService {
     };
   }
 
+  /**
+   * 按基准订单号抢占整轮主动核对名额（与按子单号节流互补）。
+   *
+   * 购卡单一次核对会遍历多个 `-P{nn}` 候选单号；若只按子单号节流，节流窗口过后
+   * 前端高频轮询会再次把全部未支付候选查一遍。按基准订单节流保证同一订单在窗口内
+   * 最多执行一轮全量核对，同时不截断候选数量（早期单号付款仍能核对到）。
+   */
+  async acquireOrderVerifySlot(
+    scope: ClubWechatVerifyScope,
+    baseOrderNo: string,
+  ): Promise<boolean> {
+    return this.redisService.setIfAbsent(
+      `club:wechat-verify-order:${scope}:${baseOrderNo}`,
+      String(Date.now()),
+      CLUB_WECHAT_VERIFY_INTERVAL_SECONDS,
+    );
+  }
+
   /** 抢占本次核对名额；false 表示节流窗口内已核对过 */
   private async acquireVerifySlot(
     scope: ClubWechatVerifyScope,

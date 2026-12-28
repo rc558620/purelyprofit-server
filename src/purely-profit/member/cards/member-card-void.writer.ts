@@ -49,11 +49,11 @@ const VOID_REJECT_REASONS: Partial<Record<MemberCardStatusValue, string>> = {
 
 /** 活动场次占用提示：作废不得让进行中的场次失去卡依据 */
 const ACTIVE_SESSION_CONFLICT_MESSAGE =
-  '该会员卡正在被未结账的空间场次使用，请先结账或释放后再作废';
+  '该会员卡正在被未结账的空间场次使用，请先完成对应场次结账后再作废';
 
 /** 未释放预扣提示：pending reserve 仍占用次数，作废会让账实不符 */
 const PENDING_RESERVE_CONFLICT_MESSAGE =
-  '该会员卡存在未释放的开台预扣，请先结账或取消释放后再作废';
+  '该会员卡存在开台未结账的预扣占用，请先完成对应场次结账后再作废';
 
 /**
  * 对持卡行加排他锁，串行化「作废」与「开台 / 结账」。

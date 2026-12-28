@@ -5,9 +5,11 @@ import { ClubPaymentModeModule } from '../payments/club-payment-mode.module';
 import { ClubWechatPayModule } from '../payments/club-wechat-pay.module';
 import { ClubOrderIdempotencyService } from '../shared/club-order-idempotency.service';
 import { ClubStoresModule } from '../stores/club-stores.module';
+import { ClubCardAttemptNoService } from './club-card-attempt-no.service';
 import { ClubCardBusinessModeGuard } from './club-card-business-mode.guard';
 import { ClubCardContextService } from './club-card-context.service';
 import { ClubCardImmediateSettlementService } from './club-card-immediate-settlement.service';
+import { ClubCardOrderExpirationService } from './club-card-order-expiration.service';
 import { ClubCardOrderService } from './club-card-order.service';
 import { ClubCardOrderCreateService } from './club-card-order-create.service';
 import { ClubCardOrderReaderService } from './club-card-order-reader.service';
@@ -32,7 +34,7 @@ import { ClubCardsController } from './club-cards.controller';
   ],
   controllers: [ClubCardsController],
   providers: [
-    // 业态门禁：餐饮门店不提供会员卡，挂在 ClubCardsController 上统一拦截
+    // 业态门禁：餐饮当前店拦截购卡/取参；跨店本人资产与订单状态路由按元数据豁免
     ClubCardBusinessModeGuard,
     ClubCardContextService,
     ClubCardQueryService,
@@ -47,10 +49,15 @@ import { ClubCardsController } from './club-cards.controller';
     ClubCardImmediateSettlementService,
     // 幂等键缓存与团购券 / 服务订单共用同一实现（仅依赖全局 RedisModule）
     ClubOrderIdempotencyService,
+    // 尝试商户单号持久化与安全超时关单（B 端售卡订单列表复用）
+    ClubCardAttemptNoService,
+    ClubCardOrderExpirationService,
   ],
   exports: [
     // 支付回调分发器（ClubPaymentsModule）需要调用购卡落账
     ClubCardOrderService,
+    // 商家端售卡订单列表的惰性关单必须先走微信侧安全关单编排
+    ClubCardOrderExpirationService,
   ],
 })
 export class ClubCardsModule {}

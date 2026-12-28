@@ -28,6 +28,16 @@ export const ensureOpenSessionPayload = (
     if (payload.billingMode !== 'items') {
       throw new BadRequestException('使用会员卡时计费方式须为纯消费');
     }
+    // 与前端「会员卡与团购券只能二选一」一致：服务端兜底拦截普通券/预付团购码与卡同开
+    if (
+      payload.prepaidVoucherCode ||
+      payload.prepaidGrouponCode ||
+      payload.voucherOrderId !== undefined
+    ) {
+      throw new BadRequestException(
+        '会员卡与团购券只能二选一，请取消其中一种凭证',
+      );
+    }
   }
 
   if (payload.billingMode === 'timed' || payload.billingMode === 'mixed') {

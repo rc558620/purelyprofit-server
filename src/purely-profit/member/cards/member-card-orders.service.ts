@@ -1,5 +1,5 @@
 // 商家端售卡订单只读业务：按门店分页列表（状态 / 来源 / 卡片处置筛选）
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
@@ -11,7 +11,7 @@ import {
 import type { ListMemberCardOrdersQueryDto } from './dto/member-card-order-query.dto';
 import type { MemberCardOrdersResponseDto } from './dto/member-card-order.response.dto';
 import type { MemberCardOrderVoidFilterValue } from './member-card.constants';
-import { closeExpiredUnpaidOrders } from './member-card-order-expiry.writer';
+import { ClubCardOrderExpirationService } from '../../../purely-club/cards/club-card-order-expiration.service';
 import {
   mapMemberCardOrder,
   type MemberCardOrderCardAggregate,
@@ -23,7 +23,7 @@ import {
  * 口径约定：
  * - 归属：订单属于门店，storeId 一律由访问控制解析（resolveMembershipManagedStoreId），
  *   不信任前端透传值；无可管理门店时返回空页而不是报错；
- * - 只读：本服务不写库，落账与建卡在办卡事务 / C 端支付回调链路内完成；
+ * - 读侧只编排超时安全关单，不直接改支付/发卡数据：落账与建卡仍在统一支付事务内完成；
  * - 排序：createdAt 倒序 + id 倒序，与 (storeId, status, source, createdAt, id)
  *   复合索引一致，避免翻页时出现重复 / 漏行；
  * - 作废：**不写订单**。订单支付状态永远表示支付事实，卡片处置由
@@ -32,11 +32,10 @@ import {
  */
 @Injectable()
 export class MemberCardOrdersService {
-  private readonly logger = new Logger(MemberCardOrdersService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly marketingSharedService: MarketingSharedService,
+    private readonly expirationService: ClubCardOrderExpirationService,
   ) {}
 
   async listOrders(
@@ -59,19 +58,10 @@ export class MemberCardOrdersService {
     }
 
     /*
-     * 先做惰性关单再查列表：弃单（用户关闭微信收银台）会一直停在 unpaid，
-     * 不关单就会永久占据「待支付」，商家看到一串永远不会成交的待办。
-     * 只关闭「过期超过宽限期」的单据，给支付回调留出对账时间。
+     * 异步触发后台安全关单（先关微信全部预下单再翻本地 closed），不在列表请求内 await：
+     * 微信外部 HTTP 抖动不会拖慢列表响应，也不因关单搬移状态造成当次分页漂移。
      */
-    const closedCount = await closeExpiredUnpaidOrders(this.prisma, {
-      storeId,
-      now: new Date(),
-    });
-    if (closedCount > 0) {
-      this.logger.log(
-        `[会员卡订单] storeId=${storeId} 惰性关闭超时未支付订单 ${closedCount} 笔`,
-      );
-    }
+    this.expirationService.scheduleBackgroundClose({ storeId });
 
     const where = this.buildListWhere(storeId, query);
     const [rows, total] = await Promise.all([

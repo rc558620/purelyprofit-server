@@ -1,11 +1,26 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import {
   Prisma,
   ScanOrderPaymentAttemptStatus,
   ScanOrderStatus,
 } from '@prisma/client';
 import { PrismaService, TX_TIMEOUT_MEDIUM } from '../../prisma/prisma.service';
+import { AlertService } from '../../shared/alert/alert.service';
+import { ClubWechatTransactionService } from '../payments/club-wechat-transaction.service';
+import { ClubWechatVerifyService } from '../payments/club-wechat-verify.service';
+import {
+  CLUB_SCAN_ORDERING_ERROR_CODE,
+  clubScanOrderingError,
+} from './club-scan-ordering.errors';
+import { ClubScanOrderingPaymentService } from './club-scan-ordering-payment.service';
 import { ScanOrderingRealtimeService } from './scan-ordering-realtime.service';
+import {
+  closeScanOrderWechatPrepay,
+  filterWechatClosableOrderIds,
+  type WechatBatchCloseTargetAttempt,
+  type WechatCloseTargetOrder,
+  type WechatPreCloseDeps,
+} from './scan-ordering-wechat-close.helper';
 import {
   aggregateStockRelease,
   applyStockRelease,
@@ -67,17 +82,50 @@ export interface ClosedUnpaidScanOrder {
 
 @Injectable()
 export class ScanOrderingUnpaidOrderClosureService {
+  private readonly logger = new Logger(
+    ScanOrderingUnpaidOrderClosureService.name,
+  );
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly realtimeService: ScanOrderingRealtimeService,
+    private readonly transactionService: ClubWechatTransactionService,
+    private readonly wechatVerifyService: ClubWechatVerifyService,
+    private readonly paymentService: ClubScanOrderingPaymentService,
+    private readonly alertService: AlertService,
   ) {}
 
+  /**
+   * 单笔安全关单：先关微信全部候选预下单，再进短事务做条件更新与库存回补。
+   * 微信侧已支付（ORDERPAID）→ 补落账并返回 null（绝不本地取消）；
+   * 微信关单异常 → 告警后抛 409 提示重试，本地保持未支付与库存占用。
+   */
   async close(
     input: CloseUnpaidScanOrderInput,
   ): Promise<ClosedUnpaidScanOrder | null> {
-    // 与 closeBatch 同口径显式设超时：单笔关单同样是「订单状态 + 库存回补 +
-    // 支付尝试 + 券 + 历史」的多表写，不能依赖 Prisma 的交互式事务默认值
-    // （5s，批量时代容易在慢库上直接超时并留下半途回滚的重试风暴）。
+    const order = await this.prisma.scanOrders.findUnique({
+      where: { id: input.orderId },
+      select: { id: true, storeId: true, orderNo: true, payableAmount: true },
+    });
+    if (!order) return null;
+
+    const attempts = await this.loadAttempts([order.id]);
+    const preClose = await closeScanOrderWechatPrepay(
+      this.wechatPreCloseDeps(),
+      order,
+      attempts.filter((attempt) => attempt.orderId === order.id),
+    );
+    if (preClose.kind === 'paid') return null;
+    if (preClose.kind === 'failed') {
+      throw new ConflictException(
+        clubScanOrderingError(
+          CLUB_SCAN_ORDERING_ERROR_CODE.STATUS_ORDER_STATE_CHANGED,
+          '微信支付关单未完成，请稍后重试',
+        ),
+      );
+    }
+
+    // 与 closeBatch 同口径显式设超时：多表写不能依赖 Prisma 默认 5s 事务超时。
     const closed = await this.prisma.$transaction(
       (tx) => this.closeInTransaction(tx, input),
       { timeout: TX_TIMEOUT_MEDIUM },
@@ -89,33 +137,69 @@ export class ScanOrderingUnpaidOrderClosureService {
   }
 
   /**
-   * 批量关闭未支付订单：一次事务、常量级往返。
-   *
-   * 超时扫描一次最多 100 笔，逐笔 `close()` 意味着 100 个交互式事务、约 900 条
-   * 语句、100 次连接的拿取/归还；改成集合操作后：
-   *  - 订单状态：1 条 `UPDATE ... FROM (VALUES)` 带 version 前置条件，
-   *    用 RETURNING 精确拿回「真正被本批关掉」的行（并发抢到的单自动落空）；
-   *  - 库存回补：1 条明细 + 1 条规格快照查询，按门店聚合后仍走既有的
-   *    `applyStockRelease`（两阶段：先释放预留，不足再恢复已扣库存）；
-   *  - 支付尝试 / 券占用 / 状态历史：各 1 条 `updateMany` / `createMany`。
-   *
-   * 语义与逐笔 `close()` 完全一致：同样带 status + paymentStatus + version 三重
-   * 条件，同样只对「真的被关掉」的订单回补库存。
+   * 批量关闭未支付订单：先在事务外并发关闭各单微信候选预下单（单笔 paid / 异常
+   * 只跳过该单并告警/补落账，不中断整批），再把微信侧确认不可支付的子集合并进
+   * 一次集合事务完成条件更新与库存回补。
    */
   async closeBatch(
     items: CloseUnpaidScanOrderBatchItem[],
     meta: CloseUnpaidScanOrderBatchMeta,
   ): Promise<ClosedUnpaidScanOrder[]> {
     if (items.length === 0) return [];
+    const eligibleItems = await this.filterWechatClosableItems(items);
+    if (eligibleItems.length === 0) return [];
 
     const closed = await this.prisma.$transaction(
-      async (tx) => this.closeBatchInTransaction(tx, items, meta),
+      async (tx) => this.closeBatchInTransaction(tx, eligibleItems, meta),
       { timeout: TX_TIMEOUT_MEDIUM },
     );
     for (const order of closed) {
       this.realtimeService.publishOrderStatusChanged(order);
     }
     return closed;
+  }
+
+  private wechatPreCloseDeps(): WechatPreCloseDeps {
+    return {
+      transactionService: this.transactionService,
+      wechatVerifyService: this.wechatVerifyService,
+      paymentService: this.paymentService,
+      alertService: this.alertService,
+      logger: this.logger,
+    };
+  }
+
+  private async loadAttempts(
+    orderIds: number[],
+  ): Promise<WechatBatchCloseTargetAttempt[]> {
+    if (orderIds.length === 0) return [];
+    return this.prisma.scanOrderPaymentAttempt.findMany({
+      where: { orderId: { in: orderIds } },
+      select: {
+        orderId: true,
+        merchantPaymentNo: true,
+        amount: true,
+        paymentChannel: true,
+      },
+    });
+  }
+
+  private async filterWechatClosableItems(
+    items: CloseUnpaidScanOrderBatchItem[],
+  ): Promise<CloseUnpaidScanOrderBatchItem[]> {
+    const orderIds = [...new Set(items.map((item) => item.orderId))];
+    const orders: WechatCloseTargetOrder[] =
+      await this.prisma.scanOrders.findMany({
+        where: { id: { in: orderIds } },
+        select: { id: true, storeId: true, orderNo: true, payableAmount: true },
+      });
+    const attempts = await this.loadAttempts(orders.map((order) => order.id));
+    const eligibleIds = await filterWechatClosableOrderIds(
+      this.wechatPreCloseDeps(),
+      orders,
+      attempts,
+    );
+    return items.filter((item) => eligibleIds.has(item.orderId));
   }
 
   private async closeBatchInTransaction(

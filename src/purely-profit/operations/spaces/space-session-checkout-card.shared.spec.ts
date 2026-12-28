@@ -12,6 +12,12 @@ import { resolveCheckoutMemberCard } from './space-session-checkout-card.shared'
 const createTransactionClient = (patch: Record<string, unknown>) =>
   ({
     $queryRaw: jest.fn().mockResolvedValue([{ id: 8 }]),
+    spaceSession: {
+      findFirst: jest.fn().mockResolvedValue({
+        guestCount: 2,
+        space: { type: { id: 1, name: '普通房' } },
+      }),
+    },
     ...patch,
   }) as unknown as Prisma.TransactionClient;
 

@@ -1,4 +1,4 @@
-// 商家端会员卡模板业务：列表 / 新增 / 编辑 / 上下架
+// 商家端会员卡模板业务：列表 / 新增 / 编辑 / 上下架 / 软删除
 import { BadRequestException, Injectable } from '@nestjs/common';
 import type { MemberCardPlan } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -46,7 +46,7 @@ import {
  * 口径约定：
  * - 金额：DTO 入参为元，落库统一转分，出参再转回元（Money 是唯一换算入口）；
  * - 归属：模板属于门店，写操作按模板自身 storeId 做权限校验，不信任前端透传；
- * - 软删除：查询一律带 deletedAt: null，本模块不提供物理删除；
+ * - 软删除：查询一律带 deletedAt: null，删除仅走 deletePlan 软删，不做物理删除；
  * - 派生字段：soldCount 不落库，读时按订单反查回填。
  */
 @Injectable()
@@ -198,6 +198,44 @@ export class MemberCardPlansService {
     );
 
     return this.toPlanDto(updated);
+  }
+
+  /**
+   * 软删除卡模板：同时下架（isActive=false）并写入 deletedAt。
+   *
+   * 一致性与并发口径：
+   * - 已售出的持卡、历史订单、核销流水一概不改：开台/结账运行时按 planId 读取软删行的
+   *   权益规则（perUseTimes / 星期 / 人数 / 空间类型），老卡照常核销；展示走快照名；
+   * - 存在 unpaid / pending 在途订单时抛 400 回滚，避免「模板已删、旧单随后支付又发新卡」；
+   * - 事务内先执行带 deletedAt: null 条件的 update 抢占行锁，再统计在途单：并发重复删除时
+   *   后到的 update 在行锁释放后因条件不再匹配抛 P2025（归一化为 404），并发重复删安全；
+   * - 全程无远程调用、不触碰资金与卡表，任何异常抛出即由 Prisma 事务整体回滚。
+   */
+  async deletePlan(user: AuthenticatedUser, planId: number): Promise<void> {
+    const plan = await findMemberCardPlanOrThrow(this.prisma, planId);
+    await this.marketingSharedService.ensureMarketingStoreAccess(
+      user,
+      plan.storeId,
+      'member-card:manage',
+    );
+
+    await this.runPlanWrite(() =>
+      this.prisma.$transaction(async (tx) => {
+        await tx.memberCardPlan.update({
+          where: { id: plan.id, deletedAt: null },
+          data: { isActive: false, deletedAt: new Date() },
+        });
+
+        const inFlightOrderCount = await tx.memberCardOrder.count({
+          where: { planId: plan.id, status: { in: ['unpaid', 'pending'] } },
+        });
+        if (inFlightOrderCount > 0) {
+          throw new BadRequestException(
+            `该模板存在 ${inFlightOrderCount} 笔待支付或支付确认中的订单，请等待订单超时关闭或完成支付后再删除；如仅需停止售卖请使用下架`,
+          );
+        }
+      }),
+    );
   }
 
   private async toPlanDto(plan: MemberCardPlan): Promise<MemberCardPlanDto> {

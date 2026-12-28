@@ -62,8 +62,20 @@ export interface ClubPrepayParams {
   userId: number;
   /** 前端显式传入的 openid；缺省时按 userId 回查 */
   openid?: string;
+  /** 微信预下单支付结束时间（对齐本地订单/草稿 expiresAt） */
+  timeExpire?: Date;
   /** 错误构造器：保证「在途 / 序号耗尽」各自落到本域码表 */
   buildError: (reason: ClubPrepayFailureReason) => Error;
+  /**
+   * 持久化分配尝试商户单号（购卡单落库后返回，重启/TTL 过期不复用序号）；
+   * 不传时沿用 Redis 自增序号（如仅存 Redis 草稿的服务购买单）。
+   */
+  allocateAttemptNo?: () => Promise<string>;
+  /**
+   * 尝试单号生成后的附加持久化钩子（如 SV 随草稿落库）；在调微信之前执行，
+   * 抛错会中止本次取参、不生成孤儿预下单。
+   */
+  onAttemptAllocated?: (merchantPaymentNo: string) => Promise<void>;
 }
 
 /** 取参结果 */
@@ -134,21 +146,9 @@ export class ClubPrepayAttemptService {
       return { merchantPaymentNo: null, paymentParams: null, testMode: false };
     }
 
-    const attemptSeq = await this.redisService.incr(
-      `${PREPAY_SEQ_KEY_PREFIX}${params.baseOrderNo}`,
-      PREPAY_SEQ_TTL_SECONDS,
-    );
-    if (attemptSeq > MAX_PREPAY_ATTEMPT_SEQ) {
-      this.logger.error(
-        `取支付参数尝试次数超限 orderNo=${params.baseOrderNo} seq=${attemptSeq}`,
-      );
-      throw params.buildError('exhausted');
-    }
-
-    const merchantPaymentNo = buildPrepayOutTradeNo(
-      params.baseOrderNo,
-      attemptSeq,
-    );
+    const merchantPaymentNo = await this.resolveMerchantPaymentNo(params);
+    // 附加持久化（如 SV 写入草稿）必须在微信下单前完成：抛错则中止，不留孤儿预下单
+    await params.onAttemptAllocated?.(merchantPaymentNo);
     const attemptKey = `${PREPAY_ATTEMPT_KEY_PREFIX}${merchantPaymentNo}`;
     await this.rememberAttemptNo(params.baseOrderNo, merchantPaymentNo);
     await this.persistAttempt(attemptKey, params.baseOrderNo, 'creating');
@@ -160,6 +160,7 @@ export class ClubPrepayAttemptService {
         description: params.description,
         amountFen: params.amountFen,
         openid,
+        timeExpire: params.timeExpire,
       });
       await this.persistAttempt(attemptKey, params.baseOrderNo, 'created');
       this.logger.log(
@@ -177,6 +178,27 @@ export class ClubPrepayAttemptService {
       );
       throw error;
     }
+  }
+
+  /** 分配尝试商户单号：优先走调用方持久化分配器，否则退回 Redis 自增序号 */
+  private async resolveMerchantPaymentNo(
+    params: ClubPrepayParams,
+  ): Promise<string> {
+    if (params.allocateAttemptNo) {
+      return params.allocateAttemptNo();
+    }
+
+    const attemptSeq = await this.redisService.incr(
+      `${PREPAY_SEQ_KEY_PREFIX}${params.baseOrderNo}`,
+      PREPAY_SEQ_TTL_SECONDS,
+    );
+    if (attemptSeq > MAX_PREPAY_ATTEMPT_SEQ) {
+      this.logger.error(
+        `取支付参数尝试次数超限 orderNo=${params.baseOrderNo} seq=${attemptSeq}`,
+      );
+      throw params.buildError('exhausted');
+    }
+    return buildPrepayOutTradeNo(params.baseOrderNo, attemptSeq);
   }
 
   /**

@@ -1,5 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AlertService } from '../../shared/alert/alert.service';
+import { ClubWechatTransactionService } from '../payments/club-wechat-transaction.service';
+import { ClubWechatVerifyService } from '../payments/club-wechat-verify.service';
+import { ClubScanOrderingPaymentService } from './club-scan-ordering-payment.service';
 import { ScanOrderingRealtimeService } from './scan-ordering-realtime.service';
 import { ScanOrderingUnpaidOrderClosureService } from './scan-ordering-unpaid-order-closure.service';
 
@@ -13,6 +17,7 @@ describe('ScanOrderingUnpaidOrderClosureService', () => {
     scanOrders: {
       findUnique: jest.fn(),
       findUniqueOrThrow: jest.fn(),
+      findMany: jest.fn(),
       updateMany: jest.fn(),
     },
     scanOrderItem: {
@@ -28,6 +33,7 @@ describe('ScanOrderingUnpaidOrderClosureService', () => {
       updateMany: jest.fn(),
     },
     scanOrderPaymentAttempt: {
+      findMany: jest.fn(),
       updateMany: jest.fn(),
     },
     scanOrderCouponUsage: {
@@ -58,6 +64,19 @@ describe('ScanOrderingUnpaidOrderClosureService', () => {
     // 默认「没有预留可释放」：RETURNING 返回空，全部进入恢复库存分支
     prismaService.$queryRaw.mockResolvedValue([]);
     prismaService.$executeRaw.mockResolvedValue(0);
+    prismaService.scanOrderPaymentAttempt.findMany.mockResolvedValue([]);
+    // 默认微信侧均可安全关闭：按传入订单 ID 构造主单号，使全部候选返回 closed
+    prismaService.scanOrders.findMany.mockImplementation(
+      (args: { where: { id: { in: number[] } } }) =>
+        Promise.resolve(
+          args.where.id.in.map((id) => ({
+            id,
+            storeId: 11,
+            orderNo: `SO${id}`,
+            payableAmount: 0,
+          })),
+        ),
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -66,6 +85,22 @@ describe('ScanOrderingUnpaidOrderClosureService', () => {
         {
           provide: ScanOrderingRealtimeService,
           useValue: realtimeService,
+        },
+        {
+          provide: ClubWechatTransactionService,
+          useValue: { closeOrder: jest.fn().mockResolvedValue('closed') },
+        },
+        {
+          provide: ClubWechatVerifyService,
+          useValue: { confirmPaidOnWechat: jest.fn().mockResolvedValue(null) },
+        },
+        {
+          provide: ClubScanOrderingPaymentService,
+          useValue: { confirmOrderPaidByCallback: jest.fn() },
+        },
+        {
+          provide: AlertService,
+          useValue: { send: jest.fn().mockResolvedValue(undefined) },
         },
       ],
     }).compile();

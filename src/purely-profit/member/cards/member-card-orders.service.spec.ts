@@ -1,5 +1,7 @@
 // 售卡订单卡片处置聚合：一次 groupBy 汇总，且不依赖枚举字面量（迁移未执行时不 500）
 import type { PrismaService } from '../../../prisma/prisma.service';
+import type { ClubCardOrderExpirationService } from '../../../purely-club/cards/club-card-order-expiration.service';
+import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import type { MarketingSharedService } from '../../marketing/marketing-shared.service';
 import { MemberCardOrdersService } from './member-card-orders.service';
 
@@ -19,7 +21,8 @@ const callLoadCardAggregates = (
 const createService = (groupBy: jest.Mock): MemberCardOrdersService => {
   const prisma = { memberCard: { groupBy } } as unknown as PrismaService;
   const shared = {} as unknown as MarketingSharedService;
-  return new MemberCardOrdersService(prisma, shared);
+  const expiration = {} as ClubCardOrderExpirationService;
+  return new MemberCardOrdersService(prisma, shared, expiration);
 };
 
 describe('loadCardAggregates - 查询形状', () => {
@@ -99,5 +102,54 @@ describe('loadCardAggregates - 汇总口径', () => {
     const map = await callLoadCardAggregates(service, [99]);
 
     expect(map.has(99)).toBe(false);
+  });
+});
+
+describe('listOrders - 微信侧安全关单编排', () => {
+  const user = { id: 1 } as unknown as AuthenticatedUser;
+
+  it('先调用安全关单服务（带门店范围）再查列表，不再直翻本地状态', async () => {
+    const prisma = {
+      memberCardOrder: {
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
+      },
+      memberCard: { groupBy: jest.fn().mockResolvedValue([]) },
+    };
+    const shared = {
+      resolveMembershipManagedStoreId: jest.fn().mockResolvedValue(42),
+    };
+    const expiration = {
+      scheduleBackgroundClose: jest.fn(),
+    };
+    const service = new MemberCardOrdersService(
+      prisma as unknown as PrismaService,
+      shared as unknown as MarketingSharedService,
+      expiration as unknown as ClubCardOrderExpirationService,
+    );
+
+    const result = await service.listOrders(user, {});
+
+    expect(expiration.scheduleBackgroundClose).toHaveBeenCalledWith({
+      storeId: 42,
+    });
+    expect(result.items).toEqual([]);
+  });
+
+  it('无可管理门店时不触发关单', async () => {
+    const shared = {
+      resolveMembershipManagedStoreId: jest.fn().mockResolvedValue(null),
+    };
+    const expiration = { scheduleBackgroundClose: jest.fn() };
+    const service = new MemberCardOrdersService(
+      {} as PrismaService,
+      shared as unknown as MarketingSharedService,
+      expiration as unknown as ClubCardOrderExpirationService,
+    );
+
+    await expect(service.listOrders(user, {})).resolves.toMatchObject({
+      items: [],
+    });
+    expect(expiration.scheduleBackgroundClose).not.toHaveBeenCalled();
   });
 });

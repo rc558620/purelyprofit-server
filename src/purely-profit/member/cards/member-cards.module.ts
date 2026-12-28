@@ -1,5 +1,6 @@
 // 会员卡模块：卡模板 + 持卡实例 / 核销流水 + 售卡订单 + 开台识别聚合
 import { Module } from '@nestjs/common';
+import { ClubCardsModule } from '../../../purely-club/cards/club-cards.module';
 import { MarketingModule } from '../../marketing/marketing.module';
 import { StoresModule } from '../../stores/stores.module';
 import { MemberCardIdentifyService } from './member-card-identify.service';
@@ -22,7 +23,7 @@ import { MemberCardsService } from './member-cards.service';
  * 混进持卡读服务会让该文件同时承担两个业务场景。
  */
 @Module({
-  imports: [MarketingModule, StoresModule],
+  imports: [MarketingModule, StoresModule, ClubCardsModule],
   controllers: [
     MemberCardPlansController,
     MemberCardsController,

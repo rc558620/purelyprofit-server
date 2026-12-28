@@ -14,7 +14,11 @@ import type {
 import type { ClubPaymentCallbackSettlementParams } from '../payments/club-payments.types';
 import { ClubPaymentConfirmationOrchestrator } from '../payments/club-payment-confirmation.orchestrator';
 import { ClubPaymentModeService } from '../payments/club-payment-mode.service';
-import { ClubPrepayAttemptService } from '../payments/club-prepay-attempt.service';
+import {
+  ClubPrepayAttemptService,
+  type ClubPrepayFailureReason,
+} from '../payments/club-prepay-attempt.service';
+import { ClubOrderDraftsService } from './club-order-drafts.service';
 import { ClubOrderSettlementService } from './club-order-settlement.service';
 import { ClubOrderServiceQueryService } from './club-order-service-query.service';
 import type {
@@ -38,6 +42,7 @@ export class ClubOrderServicePaymentService {
     private readonly clubOrderServiceQueryService: ClubOrderServiceQueryService,
     private readonly clubPrepayAttemptService: ClubPrepayAttemptService,
     private readonly alertService: AlertService,
+    private readonly clubOrderDraftsService: ClubOrderDraftsService,
   ) {
     this.paymentConfirmationOrchestrator =
       new ClubPaymentConfirmationOrchestrator({
@@ -91,23 +96,36 @@ export class ClubOrderServicePaymentService {
       amountFen: draft.amountFen,
       userId: currentContext.user.id,
       openid,
-      buildError: (reason) =>
-        reason === 'in_flight'
-          ? new ConflictException(
-              clubOrderError(
-                CLUB_ORDER_ERROR_CODE.STATUS_PAYMENT_IN_FLIGHT,
-                '支付请求正在处理中，请稍后重试',
-              ),
-            )
-          : new ConflictException(
-              clubOrderError(
-                CLUB_ORDER_ERROR_CODE.STATUS_PAYMENT_ATTEMPT_EXHAUSTED,
-                '支付尝试次数过多，请重新下单',
-              ),
-            ),
+      // 微信侧预下单有效期与本地草稿 expiresAtMs 严格对齐，避免本地过期后微信仍能付款
+      timeExpire: new Date(draft.expiresAtMs),
+      // 调微信下单前先把尝试单号原子写进草稿（TTL 2 小时），15 分钟 Redis 热缓存过期后仍可核对
+      onAttemptAllocated: (merchantPaymentNo) =>
+        this.clubOrderDraftsService.appendPaymentAttemptNo(
+          draft.id,
+          merchantPaymentNo,
+        ),
+      buildError: (reason) => this.buildPrepayError(reason),
     });
 
     return { orderNo: draft.orderNo, ...result };
+  }
+
+  /** 把取参互斥 / 序号耗尽原因映射为服务订单本域业务错误 */
+  private buildPrepayError(reason: ClubPrepayFailureReason): Error {
+    if (reason === 'in_flight') {
+      return new ConflictException(
+        clubOrderError(
+          CLUB_ORDER_ERROR_CODE.STATUS_PAYMENT_IN_FLIGHT,
+          '支付请求正在处理中，请稍后重试',
+        ),
+      );
+    }
+    return new ConflictException(
+      clubOrderError(
+        CLUB_ORDER_ERROR_CODE.STATUS_PAYMENT_ATTEMPT_EXHAUSTED,
+        '支付尝试次数过多，请重新下单',
+      ),
+    );
   }
 
   /**

@@ -1,12 +1,16 @@
+import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClubCardContextService } from './club-card-context.service';
 import { ClubCardQueryService } from './club-card-query.service';
 import type { ClubCurrentContext } from '../stores/club-stores.types';
+import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import {
   decodeClubCursor,
   encodeClubCursor,
 } from '../shared/club-keyset-cursor.util';
+
+const OWNER_USER = { id: 201, phone: '13800138000' } as AuthenticatedUser;
 
 /** 卡包列表游标键：与 service 内声明保持一致（单键 createdAt，不可空） */
 const CARD_CURSOR_KEYS = [{ field: 'createdAt', nullable: false }];
@@ -45,6 +49,11 @@ describe('ClubCardQueryService · 我的卡包游标分页', () => {
     memberCard: {
       count: jest.fn(),
       findMany: jest.fn(),
+      findFirst: jest.fn(),
+    },
+    memberCardTransaction: {
+      findMany: jest.fn(),
+      groupBy: jest.fn(),
     },
   };
   const contextService = {
@@ -67,6 +76,7 @@ describe('ClubCardQueryService · 我的卡包游标分页', () => {
 
     service = module.get<ClubCardQueryService>(ClubCardQueryService);
 
+    prismaService.memberCardTransaction.groupBy.mockResolvedValue([]);
     contextService.resolveOwnCustomerIds.mockResolvedValue([55]);
     contextService.resolveStoreNames.mockResolvedValue(
       new Map([[11, '望京店']]),
@@ -228,6 +238,148 @@ describe('ClubCardQueryService · 我的卡包游标分页', () => {
     expect(countWhere).toEqual({
       customerId: { in: [55] },
       AND: [{ status: { not: 'refunded' } }, { kind: 'monthly' }],
+    });
+  });
+
+  it('无 store 的纯用户上下文也能查跨店卡包，且严格限定本人 customerIds', async () => {
+    contextService.resolveOwnCustomerIds.mockResolvedValue([55, 56]);
+    contextService.resolveStoreNames.mockResolvedValue(
+      new Map([
+        [11, '望京店'],
+        [22, '朝阳店'],
+      ]),
+    );
+    prismaService.memberCard.count.mockResolvedValue(2);
+    prismaService.memberCard.findMany.mockResolvedValue([
+      buildCardRow(1, new Date(1_761_100_000_000), 22),
+      buildCardRow(2, new Date(1_761_000_000_000), 11),
+    ]);
+
+    const result = await service.listMyCards({
+      user: OWNER_USER,
+    });
+
+    expect(contextService.resolveOwnCustomerIds).toHaveBeenCalledWith(201);
+    const findManyArg = prismaService.memberCard.findMany.mock.calls[0][0];
+    expect(findManyArg.where.customerId).toEqual({ in: [55, 56] });
+    expect(result.items.map((item) => item.storeNames)).toEqual([
+      ['朝阳店'],
+      ['望京店'],
+    ]);
+  });
+
+  it('卡详情只查本人 customerIds 下的卡；他人卡按不存在抛 404 且不读流水', async () => {
+    contextService.resolveOwnCustomerIds.mockResolvedValue([55, 56]);
+    // 模拟他人卡不在 customerIds 范围内，Prisma findFirst 返回 null
+    prismaService.memberCard.findFirst.mockResolvedValue(null);
+
+    await expect(
+      service.getCardDetail({ user: OWNER_USER }, 999),
+    ).rejects.toThrow(NotFoundException);
+
+    expect(prismaService.memberCard.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 999, customerId: { in: [55, 56] } },
+      }),
+    );
+    expect(prismaService.memberCardTransaction.findMany).not.toHaveBeenCalled();
+  });
+
+  it('卡详情命中本人卡时正常返回详情与使用记录（无 store 上下文）', async () => {
+    prismaService.memberCard.findFirst.mockResolvedValue(
+      buildCardRow(88, new Date(1_761_100_000_000), 11),
+    );
+    prismaService.memberCardTransaction.findMany.mockResolvedValue([
+      {
+        id: 5,
+        storeId: 11,
+        changeType: 'purchase',
+        status: 'success',
+        deltaTimes: 10,
+        afterTimes: 10,
+        relatedSpaceNameSnapshot: null,
+        relatedSaleOrderNo: null,
+        remark: null,
+        createdAt: new Date(1_761_100_000_000),
+      },
+    ]);
+
+    const detail = await service.getCardDetail({ user: OWNER_USER }, 88);
+
+    expect(detail.id).toBe('88');
+    expect(detail.storeNames).toEqual(['望京店']);
+    expect(detail.usageRecords).toHaveLength(1);
+  });
+
+  it('本人无任何顾客档案时查卡详情直接 404，不发起卡表查询', async () => {
+    contextService.resolveOwnCustomerIds.mockResolvedValue([]);
+
+    await expect(
+      service.getCardDetail({ user: OWNER_USER }, 88),
+    ).rejects.toThrow(NotFoundException);
+    expect(prismaService.memberCard.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('开台预扣未确认期间：卡片剩余次数加回未消费预扣，不误显次数用尽（与无预扣流水的详情自洽）', async () => {
+    const row = {
+      ...buildCardRow(1, new Date(1_761_100_000_000)),
+      totalTimes: 1,
+      remainTimes: 0,
+    };
+    prismaService.memberCard.findMany.mockResolvedValue([row]);
+    prismaService.memberCard.count.mockResolvedValue(1);
+    prismaService.memberCardTransaction.groupBy.mockResolvedValue([
+      { cardId: 1, _sum: { deltaTimes: -1 } },
+    ]);
+
+    const result = await service.listMyCards(buildContext());
+
+    expect(prismaService.memberCardTransaction.groupBy).toHaveBeenCalledWith({
+      by: ['cardId'],
+      where: {
+        cardId: { in: [1] },
+        changeType: 'reserve',
+        status: 'pending',
+      },
+      _sum: { deltaTimes: true },
+    });
+    expect(result.items[0].remainTimes).toBe(1);
+    expect(result.items[0].status).toBe('active');
+  });
+
+  it('卡详情同样按加回未确认预扣展示剩余次数，且使用记录不含 pending 预扣', async () => {
+    prismaService.memberCard.findFirst.mockResolvedValue({
+      ...buildCardRow(9, new Date(1_761_100_000_000)),
+      totalTimes: 3,
+      remainTimes: 1,
+    });
+    prismaService.memberCardTransaction.groupBy.mockResolvedValue([
+      { cardId: 9, _sum: { deltaTimes: -2 } },
+    ]);
+    prismaService.memberCardTransaction.findMany.mockResolvedValue([]);
+
+    const detail = await service.getCardDetail({ user: OWNER_USER }, 9);
+
+    expect(detail.remainTimes).toBe(3);
+    expect(detail.status).toBe('active');
+    expect(detail.usageRecords).toEqual([]);
+  });
+
+  it('显式按状态筛选时，usedUp 排除仍有未确认预扣的锁定卡', async () => {
+    prismaService.memberCard.findMany.mockResolvedValue([]);
+    prismaService.memberCard.count.mockResolvedValue(0);
+
+    await service.listMyCards(buildContext(), { status: 'usedUp' });
+
+    const findManyArg = prismaService.memberCard.findMany.mock.calls[0][0];
+    expect(findManyArg.where.AND[0]).toEqual({
+      OR: [
+        { status: 'exhausted' },
+        expect.objectContaining({
+          status: 'active',
+          transactions: { none: { changeType: 'reserve', status: 'pending' } },
+        }),
+      ],
     });
   });
 });

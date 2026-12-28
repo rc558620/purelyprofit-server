@@ -134,6 +134,37 @@ describe('ClubWechatTransactionService 服务商模式口径', () => {
     });
   });
 
+  it('关单错误码精确区分 ORDERPAID、已关闭/不存在与结果未知', async () => {
+    const service = buildService();
+    const respond = (code: string) =>
+      httpService.request.mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        code,
+        message: code,
+      });
+
+    respond('ORDERPAID');
+    await expect(
+      service.closeOrder({ storeId: 1, orderNo: 'A' }),
+    ).resolves.toBe('paid');
+
+    respond('ORDER_NOT_EXIST');
+    await expect(
+      service.closeOrder({ storeId: 1, orderNo: 'B' }),
+    ).resolves.toBe('closed');
+
+    respond('ORDER_CLOSED');
+    await expect(
+      service.closeOrder({ storeId: 1, orderNo: 'C' }),
+    ).resolves.toBe('closed');
+
+    respond('SYSTEMERROR');
+    await expect(
+      service.closeOrder({ storeId: 1, orderNo: 'D' }),
+    ).rejects.toThrow('微信支付关单失败');
+  });
+
   it('直连模式回落到原生路径与单一 mchid 口径（旧行为零变化）', async () => {
     configState['wechat.partner.enabled'] = false;
 

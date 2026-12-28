@@ -8,8 +8,10 @@ import { ClubPrepayAttemptService } from '../payments/club-prepay-attempt.servic
 import { ClubWechatJsapiService } from '../payments/club-wechat-jsapi.service';
 import { ClubWechatOpenidService } from '../payments/club-wechat-openid.service';
 import { ClubWechatVerifyService } from '../payments/club-wechat-verify.service';
+import { ClubCardAttemptNoService } from './club-card-attempt-no.service';
 import { ClubCardContextService } from './club-card-context.service';
 import { ClubCardImmediateSettlementService } from './club-card-immediate-settlement.service';
+import { ClubCardOrderExpirationService } from './club-card-order-expiration.service';
 import { ClubCardOrderCreateService } from './club-card-order-create.service';
 import { ClubCardOrderReaderService } from './club-card-order-reader.service';
 import { ClubCardOrderService } from './club-card-order.service';
@@ -117,7 +119,10 @@ describe('ClubCardOrderService（并行化后契约不变）', () => {
   };
   const immediateSettlementService = { settle: jest.fn() };
   const settlementService = { settlePaidOrder: jest.fn() };
-  const wechatVerifyService = { confirmPaidOnWechat: jest.fn() };
+  const wechatVerifyService = {
+    confirmPaidOnWechat: jest.fn(),
+    acquireOrderVerifySlot: jest.fn().mockResolvedValue(true),
+  };
   // 按需取参由共享的 prepay 编排服务负责，本用例只验证购卡单侧的校验与透传
   const prepayAttemptService = { createPaymentParams: jest.fn() };
 
@@ -172,6 +177,19 @@ describe('ClubCardOrderService（并行化后契约不变）', () => {
         },
         { provide: ClubWechatVerifyService, useValue: wechatVerifyService },
         { provide: ClubPrepayAttemptService, useValue: prepayAttemptService },
+        {
+          provide: ClubCardAttemptNoService,
+          useValue: {
+            listAllAttemptOrderNos: jest.fn().mockResolvedValue([]),
+            reserveAttemptNo: jest.fn(),
+          },
+        },
+        {
+          provide: ClubCardOrderExpirationService,
+          useValue: {
+            closeExpiredUnpaidOrders: jest.fn().mockResolvedValue(0),
+          },
+        },
       ],
     }).compile();
 

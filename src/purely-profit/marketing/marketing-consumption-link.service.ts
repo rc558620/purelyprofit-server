@@ -15,10 +15,14 @@ import {
  */
 export interface LinkSpaceSettlementConsumptionParams {
   storeId: number;
+  /** 开台已识别的营销顾客档案 ID：提供时优先于手机号定位，避免扣款与记账主体错配 */
+  customerId?: number | null;
   /** 客人姓名（可为空，用于创建会员时的默认昵称） */
   guestName?: string | null;
-  /** 客人手机号（联动前提：非空才创建/关联会员） */
+  /** 客人手机号（未提供 customerId 时用于匹配/创建会员） */
   guestPhone?: string | null;
+  /** 本次结账储值余额抵扣金额（元）：写入 balancePaid，供 C 端储值流水与累计消费统计 */
+  balancePaidYuan?: number;
   /** 结算实收金额（元，含商品与时长费用，退款/纯抵扣时可能为 0 或负数） */
   totalRevenueYuan: number;
   /** 结算支付方式（SalesPaymentMethodValue） */
@@ -62,64 +66,43 @@ export class MarketingConsumptionLinkService {
    * 在事务内联动空间结算消费（DB 写入部分）。
    *
    * 约束：
-   * - guestPhone 为空 → 跳过（手机号识别口径，无手机号客人不创建会员）
+   * - 优先按 customerId 定位档案；未传 customerId 时回落手机号匹配（与识别接口一致取最新档 id desc）
    * - 结算金额 <= 0 → 跳过（纯退款/纯抵扣不记消费，避免次数虚增）
-   *
-   * @param tx 空间结算事务客户端
    */
   async linkSpaceSettlementConsumption(
     tx: Prisma.TransactionClient,
     params: LinkSpaceSettlementConsumptionParams,
   ): Promise<void> {
-    // 与营销建档口径一致：+86 / 空格 / 连字符先归一化，否则会匹配不到已有
-    // 顾客并新建重复档案，绕过门店内手机号唯一约束。
     const phone = normalizePhone(params.guestPhone);
-    if (!phone) return;
+    if (!params.customerId && !phone) return;
 
     const amountCents = Money.fromInputYuan(
       params.totalRevenueYuan,
     ).toDbCents();
     if (amountCents <= 0) return;
 
-    // 事务内按 门店 + 手机号 关联（兼容已有会员与新建会员）
-    const existing = await tx.marketingCustomer.findFirst({
-      where: { storeId: params.storeId, phone, deletedAt: null },
-      select: { id: true },
-    });
+    const customerId = await this.resolveLinkedCustomer(
+      tx,
+      params,
+      phone,
+      amountCents,
+    );
+    if (customerId === null) return;
 
-    let customerId: number;
-    if (existing) {
-      customerId = existing.id;
-      await tx.marketingCustomer.update({
-        where: { id: existing.id },
-        data: {
-          totalSpent: { increment: amountCents },
-          visitCount: { increment: 1 },
-          lastVisitAt: new Date(params.checkoutAt),
-        },
-      });
-    } else {
-      const created = await tx.marketingCustomer.create({
-        data: {
-          storeId: params.storeId,
-          name: params.guestName?.trim() || '空间顾客',
-          phone,
-          totalSpent: amountCents,
-          visitCount: 1,
-          lastVisitAt: new Date(params.checkoutAt),
-        },
-      });
-      customerId = created.id;
-    }
-
+    const balancePaidCents = Money.fromInputYuan(
+      Math.max(0, params.balancePaidYuan ?? 0),
+    ).toDbCents();
     await tx.marketingConsumption.create({
       data: {
         storeId: params.storeId,
         customerId,
         amount: amountCents,
-        balancePaid: 0,
+        balancePaid: balancePaidCents,
         pointsDeducted: 0,
-        payType: this.mapPaymentMethod(params.paymentMethod),
+        payType:
+          balancePaidCents >= amountCents
+            ? 'balance'
+            : this.mapPaymentMethod(params.paymentMethod),
         itemsSummary: params.itemsSummary?.trim() || null,
       },
     });
@@ -153,6 +136,78 @@ export class MarketingConsumptionLinkService {
       this.cacheInvalidatorService.invalidateMarketingCustomerDerived(storeId),
       this.cacheInvalidatorService.invalidateMembersDerived(storeId),
     ]);
+  }
+
+  /** 优先按开台 customerId 定位并累加消费指标；落空再按手机号匹配或新建档案 */
+  private async resolveLinkedCustomer(
+    tx: Prisma.TransactionClient,
+    params: LinkSpaceSettlementConsumptionParams,
+    phone: string | null,
+    amountCents: number,
+  ): Promise<number | null> {
+    if (params.customerId != null) {
+      const byId = await tx.marketingCustomer.findFirst({
+        where: {
+          id: params.customerId,
+          storeId: params.storeId,
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (byId) {
+        await this.touchCustomerMetrics(
+          tx,
+          byId.id,
+          amountCents,
+          params.checkoutAt,
+        );
+        return byId.id;
+      }
+    }
+
+    if (!phone) return null;
+    const existing = await tx.marketingCustomer.findFirst({
+      where: { storeId: params.storeId, phone, deletedAt: null },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    });
+    if (existing) {
+      await this.touchCustomerMetrics(
+        tx,
+        existing.id,
+        amountCents,
+        params.checkoutAt,
+      );
+      return existing.id;
+    }
+
+    const created = await tx.marketingCustomer.create({
+      data: {
+        storeId: params.storeId,
+        name: params.guestName?.trim() || '空间顾客',
+        phone,
+        totalSpent: amountCents,
+        visitCount: 1,
+        lastVisitAt: new Date(params.checkoutAt),
+      },
+    });
+    return created.id;
+  }
+
+  private async touchCustomerMetrics(
+    tx: Prisma.TransactionClient,
+    customerId: number,
+    amountCents: number,
+    checkoutAt: number,
+  ): Promise<void> {
+    await tx.marketingCustomer.update({
+      where: { id: customerId },
+      data: {
+        totalSpent: { increment: amountCents },
+        visitCount: { increment: 1 },
+        lastVisitAt: new Date(checkoutAt),
+      },
+    });
   }
 
   private mapPaymentMethod(paymentMethod: string): MarketingPayTypeValue {

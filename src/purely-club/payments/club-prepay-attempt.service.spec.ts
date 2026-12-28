@@ -112,4 +112,74 @@ describe('ClubPrepayAttemptService 尝试单号登记', () => {
       service.listAttemptOrderNos('SV20261129000001ABCD'),
     ).resolves.toEqual([]);
   });
+
+  it('传入 allocateAttemptNo 时优先用持久化分配单号，不再走 Redis incr', async () => {
+    const { service, redisService, jsapiService } = buildService();
+    const allocateAttemptNo = jest
+      .fn()
+      .mockResolvedValue('MC20261129000001ABCD-P07');
+
+    const result = await service.createPaymentParams({
+      ...params,
+      baseOrderNo: 'MC20261129000001ABCD',
+      allocateAttemptNo,
+    });
+
+    expect(redisService.incr).not.toHaveBeenCalled();
+    expect(allocateAttemptNo).toHaveBeenCalledTimes(1);
+    expect(redisService.sadd).toHaveBeenCalledWith(
+      'club:prepay:attempt-nos:MC20261129000001ABCD',
+      'MC20261129000001ABCD-P07',
+      expect.any(Number),
+    );
+    expect(jsapiService.createJsapiPaymentParams).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderNo: 'MC20261129000001ABCD-P07',
+      }),
+    );
+    expect(result.merchantPaymentNo).toBe('MC20261129000001ABCD-P07');
+  });
+
+  it('onAttemptAllocated 在调微信之前执行，且 timeExpire 透传给微信下单', async () => {
+    const { service, jsapiService } = buildService();
+    const callOrder: string[] = [];
+    const timeExpire = new Date('2026-12-27T13:00:00.000Z');
+    jsapiService.createJsapiPaymentParams.mockImplementation(() => {
+      callOrder.push('jsapi');
+      return Promise.resolve({
+        timeStamp: '1',
+        nonceStr: 'n',
+        package: 'p',
+        signType: 'RSA',
+        paySign: 's',
+      });
+    });
+    const onAttemptAllocated = jest.fn(() => {
+      callOrder.push('persist');
+      return Promise.resolve();
+    });
+
+    await service.createPaymentParams({
+      ...params,
+      timeExpire,
+      onAttemptAllocated,
+    });
+
+    expect(callOrder).toEqual(['persist', 'jsapi']);
+    expect(jsapiService.createJsapiPaymentParams).toHaveBeenCalledWith(
+      expect.objectContaining({ timeExpire }),
+    );
+  });
+
+  it('onAttemptAllocated 持久化失败时中止取参，不调用微信下单', async () => {
+    const { service, jsapiService } = buildService();
+
+    await expect(
+      service.createPaymentParams({
+        ...params,
+        onAttemptAllocated: () => Promise.reject(new Error('draft expired')),
+      }),
+    ).rejects.toThrow('draft expired');
+    expect(jsapiService.createJsapiPaymentParams).not.toHaveBeenCalled();
+  });
 });

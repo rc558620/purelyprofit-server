@@ -15,6 +15,7 @@ const card = {
   kind: 'times',
   status: 'active',
   remainTimes: 3,
+  expiresAt: new Date('2099-01-01T00:00:00.000Z'),
 } as MemberCard;
 
 const cardDto = { id: 11, remainTimes: 0 } as unknown as MemberCardDto;
@@ -269,5 +270,84 @@ describe('MemberCardsWriteService - 调次并发双写兜底', () => {
         requestId: 'req-2',
       }),
     ).rejects.toThrow('lock timeout');
+  });
+});
+
+describe('MemberCardsWriteService - 过期次数卡禁止调次', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it.each(['active', 'exhausted'] as const)(
+    'expiresAt 已过但 DB status 仍为 %s 时拒绝调次，不开事务',
+    async (status) => {
+      const harness = createService({
+        card: {
+          ...card,
+          status,
+          remainTimes: status === 'exhausted' ? 0 : 3,
+          expiresAt: new Date('2020-01-01T00:00:00.000Z'),
+        } as MemberCard,
+      });
+
+      await expect(
+        harness.service.adjustTimes(user, 11, {
+          delta: 1,
+          remark: '补 1 次',
+          requestId: 'req-expired',
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      await expect(
+        harness.service.adjustTimes(user, 11, {
+          delta: 1,
+          remark: '补 1 次',
+          requestId: 'req-expired',
+        }),
+      ).rejects.toThrow('会员卡已过期，无法调整次数');
+      expect(harness.transaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it('expiresAt 恰好等于当前时刻（<= now）也拒绝调次', async () => {
+    const nowMs = 1_800_000_000_000;
+    jest.spyOn(Date, 'now').mockReturnValue(nowMs);
+    const harness = createService({
+      card: { ...card, expiresAt: new Date(nowMs) } as MemberCard,
+    });
+
+    await expect(
+      harness.service.adjustTimes(user, 11, { delta: 1, remark: '补 1 次' }),
+    ).rejects.toThrow('会员卡已过期，无法调整次数');
+    expect(harness.transaction).not.toHaveBeenCalled();
+  });
+
+  it('expiresAt 为 null（不设到期）时允许正常调次', async () => {
+    const harness = createService({
+      card: { ...card, expiresAt: null } as MemberCard,
+    });
+
+    await expect(
+      harness.service.adjustTimes(user, 11, { delta: 1, remark: '补 1 次' }),
+    ).resolves.toEqual(cardDto);
+    expect(harness.transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('已过期卡命中同键幂等流水时仍按原成功结果返回，不重复写库', async () => {
+    const harness = createService({
+      card: {
+        ...card,
+        expiresAt: new Date('2020-01-01T00:00:00.000Z'),
+      } as MemberCard,
+      existingAudit: { deltaTimes: -3 },
+    });
+
+    await expect(
+      harness.service.adjustTimes(user, 11, {
+        delta: -3,
+        remark: '核销扣 3 次',
+        requestId: 'req-1',
+      }),
+    ).resolves.toEqual(cardDto);
+    expect(harness.transaction).not.toHaveBeenCalled();
   });
 });

@@ -176,8 +176,10 @@ model MemberCardTransaction {
 /// 「status 非 paid 才允许更新」的条件更新作为幂等闸门，与 ClubRechargeOrder 同构。
 model MemberCardOrder {
   id                 Int                     @id @default(autoincrement())
-  /// 业务订单号（微信 out_trade_no）
+  /// 业务订单号（微信回调落账基准单号；旧链路也直接作为 out_trade_no）
   orderNo            String                  @unique @map("order_no") @db.VarChar(64)
+  /// 已分配的按需取参微信商户单号（{orderNo}-P{nn}），随库持久化用于核对与安全关单
+  prepayAttemptNos   String[]                @default([]) @map("prepay_attempt_nos")
   storeId            Int                     @map("store_id")
   /// 卡模板（软删除后仍保留历史单据归属）
   planId             Int                     @map("plan_id")

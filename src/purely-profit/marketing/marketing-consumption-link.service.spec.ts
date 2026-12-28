@@ -98,6 +98,7 @@ describe('MarketingConsumptionLinkService', () => {
 
     expect(tx.marketingCustomer.findFirst).toHaveBeenCalledWith({
       where: { storeId: 18, phone: '13900001111', deletedAt: null },
+      orderBy: { id: 'desc' },
       select: { id: true },
     });
     expect(tx.marketingCustomer.update).toHaveBeenNthCalledWith(1, {
@@ -274,6 +275,7 @@ describe('MarketingConsumptionLinkService', () => {
 
     expect(tx.marketingCustomer.findFirst).toHaveBeenCalledWith({
       where: { storeId: 18, phone: '13900001111', deletedAt: null },
+      orderBy: { id: 'desc' },
       select: { id: true },
     });
     expect(tx.marketingCustomer.create).not.toHaveBeenCalled();

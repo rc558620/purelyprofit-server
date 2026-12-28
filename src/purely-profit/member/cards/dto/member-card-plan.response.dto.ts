@@ -64,9 +64,9 @@ export class MemberCardPlanDto {
   perUseTimes: number;
 
   @ApiProperty({
-    example: [],
+    example: ['3'],
     type: [String],
-    description: '可用空间类型编码，空数组表示不限',
+    description: '可用空间类型（空间类型 ID 字符串或名称），空数组表示不限',
   })
   @IsArray()
   @IsString({ each: true })

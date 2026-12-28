@@ -236,7 +236,7 @@ export class ClubCardContextService {
     return new Map(stores.map((store) => [store.id, store.name]));
   }
 
-  /** 购卡笔数（每人限购校验用；已退款不计入） */
+  /** 购卡笔数（每人限购用）：已退款/已作废不计入，已过期与已用尽仍计入累计持有 */
   async countOwnedCards(
     tx: Prisma.TransactionClient | PrismaService,
     params: { customerId: number; planId: number },
@@ -245,7 +245,7 @@ export class ClubCardContextService {
       where: {
         customerId: params.customerId,
         planId: params.planId,
-        status: { not: 'refunded' },
+        status: { notIn: ['refunded', 'voided'] },
       },
     });
   }

@@ -262,6 +262,34 @@ describe('SpaceTypesService 列表缓存', () => {
     expect(prismaService.spaceType.delete).not.toHaveBeenCalled();
   });
 
+  it('空间类型引用查询覆盖「名下仍有可用持卡」的软删模板，命中时拦截删除', async () => {
+    prismaService.spaceType.findUnique.mockResolvedValueOnce(
+      makeTypeRow({ _count: { spaces: 0 } }),
+    );
+    prismaService.memberCardPlan.findFirst.mockResolvedValueOnce({
+      id: 8,
+      name: '已软删老卡',
+    });
+
+    await expect(service.removeSpaceType(user, 101)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('已软删老卡'),
+    });
+
+    const findFirstArg =
+      prismaService.memberCardPlan.findFirst.mock.calls[0]?.[0];
+    expect(findFirstArg?.where?.AND).toEqual([
+      {
+        OR: [
+          { deletedAt: null },
+          { cards: { some: { status: { in: ['active', 'frozen'] } } } },
+        ],
+      },
+      expect.objectContaining({ OR: expect.any(Array) }),
+    ]);
+    expect(prismaService.spaceType.delete).not.toHaveBeenCalled();
+  });
+
   it('并发改名撞唯一约束时归一化为 409', async () => {
     prismaService.spaceType.findUnique.mockResolvedValueOnce(makeTypeRow());
     prismaService.spaceType.update.mockRejectedValueOnce(

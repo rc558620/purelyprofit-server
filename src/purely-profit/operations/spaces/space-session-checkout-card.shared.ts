@@ -15,6 +15,9 @@ import type { Prisma } from '@prisma/client';
 
 import {
   MEMBER_CARD_STATUS_REASONS,
+  assertGuestCountAllowed,
+  assertSpaceTypeAllowed,
+  assertWeekdayAllowed,
   resolvePerUseTimes,
 } from './space-session-card.shared';
 
@@ -122,7 +125,7 @@ export async function resolveCheckoutMemberCard(
     params.selectedCardId !== params.activeCardId
   ) {
     throw new BadRequestException(
-      '当前场次已绑定其他会员卡，请先取消开台卡绑定后再更换',
+      '当前场次开台时已绑定其他会员卡，不支持在结账时更换；请按开台绑定卡结算',
     );
   }
   if (params.customerId === null) {
@@ -144,7 +147,14 @@ export async function resolveCheckoutMemberCard(
       startsAt: true,
       expiresAt: true,
       remainTimes: true,
-      plan: { select: { perUseTimes: true } },
+      plan: {
+        select: {
+          perUseTimes: true,
+          usableSpaceTypes: true,
+          usableWeekdays: true,
+          maxGuestPerUse: true,
+        },
+      },
     },
   });
   if (!card || card.storeId !== params.storeId) {
@@ -191,6 +201,30 @@ export async function resolveCheckoutMemberCard(
     }
     if (card.expiresAt !== null && card.expiresAt <= referenceTime) {
       throw new BadRequestException(MEMBER_CARD_STATUS_REASONS.expired);
+    }
+  }
+
+  // 结账当场选卡（开台未绑卡）未经过开台模板校验，必须按当前时刻与场次参数
+  // 复核可用星期 / 适用空间类型 / 单次最多人数；开台已绑卡确认则免这三项复核。
+  if (!boundAtOpen) {
+    const sessionInfo = await tx.spaceSession.findFirst({
+      where: { id: params.sessionId },
+      select: {
+        guestCount: true,
+        space: { select: { type: { select: { id: true, name: true } } } },
+      },
+    });
+    assertWeekdayAllowed(card.plan.usableWeekdays ?? [], now);
+    assertGuestCountAllowed(
+      card.plan.maxGuestPerUse ?? null,
+      sessionInfo?.guestCount ?? undefined,
+    );
+    if (sessionInfo?.space?.type) {
+      assertSpaceTypeAllowed(
+        card.plan.usableSpaceTypes ?? [],
+        sessionInfo.space.type.id,
+        sessionInfo.space.type.name,
+      );
     }
   }
 
@@ -243,7 +277,11 @@ const confirmMemberCardReservation = async (
       changeType: 'reserve',
       status: 'pending',
     },
-    data: { status: 'done', relatedSaleOrderNo: params.saleOrderNo },
+    data: {
+      status: 'done',
+      relatedSaleOrderNo: params.saleOrderNo,
+      remark: '开台卡核销确认',
+    },
     select: { deltaTimes: true },
   });
   const confirmedTimes = flipped.reduce(

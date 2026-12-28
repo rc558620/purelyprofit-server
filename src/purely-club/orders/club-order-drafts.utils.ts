@@ -32,7 +32,8 @@ export {
 
 const CLUB_ORDER_DRAFT_KEY_PREFIX = 'club:order:draft:';
 export const CLUB_ORDER_DRAFT_TTL_SECONDS = 2 * 60 * 60;
-const CLUB_ORDER_EXPIRE_MS = 15 * 60 * 1000;
+/** 草稿待支付有效期（15 分钟）：内联预下单 time_expire 与草稿 expiresAtMs 共用同一口径 */
+export const CLUB_ORDER_EXPIRE_MS = 15 * 60 * 1000;
 const CLUB_ORDER_PAYMENT_CHANNEL: ClubOrderPaymentChannelValue =
   CLUB_CHANNEL_WECHAT;
 const CLUB_ORDER_PAYMENT_SIGN_TYPE = 'RSA';

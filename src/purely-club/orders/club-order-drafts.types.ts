@@ -85,6 +85,14 @@ export interface ClubOrderDraftPayload<
    * `POST /club/orders/service/:orderNo/payment-params` 按需取参后回填。
    */
   paymentParams: ClubWechatPaymentParamsDto | null;
+  /**
+   * 按需取参已分配过的尝试商户单号（按最近分配在前、新的在前存储并去重）。
+   *
+   * `club:prepay:attempt-nos:*` Redis 热缓存集合只有 15 分钟 TTL，早于草稿过期；
+   * 随草稿持久化（TTL 对齐 2 小时）后，即使热缓存先过期或回调丢失，主动核对仍能找齐旧尝试单号。
+   * 仅服务端内部使用，不对前端 DTO 暴露。
+   */
+  paymentAttemptNos?: string[];
   metadata: TMetadata;
 }
 

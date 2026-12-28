@@ -28,6 +28,37 @@ import {
   toServiceOrderResponse,
 } from './club-order-drafts.utils';
 
+/**
+ * 在 Redis 端原子追加尝试商户单号（新的插到数组头部、去重），并把草稿 TTL 重置为 2 小时。
+ *
+ * 整段读 → 改 → 写在同一个 Lua 脚本内执行：只改 `paymentAttemptNos` 字段，
+ * 其余字段一律取 Redis 当前最新值，不会用取参开始时的旧 draft 快照覆盖并发写入的
+ * `status` / `paymentTransactionId`。返回 1 表示已写入，0 表示草稿已不存在。
+ */
+const APPEND_PAYMENT_ATTEMPT_NO_SCRIPT = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then
+  return 0
+end
+local draft = cjson.decode(raw)
+if type(draft) ~= 'table' then
+  return 0
+end
+local attemptNos = {}
+local existing = draft['paymentAttemptNos']
+if type(existing) == 'table' then
+  for _, no in ipairs(existing) do
+    if type(no) == 'string' and no ~= ARGV[1] then
+      table.insert(attemptNos, no)
+    end
+  end
+end
+table.insert(attemptNos, 1, ARGV[1])
+draft['paymentAttemptNos'] = attemptNos
+redis.call('SET', KEYS[1], cjson.encode(draft), 'EX', tonumber(ARGV[2]))
+return 1
+`;
+
 @Injectable()
 export class ClubOrderDraftsService {
   constructor(private readonly redisService: RedisService) {}
@@ -59,10 +90,15 @@ export class ClubOrderDraftsService {
      * 草稿的 paymentParams 固定为 null，等按需取参接口回填。
      */
     skipMockPaymentParams?: boolean;
+    /**
+     * 统一的草稿创建时间锚点（毫秒）；不传时取当前时间。
+     * 内联预下单链路传入与 JSAPI `timeExpire` 同源的时间，避免两边各自 `Date.now()` 漂移。
+     */
+    now?: number;
   }): Promise<ClubOrderDraftPayload<TMetadata, TOrderType>> {
     const draft = createDraftPayload({
       ...params,
-      now: Date.now(),
+      now: params.now ?? Date.now(),
     });
 
     await this.persistDraftIfAbsent(draft);
@@ -172,6 +208,32 @@ export class ClubOrderDraftsService {
     const updated = { ...draft, paymentParams };
     await this.persistDraft(updated);
     return updated;
+  }
+
+  /**
+   * 把按需取参分配到的尝试商户单号原子写入草稿（新的在前、去重），并刷新草稿 TTL 为 2 小时。
+   *
+   * 由 `ClubPrepayAttemptService` 的 `onAttemptAllocated` 在微信下单前调用：
+   * 若草稿恰好已过期/被淘汰（脚本返回非 1），抛错中止本次取参，避免在微信侧产生孤儿预下单。
+   */
+  async appendPaymentAttemptNo(
+    orderId: string,
+    merchantPaymentNo: string,
+  ): Promise<void> {
+    const result = await this.redisService.evalScript(
+      APPEND_PAYMENT_ATTEMPT_NO_SCRIPT,
+      [buildDraftKey(orderId)],
+      [merchantPaymentNo, String(CLUB_ORDER_DRAFT_TTL_SECONDS)],
+    );
+
+    if (Number(result) !== 1) {
+      throw new NotFoundException(
+        clubOrderError(
+          CLUB_ORDER_ERROR_CODE.RESOURCE_DRAFT_NOT_FOUND,
+          '订单草稿不存在或已过期，请重新下单',
+        ),
+      );
+    }
   }
 
   toOrderStatusResponse<

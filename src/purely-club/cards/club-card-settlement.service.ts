@@ -13,14 +13,30 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
 import { CLUB_CARD_ERROR_CODE, clubCardError } from './club-cards.errors';
 import { PrismaService, TX_TIMEOUT_MEDIUM } from '../../prisma/prisma.service';
 import { CacheInvalidatorService } from '../../redis/invalidator';
+import { AlertService } from '../../shared/alert/alert.service';
 import { resolveCardExpiresAt } from '../../purely-profit/member/cards/member-card.utils';
 import { assertClubPaymentAmountMatchesAllowZero } from '../payments/club-payments.utils';
 import { buildCardNo } from './club-card-code.utils';
 import { settleCardBalancePayment } from './club-card-balance-settlement.helper';
+import {
+  buildCardDrafts,
+  buildCardTransactionDrafts,
+} from './club-card-settlement-drafts.helper';
+import {
+  type ClubCardSettleBindContext,
+  bindPurchasedCustomerToClubUser,
+} from './club-card-customer-bind.helper';
+import {
+  type CardDuplicatePaymentInfo,
+  alertCardDuplicatePayment,
+  alertCardPurchaseLimitBlockedPayment,
+  assertCardPurchaseLimitInTx,
+  findOrderNoQuietly,
+  isClubCardPurchaseLimitError,
+} from './club-card-payment-guard.helper';
 import {
   CLUB_CARD_ORDER_NOT_FOUND_MESSAGE,
   buildClubCardBalanceTransactionId,
@@ -50,23 +66,11 @@ interface ClubCardSettlementInput {
   viaBalance?: boolean;
 }
 
-/**
- * 落账后补绑所需的订单快照。
- *
- * 事务内已经整行读过订单，提交后的补绑直接复用这份快照，
- * 不再为同一行订单重复回表一次。
- */
-interface ClubCardSettleBindContext {
-  orderNo: string;
-  storeId: number;
-  customerId: number;
-  clubUserId: number | null;
-}
-
 /** 事务返回值：落账结果 + 补绑上下文（仅真实落账成功时非空） */
 interface ClubCardSettlementTxResult {
   outcome: ClubCardSettleOutcome;
   bind: ClubCardSettleBindContext | null;
+  duplicatePayment?: CardDuplicatePaymentInfo;
 }
 
 @Injectable()
@@ -76,6 +80,7 @@ export class ClubCardSettlementService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cacheInvalidatorService: CacheInvalidatorService,
+    private readonly alertService: AlertService,
   ) {}
 
   /**
@@ -106,12 +111,47 @@ export class ClubCardSettlementService {
     return this.runSettlement({ orderId, viaBalance: true });
   }
 
-  /** 落账事务本体：微信 / 余额两条链路共用，避免幂等闸门出现第二份实现 */
+  /** 落账编排：事务提交后执行缓存失效、档案补绑与重复支付告警（远程告警不进事务） */
   private async runSettlement(
     input: ClubCardSettlementInput,
   ): Promise<ClubCardSettleOutcome> {
+    try {
+      const result = await this.runSettlementTx(input);
+      if (result.outcome.settled && result.bind) {
+        await this.cacheInvalidatorService.invalidateMarketingCustomerDerived(
+          result.outcome.storeId,
+        );
+        await bindPurchasedCustomerToClubUser(
+          this.prisma,
+          this.logger,
+          result.bind,
+        );
+      }
+      if (result.duplicatePayment) {
+        await alertCardDuplicatePayment(
+          this.alertService,
+          this.logger,
+          result.duplicatePayment,
+        );
+      }
+      return result.outcome;
+    } catch (error: unknown) {
+      if (input.viaBalance !== true && isClubCardPurchaseLimitError(error)) {
+        await alertCardPurchaseLimitBlockedPayment(this.alertService, {
+          orderNo: await findOrderNoQuietly(this.prisma, input.orderId),
+          transactionId: input.params?.transactionId,
+        });
+      }
+      throw error;
+    }
+  }
+
+  /** 落账事务本体：微信 / 余额两条链路共用，避免幂等闸门出现第二份实现 */
+  private async runSettlementTx(
+    input: ClubCardSettlementInput,
+  ): Promise<ClubCardSettlementTxResult> {
     const { orderId, expectedAmountFen, params } = input;
-    const result = await this.prisma.$transaction(
+    return this.prisma.$transaction(
       async (tx): Promise<ClubCardSettlementTxResult> => {
         const order = await tx.memberCardOrder.findUnique({
           where: { id: orderId },
@@ -140,8 +180,16 @@ export class ClubCardSettlementService {
             ? buildClubCardBalanceTransactionId(order.orderNo)
             : undefined);
 
+        // 微信已核验/回调落账允许从 closed 恢复：历史只翻本地状态关掉的订单或极端竞态下，
+        // 微信真实扣款事实优先于本地超时关闭；余额支付只允许 unpaid 抢占。
         const claimed = await tx.memberCardOrder.updateMany({
-          where: { id: orderId, status: 'unpaid' },
+          where: {
+            id: orderId,
+            status:
+              input.viaBalance === true
+                ? 'unpaid'
+                : { in: ['unpaid', 'closed'] },
+          },
           data: {
             status: 'pending',
             ...(transactionId ? { transactionId } : {}),
@@ -156,11 +204,12 @@ export class ClubCardSettlementService {
             where: { id: orderId },
             select: {
               status: true,
+              transactionId: true,
               cards: { select: { id: true }, orderBy: { id: 'asc' }, take: 1 },
             },
           });
           if (current?.status !== 'paid') {
-            // 订单已取消 / 关闭却收到支付回调：不能静默成功（钱收了没卡），
+            // 订单已取消或退款等非可支付状态收到回调：不能静默成功（钱收了没卡），
             // 抛出后由死信链路留下可人工退款的记录
             throw new ConflictException(
               clubCardError(
@@ -176,12 +225,21 @@ export class ClubCardSettlementService {
               storeId: order.storeId,
             },
             bind: null,
+            // 同一笔流水重投属正常幂等；不同流水号又打进来才是重复支付（两笔微信单同时被付）
+            duplicatePayment:
+              transactionId && current.transactionId !== transactionId
+                ? {
+                    orderNo: order.orderNo,
+                    settledTransactionId: current.transactionId,
+                    duplicateTransactionId: transactionId,
+                  }
+                : undefined,
           };
         }
 
         const plan = await tx.memberCardPlan.findUnique({
           where: { id: order.planId },
-          select: { validDays: true, totalTimes: true },
+          select: { validDays: true, totalTimes: true, purchaseLimit: true },
         });
         if (!plan) {
           throw new BadRequestException(
@@ -191,6 +249,8 @@ export class ClubCardSettlementService {
             ),
           );
         }
+        // 并发限购兜底：卡模板行锁串行化复核，必须在扣余额/发卡之前抛错让事务回滚
+        await assertCardPurchaseLimitInTx(tx, order, plan.purchaseLimit);
 
         // 余额支付：扣款必须与发卡同事务，避免「钱扣了没有卡」
         if (input.viaBalance === true) {
@@ -211,68 +271,29 @@ export class ClubCardSettlementService {
         const totalTimes =
           order.kind === 'times' ? (plan.totalTimes ?? 0) : null;
 
-        // 批量发卡：原先「每张卡 2 条串行 INSERT」在 quantity 较大时会把事务持锁
-        // 窗口拉长数倍，更容易撞 TX_TIMEOUT_MEDIUM；createManyAndReturn 一条
-        // INSERT ... RETURNING 即可拿回全部卡主键，办卡流水再 createMany 一次落库，
-        // DB 往返从 2N 降到 2。
-        const cardDrafts: Prisma.MemberCardCreateManyInput[] = Array.from(
-          { length: order.quantity },
-          (_, index) => ({
-            storeId: order.storeId,
-            planId: order.planId,
-            cardNo: buildCardNo(order.orderNo, index),
-            kind: order.kind,
-            nameSnapshot: order.planNameSnapshot,
-            customerId: order.customerId,
-            status: 'active',
-            startsAt: paidAt,
-            expiresAt,
-            totalTimes,
-            usedTimes: totalTimes === null ? null : 0,
-            remainTimes: totalTimes,
-            pricePaid: order.unitAmount,
-            sourceType: 'club_order',
-            orderId: order.id,
-          }),
+        // 批量发卡：一次 createManyAndReturn 拿主键 + 一次 createMany 写流水，
+        // DB 往返固定为 2 次，避免 quantity 较大时拉长事务持锁窗口。
+        const cardDrafts = buildCardDrafts(
+          order,
+          paidAt,
+          expiresAt,
+          totalTimes,
         );
-
-        // createManyAndReturn 不保证返回顺序，统一用 cardNo 反查卡主键
         const createdCards = cardDrafts.length
           ? await tx.memberCard.createManyAndReturn({
               data: cardDrafts,
               select: { id: true, cardNo: true },
             })
           : [];
+        // createManyAndReturn 不保证返回顺序，统一用 cardNo 反查卡主键
         const cardIdByNo = new Map(
           createdCards.map((card) => [card.cardNo, card.id] as const),
         );
-
-        // 办卡流水：append-only，后续核销 / 释放都追加新行，绝不改写这一条
-        const transactionDrafts: Prisma.MemberCardTransactionCreateManyInput[] =
-          cardDrafts.map((draft) => {
-            const cardId = cardIdByNo.get(draft.cardNo);
-            if (cardId === undefined) {
-              // 返回值与入参一一对应，缺失说明数据库返回异常，整笔落账回滚
-              throw new ConflictException(
-                clubCardError(
-                  CLUB_CARD_ERROR_CODE.STATUS_SETTLEMENT_NOT_ALLOWED,
-                  '购卡发卡结果不完整，落账已回滚',
-                ),
-              );
-            }
-            return {
-              storeId: order.storeId,
-              cardId,
-              changeType: 'purchase',
-              status: 'done',
-              deltaTimes: totalTimes ?? 0,
-              beforeTimes: totalTimes === null ? null : 0,
-              afterTimes: totalTimes,
-              relatedOrderId: order.id,
-              operatorType: 'club',
-              remark: 'C 端购卡开通',
-            };
-          });
+        const transactionDrafts = buildCardTransactionDrafts(
+          cardDrafts,
+          cardIdByNo,
+          totalTimes,
+        );
 
         if (transactionDrafts.length > 0) {
           await tx.memberCardTransaction.createMany({
@@ -317,81 +338,5 @@ export class ClubCardSettlementService {
       },
       { timeout: TX_TIMEOUT_MEDIUM },
     );
-
-    if (result.outcome.settled && result.bind) {
-      // 卡包与顾客详情是商家端营销衍生数据，落账后必须失效，
-      // 否则商家端要等缓存 TTL 才看得到新卡
-      await this.cacheInvalidatorService.invalidateMarketingCustomerDerived(
-        result.outcome.storeId,
-      );
-      // 无主档案补绑必须在提交后执行：它是读侧归因修正，不能让事务因唯一约束冲突回滚
-      await this.bindPurchasedCustomerToClubUser(result.bind);
-    }
-
-    return result.outcome;
-  }
-
-  /**
-   * 把本次购卡所用的顾客档案补绑到下单的 C 端用户。
-   *
-   * 下单侧允许按手机号降级落到「无主档案」（clubUserId = null），而卡包 / 卡详情只按
-   * clubUserId 聚合本人档案——不补绑就会出现「钱付了、卡发了，卡包里却没有这张卡」。
-   * 因此落账成功后必须把这条档案的归属补齐，让下单口径与查询口径重新对齐。
-   *
-   * 订单快照由事务内已读行直接传入：提交后不再为同一行订单重复回表一次。
-   */
-  private async bindPurchasedCustomerToClubUser(
-    order: ClubCardSettleBindContext,
-  ): Promise<void> {
-    try {
-      if (order.clubUserId === null) {
-        return;
-      }
-
-      const customer = await this.prisma.marketingCustomer.findUnique({
-        where: { id: order.customerId },
-        select: { id: true, clubUserId: true, deletedAt: true },
-      });
-      if (
-        !customer ||
-        customer.clubUserId !== null ||
-        customer.deletedAt !== null
-      ) {
-        return;
-      }
-
-      // 该门店已有本人绑定档案时不抢绑，避免撞 uq_marketing_customers_store_club_user
-      const bound = await this.prisma.marketingCustomer.findFirst({
-        where: {
-          storeId: order.storeId,
-          clubUserId: order.clubUserId,
-          deletedAt: null,
-        },
-        select: { id: true },
-      });
-      if (bound) {
-        return;
-      }
-
-      // 条件更新兜底并发：另一个请求已把 clubUserId 写进去时不再覆盖
-      const updated = await this.prisma.marketingCustomer.updateMany({
-        where: { id: customer.id, clubUserId: null },
-        data: { clubUserId: order.clubUserId },
-      });
-      if (updated.count === 0) {
-        return;
-      }
-
-      this.logger.log(
-        `购卡补绑顾客档案: orderNo=${order.orderNo}, customerId=${customer.id}, clubUserId=${order.clubUserId}`,
-      );
-    } catch (error) {
-      // 补绑只影响卡包可见性，不能让已完成的落账报错；失败可凭日志人工修复
-      this.logger.warn(
-        `购卡补绑顾客档案失败: orderNo=${order.orderNo}, reason=${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
   }
 }

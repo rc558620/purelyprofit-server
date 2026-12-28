@@ -4,7 +4,7 @@
 // 「当场扣款落账」（储值余额支付 / 开发态手动确认）在
 // ClubScanOrderingBalanceCheckoutService —— 两者对失败的处理完全不同，
 // 微信发起失败只是没拉起收银台，落账失败则涉及资金与状态机。
-import { ConflictException, Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import {
   CLUB_SCAN_ORDERING_ERROR_CODE,
   clubScanOrderingError,
@@ -12,19 +12,29 @@ import {
 import { randomBytes } from 'node:crypto';
 import { ScanOrderPaymentAttemptStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AlertService } from '../../shared/alert/alert.service';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { ClubWechatJsapiService } from '../payments/club-wechat-jsapi.service';
-import { CLUB_CHANNEL_WECHAT_JSAPI } from '../payments/club-payment-channels.constants';
+import {
+  CLUB_CHANNEL_WECHAT_JSAPI,
+  isBalancePaymentChannel,
+} from '../payments/club-payment-channels.constants';
+import { ClubWechatTransactionService } from '../payments/club-wechat-transaction.service';
+import { ClubWechatVerifyService } from '../payments/club-wechat-verify.service';
 import { ClubWechatOpenidService } from '../payments/club-wechat-openid.service';
 import { ClubScanOrderingBalanceCheckoutService } from './club-scan-ordering-balance-checkout.service';
 import { ClubScanOrderingDevelopmentCheckoutService } from './club-scan-ordering-development-checkout.service';
+import { ClubScanOrderingPaymentService } from './club-scan-ordering-payment.service';
+import { PAYMENT_TIMEOUT_MS } from './club-scan-ordering-order-create.helper';
+import {
+  reportWechatCloseFailure,
+  settlePaidWechatCandidates,
+  toWechatTradeNoBase,
+  type WechatPreCloseDeps,
+} from './scan-ordering-wechat-close.helper';
 
 /** 在途支付尝试回收阈值：超过该时长仍处 created/paying 的尝试视为已放弃 */
 const SCAN_PAYMENT_ATTEMPT_TTL_MS = 5 * 60 * 1000;
-
-/** 微信 out_trade_no 仅允许数字/大小写字母/_/-/|/*，剔除订单号中的 # 等非法字符。 */
-const toWechatTradeNoBase = (orderNo: string): string =>
-  orderNo.replace(/[^A-Za-z0-9_\-|*]/g, '');
 
 /** 可发起微信支付的订单字段 */
 interface PayableScanOrder {
@@ -35,14 +45,29 @@ interface PayableScanOrder {
   paymentExpiresAt: Date | null;
 }
 
+/** 换单回收时的旧尝试记录 */
+interface StaleAttemptRow {
+  id: number;
+  storeId: number;
+  merchantPaymentNo: string;
+  amount: number;
+  paymentChannel: string | null;
+}
+
 @Injectable()
 export class ClubScanOrderingCheckoutService {
+  private readonly logger = new Logger(ClubScanOrderingCheckoutService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly wechatJsapiService: ClubWechatJsapiService,
     private readonly clubWechatOpenidService: ClubWechatOpenidService,
     private readonly balanceCheckoutService: ClubScanOrderingBalanceCheckoutService,
     private readonly developmentCheckoutService: ClubScanOrderingDevelopmentCheckoutService,
+    private readonly transactionService: ClubWechatTransactionService,
+    private readonly wechatVerifyService: ClubWechatVerifyService,
+    private readonly paymentService: ClubScanOrderingPaymentService,
+    private readonly alertService: AlertService,
   ) {}
 
   /** 发起微信 JSAPI 支付：占用一笔在途支付尝试并换取收银台参数 */
@@ -149,11 +174,13 @@ export class ClubScanOrderingCheckoutService {
   }
 
   /**
-   * 回收超时仍在途的尝试，避免用户放弃收银台后同订单长期无法重试。
-   * 真实微信支付回调会按 merchantPaymentNo 幂等落账，回收不会造成重复结算。
+   * 回收超时仍在途的尝试：本地标 failed 前先关闭对应微信尝试单。
+   * - 微信关单 closed → 才允许本地标 failed；
+   * - 微信关单 paid → 强核对补落账并抛 409，阻止继续发起第二笔收款；
+   * - 微信关单异常 → 本地保持原状态并告警，抛 409 提示稍后重试（不中断主流程到 500）。
    */
   private async closeStaleAttempts(orderId: number): Promise<void> {
-    await this.prisma.scanOrderPaymentAttempt.updateMany({
+    const staleAttempts = await this.prisma.scanOrderPaymentAttempt.findMany({
       where: {
         orderId,
         status: {
@@ -164,8 +191,120 @@ export class ClubScanOrderingCheckoutService {
         },
         createdAt: { lt: new Date(Date.now() - SCAN_PAYMENT_ATTEMPT_TTL_MS) },
       },
-      data: { status: ScanOrderPaymentAttemptStatus.failed },
+      select: {
+        id: true,
+        storeId: true,
+        merchantPaymentNo: true,
+        amount: true,
+        paymentChannel: true,
+      },
     });
+    if (staleAttempts.length === 0) return;
+
+    const deps = this.wechatPreCloseDeps();
+    const closableIds: number[] = [];
+    let paidSeen = false;
+    let failedSeen = false;
+    for (const attempt of staleAttempts) {
+      const outcome = await this.closeStaleAttempt(
+        deps,
+        orderId,
+        attempt,
+        closableIds,
+      );
+      if (outcome === 'paid') paidSeen = true;
+      if (outcome === 'failed') failedSeen = true;
+    }
+
+    if (closableIds.length > 0) {
+      await this.prisma.scanOrderPaymentAttempt.updateMany({
+        where: {
+          id: { in: closableIds },
+          status: {
+            in: [
+              ScanOrderPaymentAttemptStatus.created,
+              ScanOrderPaymentAttemptStatus.paying,
+            ],
+          },
+        },
+        data: { status: ScanOrderPaymentAttemptStatus.failed },
+      });
+    }
+    this.assertStaleAttemptsRecovered(paidSeen, failedSeen);
+  }
+
+  private async closeStaleAttempt(
+    deps: WechatPreCloseDeps,
+    orderId: number,
+    attempt: StaleAttemptRow,
+    closableIds: number[],
+  ): Promise<'closed' | 'paid' | 'failed'> {
+    if (isBalancePaymentChannel(attempt.paymentChannel)) {
+      closableIds.push(attempt.id);
+      return 'closed';
+    }
+    try {
+      const result = await deps.transactionService.closeOrder({
+        storeId: attempt.storeId,
+        orderNo: attempt.merchantPaymentNo,
+      });
+      if (result === 'closed') {
+        closableIds.push(attempt.id);
+        return 'closed';
+      }
+      await settlePaidWechatCandidates(
+        deps,
+        { id: orderId, storeId: attempt.storeId },
+        [attempt],
+        [attempt.merchantPaymentNo],
+      );
+      return 'paid';
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error);
+      await reportWechatCloseFailure(
+        deps,
+        {
+          id: orderId,
+          storeId: attempt.storeId,
+          orderNo: attempt.merchantPaymentNo,
+        },
+        attempt.merchantPaymentNo,
+        reason,
+      );
+      return 'failed';
+    }
+  }
+
+  private assertStaleAttemptsRecovered(
+    paidSeen: boolean,
+    failedSeen: boolean,
+  ): void {
+    if (paidSeen) {
+      throw new ConflictException(
+        clubScanOrderingError(
+          CLUB_SCAN_ORDERING_ERROR_CODE.STATUS_ORDER_STATE_CHANGED,
+          '微信支付已完成或正在确认，请刷新订单状态',
+        ),
+      );
+    }
+    if (failedSeen) {
+      throw new ConflictException(
+        clubScanOrderingError(
+          CLUB_SCAN_ORDERING_ERROR_CODE.STATUS_PAYMENT_IN_FLIGHT,
+          '原支付单关闭中，请稍后重试',
+        ),
+      );
+    }
+  }
+
+  private wechatPreCloseDeps(): WechatPreCloseDeps {
+    return {
+      transactionService: this.transactionService,
+      wechatVerifyService: this.wechatVerifyService,
+      paymentService: this.paymentService,
+      alertService: this.alertService,
+      logger: this.logger,
+    };
   }
 
   /** 同一订单同时只允许一笔在途支付尝试，避免重复拉起收银台 */
@@ -212,6 +351,10 @@ export class ClubScanOrderingCheckoutService {
           description: `扫码点餐订单 ${order.orderNo}`,
           amountFen: order.payableAmount,
           openid,
+          // 与本地支付窗口一致：优先用建单写入的 paymentExpiresAt；
+          // 历史无截止时间订单回退到建单同款 PAYMENT_TIMEOUT_MS 常量。
+          timeExpire:
+            order.paymentExpiresAt ?? new Date(Date.now() + PAYMENT_TIMEOUT_MS),
         });
       await this.markAttempt(attemptId, ScanOrderPaymentAttemptStatus.created);
       return { paymentAttemptId: attemptId, merchantPaymentNo, paymentParams };

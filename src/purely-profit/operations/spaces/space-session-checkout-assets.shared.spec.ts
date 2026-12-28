@@ -188,6 +188,7 @@ describe('deductCheckoutCustomerBalance', () => {
         id: 9,
         storeId: 3,
         deletedAt: null,
+        status: 'active',
         balance: { gte: 3000 },
       },
       data: { balance: { decrement: 3000 } },

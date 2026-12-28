@@ -170,15 +170,24 @@ export class SpaceTypesService {
     const plan = await this.prisma.memberCardPlan.findFirst({
       where: {
         storeId,
-        deletedAt: null,
-        ...(scene === 'delete'
-          ? {
-              OR: [
-                { usableSpaceTypes: { has: type.name } },
-                { usableSpaceTypes: { has: String(type.id) } },
-              ],
-            }
-          : { usableSpaceTypes: { has: type.name } }),
+        AND: [
+          {
+            // 未删除模板保护其配置；已软删模板若仍持有可用卡（active/frozen），
+            // 开台/结账运行时仍会读取其 usableSpaceTypes，同样不能放行引用失效
+            OR: [
+              { deletedAt: null },
+              { cards: { some: { status: { in: ['active', 'frozen'] } } } },
+            ],
+          },
+          scene === 'delete'
+            ? {
+                OR: [
+                  { usableSpaceTypes: { has: type.name } },
+                  { usableSpaceTypes: { has: String(type.id) } },
+                ],
+              }
+            : { usableSpaceTypes: { has: type.name } },
+        ],
       },
       select: { id: true, name: true },
     });

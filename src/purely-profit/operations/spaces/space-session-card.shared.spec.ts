@@ -28,8 +28,10 @@ const buildTimesCard = (overrides: Record<string, unknown> = {}) => ({
 
 describe('space-session-card.shared', () => {
   const mocks = {
+    $queryRaw: jest.fn(),
     memberCard: {
       findFirst: jest.fn(),
+      updateMany: jest.fn(),
       updateManyAndReturn: jest.fn(),
     },
     memberCardTransaction: {
@@ -56,6 +58,8 @@ describe('space-session-card.shared', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mocks.memberCardTransaction.create.mockResolvedValue({ id: 501 });
+    mocks.memberCardTransaction.findMany.mockResolvedValue([{ cardId: 36 }]);
+    mocks.$queryRaw.mockResolvedValue([{ id: 36 }]);
   });
 
   describe('assertMemberCardUsable', () => {
@@ -184,6 +188,80 @@ describe('space-session-card.shared', () => {
         '该会员卡今日不可用',
       );
     });
+
+    it('星期限制按上海时区：UTC 周日 16:30（北京周一 00:30）配星期一可用通过', async () => {
+      // 2026-06-07T16:30:00Z 在上海时区为 2026-06-08（周一）00:30，
+      // 若误用 UTC/进程本地 getDay() 会算成周日而拒绝
+      mocks.memberCard.findFirst.mockResolvedValue(
+        buildTimesCard({
+          plan: {
+            perUseTimes: 1,
+            usableSpaceTypes: [],
+            usableWeekdays: [1],
+            maxGuestPerUse: null,
+          },
+        }),
+      );
+
+      await expect(
+        assertMemberCardUsable(tx, {
+          ...baseParams,
+          now: new Date('2026-06-07T16:30:00.000Z'),
+        }),
+      ).resolves.toMatchObject({ cardId: 36 });
+    });
+
+    it('星期限制按上海时区：UTC 周日 16:30（北京周一 00:30）配星期日拒绝', async () => {
+      mocks.memberCard.findFirst.mockResolvedValue(
+        buildTimesCard({
+          plan: {
+            perUseTimes: 1,
+            usableSpaceTypes: [],
+            usableWeekdays: [7],
+            maxGuestPerUse: null,
+          },
+        }),
+      );
+
+      await expect(
+        assertMemberCardUsable(tx, {
+          ...baseParams,
+          now: new Date('2026-06-07T16:30:00.000Z'),
+        }),
+      ).rejects.toThrow('该会员卡今日不可用');
+    });
+
+    it.each([
+      { utc: '2026-06-07T15:59:59.000Z', label: '北京周日 23:59:59', iso: 7 },
+      { utc: '2026-06-07T16:00:00.000Z', label: '北京周一 00:00:00', iso: 1 },
+      { utc: '2026-06-07T23:59:59.000Z', label: '北京周一 07:59:59', iso: 1 },
+      { utc: '2026-06-13T16:00:00.000Z', label: '北京周日 00:00:00', iso: 7 },
+    ])(
+      '上海星期边界（$label）映射 ISO 星期 $iso，不依赖进程本地时区',
+      async ({ utc, iso }) => {
+        const buildPlanWithWeekdays = (usableWeekdays: number[]) => ({
+          perUseTimes: 1,
+          usableSpaceTypes: [],
+          usableWeekdays,
+          maxGuestPerUse: null,
+        });
+
+        mocks.memberCard.findFirst.mockResolvedValue(
+          buildTimesCard({ plan: buildPlanWithWeekdays([iso]) }),
+        );
+        await expect(
+          assertMemberCardUsable(tx, { ...baseParams, now: new Date(utc) }),
+        ).resolves.toMatchObject({ cardId: 36 });
+
+        const otherIso = iso === 7 ? 1 : 7;
+        mocks.memberCard.findFirst.mockResolvedValue(
+          buildTimesCard({ plan: buildPlanWithWeekdays([otherIso]) }),
+        );
+        await expect(
+          assertMemberCardUsable(tx, { ...baseParams, now: new Date(utc) }),
+        ).rejects.toThrow('该会员卡今日不可用');
+      },
+    );
 
     it('开台人数超过模板上限时拒绝开台', async () => {
       mocks.memberCard.findFirst.mockResolvedValue(
@@ -353,7 +431,7 @@ describe('space-session-card.shared', () => {
       expect(mocks.memberCard.updateManyAndReturn).toHaveBeenCalledWith({
         where: { id: 36 },
         data: { remainTimes: { increment: 2 } },
-        select: { remainTimes: true },
+        select: { remainTimes: true, status: true },
       });
       expect(mocks.memberCardTransaction.createMany).toHaveBeenCalledWith({
         data: [
@@ -388,7 +466,7 @@ describe('space-session-card.shared', () => {
       expect(mocks.memberCard.updateManyAndReturn).toHaveBeenCalledWith({
         where: { id: 36 },
         data: { remainTimes: { increment: 4 } },
-        select: { remainTimes: true },
+        select: { remainTimes: true, status: true },
       });
 
       const rows = mocks.memberCardTransaction.createMany.mock.calls[0][0]
@@ -446,7 +524,7 @@ describe('space-session-card.shared', () => {
       expect(mocks.memberCard.updateManyAndReturn).toHaveBeenCalledWith({
         where: { id: 36 },
         data: { remainTimes: { increment: 1 } },
-        select: { remainTimes: true },
+        select: { remainTimes: true, status: true },
       });
       expect(result).toEqual({ releasedTransactions: 1, restoredTimes: 1 });
     });
@@ -471,6 +549,46 @@ describe('space-session-card.shared', () => {
       expect(mocks.memberCard.updateManyAndReturn).not.toHaveBeenCalled();
       expect(mocks.memberCardTransaction.createMany).not.toHaveBeenCalled();
       expect(result).toEqual({ releasedTransactions: 1, restoredTimes: 0 });
+    });
+
+    it('卡处于 exhausted 且释放后余次 > 0 时恢复为 active', async () => {
+      mocks.memberCardTransaction.updateManyAndReturn.mockResolvedValue([
+        reservationRow({ deltaTimes: -2 }),
+      ]);
+      mocks.memberCard.updateManyAndReturn.mockResolvedValue([
+        { remainTimes: 2, status: 'exhausted' },
+      ]);
+      mocks.memberCard.updateMany.mockResolvedValue({ count: 1 });
+
+      await releaseMemberCardReservation(tx, { sessionId: 9 });
+
+      expect(mocks.memberCard.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 36,
+          status: 'exhausted',
+          OR: [{ expiresAt: null }, { expiresAt: { gt: expect.any(Date) } }],
+        },
+        data: { status: 'active' },
+      });
+    });
+
+    it('释放后余次仍 <= 0 或非 exhausted 状态时不回写 active', async () => {
+      mocks.memberCardTransaction.updateManyAndReturn.mockResolvedValue([
+        reservationRow({ deltaTimes: -2 }),
+      ]);
+      mocks.memberCard.updateManyAndReturn.mockResolvedValueOnce([
+        { remainTimes: 0, status: 'exhausted' },
+      ]);
+      await releaseMemberCardReservation(tx, { sessionId: 9 });
+
+      for (const status of ['active', 'frozen', 'expired', 'voided'] as const) {
+        mocks.memberCard.updateManyAndReturn.mockResolvedValueOnce([
+          { remainTimes: 4, status },
+        ]);
+        await releaseMemberCardReservation(tx, { sessionId: 9 });
+      }
+
+      expect(mocks.memberCard.updateMany).not.toHaveBeenCalled();
     });
 
     it('限定 cardId 时把卡范围带进 UPDATE 条件', async () => {

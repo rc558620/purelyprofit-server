@@ -37,6 +37,29 @@ export async function releaseMemberCardReservation(
 ): Promise<MemberCardReleaseResult> {
   const remark = params.remark ?? '开台取消释放预扣';
 
+  /*
+   * 锁顺序必须与开台 / 结账 / 作废一致：先按 id 升序锁 member_cards 行，再改 member_card_transactions。
+   * 若反过来先锁流水再锁卡，与同卡并发的结账确认（先锁卡后写流水）会形成 AB-BA 死锁（40P01）。
+   * 这里的 findMany 是普通快照读不拿行锁；真正的预扣归属仍以随后带 pending 条件的原子更新返回为准。
+   */
+  const pendingCardRows = await tx.memberCardTransaction.findMany({
+    where: {
+      relatedSessionId: params.sessionId,
+      changeType: 'reserve',
+      status: 'pending',
+      ...(params.cardId === undefined ? {} : { cardId: params.cardId }),
+    },
+    select: { cardId: true },
+  });
+  const cardIdsToLock = Array.from(
+    new Set(pendingCardRows.map((row) => row.cardId)),
+  ).sort((a, b) => a - b);
+  for (const cardId of cardIdsToLock) {
+    await tx.$queryRaw<Array<{ id: number }>>`
+      SELECT id FROM member_cards WHERE id = ${cardId} FOR UPDATE
+    `;
+  }
+
   const cancelled = await tx.memberCardTransaction.updateManyAndReturn({
     where: {
       relatedSessionId: params.sessionId,
@@ -75,9 +98,22 @@ export async function releaseMemberCardReservation(
     const restored = await tx.memberCard.updateManyAndReturn({
       where: { id: cardId },
       data: { remainTimes: { increment: restoreTimes } },
-      select: { remainTimes: true },
+      select: { remainTimes: true, status: true },
     });
-    remainCursorByCard.set(cardId, restored[0]?.remainTimes ?? null);
+    const row = restored[0];
+    const nextRemain = row?.remainTimes ?? null;
+    // 仅修复「用尽态 + 实际有余次 + 未过期」的状态漂移；绝不触碰 frozen / refunded / expired / voided
+    if (row?.status === 'exhausted' && (nextRemain ?? 0) > 0) {
+      await tx.memberCard.updateMany({
+        where: {
+          id: cardId,
+          status: 'exhausted',
+          OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        },
+        data: { status: 'active' },
+      });
+    }
+    remainCursorByCard.set(cardId, nextRemain);
   }
 
   // 逆序回推：卡内最终余次已知，逐条往前减即得该条流水的 after / before

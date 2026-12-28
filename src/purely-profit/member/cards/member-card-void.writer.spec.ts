@@ -167,7 +167,7 @@ describe('applyCardVoid - 占用冲突', () => {
 
     await expect(
       applyCardVoid(tx, { card: buildCard(), ...context }),
-    ).rejects.toThrow('未释放的开台预扣');
+    ).rejects.toThrow('开台未结账的预扣占用');
     expect(tx.memberCard.updateMany).not.toHaveBeenCalled();
   });
 

@@ -52,6 +52,7 @@ describe('resolveOpenSessionMemberCardSnapshot - 作废卡与行锁', () => {
     const tx = {
       $queryRaw: jest.fn().mockResolvedValue([{ id: 36 }]),
       memberCard: { findFirst: jest.fn().mockResolvedValue(buildCard()) },
+      spaceSession: { findFirst: jest.fn().mockResolvedValue(null) },
     } as unknown as Prisma.TransactionClient;
 
     await resolveOpenSessionMemberCardSnapshot(tx, space, payload);
@@ -70,6 +71,7 @@ describe('resolveOpenSessionMemberCardSnapshot - 作废卡与行锁', () => {
           .fn()
           .mockResolvedValue(buildCard({ kind: 'monthly', remainTimes: null })),
       },
+      spaceSession: { findFirst: jest.fn().mockResolvedValue(null) },
     } as unknown as Prisma.TransactionClient;
 
     const snapshot = await resolveOpenSessionMemberCardSnapshot(
@@ -88,11 +90,32 @@ describe('resolveOpenSessionMemberCardSnapshot - 作废卡与行锁', () => {
       memberCard: {
         findFirst: jest.fn().mockResolvedValue(buildCard({ status: 'voided' })),
       },
+      spaceSession: { findFirst: jest.fn().mockResolvedValue(null) },
     } as unknown as Prisma.TransactionClient;
 
     await expect(
       resolveOpenSessionMemberCardSnapshot(tx, space, payload),
     ).rejects.toThrow('该会员卡已作废，无法使用');
+  });
+
+  it('同一张卡已被其它未结账场次占用时拒绝再次开台（时长卡也不能一卡多开）', async () => {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 36 }]),
+      memberCard: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue(buildCard({ kind: 'monthly', remainTimes: null })),
+      },
+      spaceSession: { findFirst: jest.fn().mockResolvedValue({ id: 999 }) },
+    } as unknown as Prisma.TransactionClient;
+
+    await expect(
+      resolveOpenSessionMemberCardSnapshot(tx, space, payload),
+    ).rejects.toThrow('该会员卡正在其他未结账的空间场次使用');
+    expect(tx.spaceSession.findFirst).toHaveBeenCalledWith({
+      where: { activeCardId: 36, status: 'active' },
+      select: { id: true },
+    });
   });
 
   it('缺少会员信息时拒绝，不加锁', async () => {

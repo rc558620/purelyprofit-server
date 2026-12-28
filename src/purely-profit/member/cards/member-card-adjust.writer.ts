@@ -1,7 +1,7 @@
-// 手动增减次数事务：条件更新（防超扣 / 防并发覆盖）→ 状态校正 → 写 adjust 流水
+// 手动增减次数事务：卡行排他锁 → 占用守卫 → 条件更新 → 状态校正 → 写 adjust 流水
 //
-// 并发口径：所有次数变更都走带条件的 updateMany，用影响行数裁决，
-// 禁止「先读 remainTimes 再写回」的裸 read-modify-write。
+// 并发口径：先与开台 / 结账 / 作废同序锁 member_cards 行（FOR UPDATE）再判断占用，
+// 次数写入仍走带条件的 updateMany，禁止无锁的裸 read-modify-write。
 import { ConflictException } from '@nestjs/common';
 import type { MemberCard, Prisma } from '@prisma/client';
 import {
@@ -41,6 +41,43 @@ function resolveStatusAfterAdjust(
 }
 
 /**
+ * 扣减后若会将余次归零，且仍有未释放预扣或活动场次，则拒绝调次。
+ *
+ * 必须在持有卡行锁后调用：否则并发开台可能在检查后插入预扣，或调次先置 exhausted
+ * 导致进行中的预扣无法结账确认、释放后又因 DB 状态卡在 exhausted 而不可用。
+ */
+async function assertNotExhaustingOccupiedCard(
+  tx: Prisma.TransactionClient,
+  cardId: number,
+  delta: number,
+  currentRemainTimes: number | null,
+): Promise<void> {
+  if (delta >= 0 || (currentRemainTimes ?? 0) + delta > 0) {
+    return;
+  }
+
+  const activeSession = await tx.spaceSession.findFirst({
+    where: { activeCardId: cardId, status: 'active' },
+    select: { id: true },
+  });
+  if (activeSession) {
+    throw new ConflictException(
+      '该会员卡正在被未结账的空间场次使用，请先完成对应场次结账后再扣减次数',
+    );
+  }
+
+  const pendingReserve = await tx.memberCardTransaction.findFirst({
+    where: { cardId, changeType: 'reserve', status: 'pending' },
+    select: { id: true },
+  });
+  if (pendingReserve) {
+    throw new ConflictException(
+      '该会员卡存在开台未结账的预扣占用，请先完成对应场次结账后再扣减次数',
+    );
+  }
+}
+
+/**
  * 执行手动调次。返回调整后的剩余次数。
  *
  * 减次数时条件里带 remainTimes >= |delta|：并发两次扣减只会有一次成功，
@@ -51,6 +88,30 @@ export async function applyTimesAdjustment(
   context: AdjustTimesWriteContext,
 ): Promise<number> {
   const { card, delta } = context;
+
+  await tx.$queryRaw<Array<{ id: number }>>`
+    SELECT id FROM member_cards WHERE id = ${card.id} AND store_id = ${card.storeId} FOR UPDATE
+  `;
+  const current = await tx.memberCard.findUnique({
+    where: { id: card.id },
+    select: { remainTimes: true, status: true, expiresAt: true },
+  });
+  if (
+    !current ||
+    !MEMBER_CARD_ADJUSTABLE_STATUS_VALUES.includes(current.status)
+  ) {
+    throw new ConflictException('会员卡状态已变更或剩余次数不足，请刷新后重试');
+  }
+  // 持行锁后按最新快照复核到期时间，防事务外前置检查通过后到期
+  if (current.expiresAt !== null && current.expiresAt.getTime() <= Date.now()) {
+    throw new ConflictException('会员卡已过期，无法调整次数');
+  }
+  await assertNotExhaustingOccupiedCard(
+    tx,
+    card.id,
+    delta,
+    current.remainTimes,
+  );
 
   const updated = await tx.memberCard.updateMany({
     where: {

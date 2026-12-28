@@ -32,7 +32,7 @@ export class ClubCardOrderReaderService {
    * 兼容数字 ID 是为了历史深链与人工排查方便。
    */
   async findOwnedOrder(
-    currentContext: ClubCurrentContext,
+    currentContext: Pick<ClubCurrentContext, 'user'>,
     orderId: string,
   ): Promise<MemberCardOrder> {
     const trimmed = orderId.trim();
