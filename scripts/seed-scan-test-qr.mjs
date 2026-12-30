@@ -11,8 +11,9 @@
  *   SEED_STORE_ID       目标门店 ID（命令行参数优先）
  *   SEED_TABLE_CODE     桌台编码，默认 TEST-01
  *   SEED_TABLE_NAME     桌台名称，默认「联调测试桌」
- *   SCAN_QR_BASE_URL    二维码内容前缀（默认取 CLUB_PUBLIC_BASE_URL）
- *                       两者都为空时二维码内容回退为裸 token
+ *   SCAN_QR_BASE_URL    二维码内容前缀（只读这一项，与正式 ScanOrderingQrService 一致；
+ *                       严禁回退 CLUB_PUBLIC_BASE_URL，邀请码域名不在微信桌码规则内）
+ *                       为空时与正式出码一致回退为裸 token（外部微信扫一扫无法直接唤起）
  *   SEED_QR_OUTPUT      可选：把二维码 PNG 写到该路径，便于用手机/小程序内扫码
  *
  * 为什么直接连库而不是调接口：
@@ -99,7 +100,7 @@ async function resolveStore() {
 async function ensureCatering(store) {
   if (store.businessMode === 'catering') return store;
 
-  // resolveQrToken 会校验 businessMode === 'catering'，非餐饮门店扫码必失败
+  // 服务端 resolveVerifiedTableContext 会校验 businessMode === 'catering'，非餐饮门店扫码必失败
   if (!FORCE_CATERING) {
     throw new Error(
       `门店 #${store.id}「${store.name}」业态为 ${store.businessMode}，扫码点餐需要 catering。\n` +
@@ -241,13 +242,12 @@ async function invalidateQrCache(storeId, tableId) {
 
 // ── 输出 ────────────────────────────────────────────────────────────
 async function printResult({ store, area, table, qrToken }) {
-  const baseUrl = (
-    process.env.SCAN_QR_BASE_URL?.trim() ||
-    process.env.CLUB_PUBLIC_BASE_URL?.trim() ||
-    ''
-  ).replace(/\/+$/, '');
+  // 只读 SCAN_QR_BASE_URL：与 ScanOrderingQrService.toQrCodeResponse 同口径。
+  // 旧实现回退 CLUB_PUBLIC_BASE_URL，会生成 club.chunlibao.cn/t/... —— 该域名不在
+  // 微信桌码规则内（刻意与邀请码分域），外部扫一扫只会打开网页而进不了桌台。
+  const baseUrl = (process.env.SCAN_QR_BASE_URL?.trim() || '').replace(/\/+$/, '');
 
-  // 有公共域名时用路径式 URL（与二维码内容迁移方向一致），否则回退裸 token
+  // 有扫码域名时用路径式 URL，否则与正式出码一致回退裸 token
   const payload = baseUrl ? `${baseUrl}/t/${qrToken}` : qrToken;
   const encoded = encodeURIComponent(payload);
   const menuPage = 'pages/orderPkg/menu/index';
@@ -261,13 +261,17 @@ async function printResult({ store, area, table, qrToken }) {
   console.log(`  桌台    #${table.id} ${table.tableCode} / ${table.name}`);
   console.log('');
   console.log(`  qrToken ${qrToken}`);
-  console.log(`  扫码内容 ${payload}${baseUrl ? '' : '  （未配置 SCAN_QR_BASE_URL / CLUB_PUBLIC_BASE_URL，回退裸 token）'}`);
+  console.log(`  扫码内容 ${payload}${baseUrl ? '' : '  （未配置 SCAN_QR_BASE_URL，与正式一致回退裸 token）'}`);
+  if (!baseUrl) {
+    console.log('  ⚠️ 裸 token 不是 URL，微信外部「扫一扫」无法直接唤起小程序；');
+    console.log('     要验证外部扫码直达桌台，请在 .env 配置公网 SCAN_QR_BASE_URL 并重启后端后重新出码。');
+  }
   console.log('');
 
   console.log('━━ 方式 A：开发者工具「编译模式」 ━━');
   console.log(`  启动页面  pages/scanEntry/index`);
   console.log(`  启动参数  q=${encoded}`);
-  console.log(`  场景值    1047`);
+  console.log(`  场景值    1011（模拟普通链接二维码；非小程序码的 1047）`);
   console.log('');
 
   console.log('━━ 方式 B：页面参数（控制台直接执行，最省事） ━━');
@@ -284,12 +288,10 @@ async function printResult({ store, area, table, qrToken }) {
   }
   console.log('');
 
-  console.log('━━ 校验接口是否认得这个 token ━━');
-  console.log(
-    `  curl -s -X POST http://localhost:3000/api/club/scan-ordering/scan/resolve \\\n` +
-      `    -H 'Content-Type: application/json' -d '{"qrToken":"${qrToken}"}' | jq`,
-  );
-  console.log('  （该接口免鉴权；注意 scanToken 是一次性的，只能成功解析一次）');
+  console.log('━━ 校验与测试提示 ━━');
+  console.log('  早期免鉴权接口 POST /club/scan-ordering/scan/resolve 已下线；');
+  console.log('  建会话统一走需登录态的 POST /api/club/scan-ordering/sessions（body: {"qrToken":"..."}），');
+  console.log('  直接用上方方式 A / B / C 在开发者工具或真机小程序里测，前端会自动完成静默登录。');
   console.log('');
   console.log(`  提示：桌码页面路径为 ${menuPage}，解析成功后由扫码中转页跳转`);
   console.log('━'.repeat(64));

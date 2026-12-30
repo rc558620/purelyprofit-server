@@ -38,6 +38,7 @@ describe('SpaceSessionCheckoutService', () => {
     $transaction: jest.fn(),
     product: { findMany: jest.fn().mockResolvedValue([]) },
     staff: { findUnique: jest.fn().mockResolvedValue(null) },
+    selfOrder: { count: jest.fn().mockResolvedValue(0) },
   };
   const commerceAccessService = {
     ensureCanAccessStore: jest.fn(),

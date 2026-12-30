@@ -13,7 +13,6 @@ import {
   Max,
   MaxLength,
   Min,
-  ValidateIf,
 } from 'class-validator';
 import { ScanOrderServiceCallType } from '@prisma/client';
 import { transformOptionalBoolean } from '../../../purely-profit/stores/dto/store-response.dto';
@@ -32,32 +31,15 @@ export class ClubScanOrderStatusQueryDto {
   verify?: boolean;
 }
 
-export class ResolveClubScanQrDto {
-  @ApiProperty({ description: '桌台二维码携带的明文 token' })
-  @IsString({ message: 'qrToken 必须是字符串' })
-  @MaxLength(1024, { message: 'qrToken 不能超过 1024 个字符' })
-  qrToken: string;
-}
-
 export class CreateClubScanSessionDto {
-  @ApiPropertyOptional({
+  @ApiProperty({
     description:
-      '桌码解析后获得的短期扫码凭据（与 qrToken 二选一；同时传入时优先 qrToken）',
+      '桌台二维码内容（明文 token 或 {base}/t/{token} 链接均可，服务端自动提取并一步校验建会话）',
   })
-  @ValidateIf((o: CreateClubScanSessionDto) => !o.qrToken)
-  @IsString({ message: 'scanToken 必须是字符串' })
-  @IsNotEmpty({ message: 'scanToken 与 qrToken 至少提供一个' })
-  scanToken?: string;
-
-  @ApiPropertyOptional({
-    description:
-      '桌台二维码明文 token（已登录小程序内扫码可直传，一步完成解析与建会话）',
-  })
-  @ValidateIf((o: CreateClubScanSessionDto) => !o.scanToken)
   @IsString({ message: 'qrToken 必须是字符串' })
   @MaxLength(1024, { message: 'qrToken 不能超过 1024 个字符' })
   @IsNotEmpty({ message: 'qrToken 不能为空' })
-  qrToken?: string;
+  qrToken: string;
 
   @ApiPropertyOptional({ description: '就餐人数', minimum: 1, maximum: 99 })
   @IsOptional()

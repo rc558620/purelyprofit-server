@@ -13,12 +13,27 @@ import {
   hashSpaceQrToken,
 } from '../../../shared/space-qr-token-codec.utils';
 import { RefreshableCacheService } from '../../../redis/refreshable-cache.service';
+import { ServiceUnavailableException } from '@nestjs/common';
 import { SpaceQrCodeService } from './space-qr-code.service';
+import { isProductionEnvironment } from '../../../shared/qr-public-url.utils';
 
 jest.mock('qrcode', () => ({
   toDataURL: jest.fn(),
   toBuffer: jest.fn(),
 }));
+
+jest.mock('../../../shared/qr-public-url.utils', () => {
+  const actual = jest.requireActual<
+    typeof import('../../../shared/qr-public-url.utils')
+  >('../../../shared/qr-public-url.utils');
+  const isProduction = jest.fn(() => false);
+  return {
+    ...actual,
+    isProductionEnvironment: isProduction,
+    resolveAllowPrivateNetwork: (override?: boolean): boolean =>
+      override ?? !isProduction(),
+  };
+});
 
 /**
  * 空间码二维码「已印刷物料保护」测试。
@@ -97,6 +112,7 @@ describe('SpaceQrCodeService - 已印刷物料保护', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(isProductionEnvironment).mockReturnValue(false);
     resetHealthChecks();
     prisma.space.findFirst.mockResolvedValue({
       id: 7,
@@ -134,6 +150,19 @@ describe('SpaceQrCodeService - 已印刷物料保护', () => {
       await expect(service.getPreview(user, 7)).resolves.toMatchObject({
         content: `purelyclub://space-scan?token=${SPACE_TOKEN}`,
       });
+    });
+
+    it('生产环境未配置域名时预览/轮换抛 503，且轮换在 upsert 前拦截不覆盖旧 token', async () => {
+      jest.mocked(isProductionEnvironment).mockReturnValue(true);
+      const service = await buildService({ 'club.scanQrBaseUrl': undefined });
+
+      await expect(service.getPreview(user, 7)).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+      await expect(service.rotate(user, 7)).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+      expect(prisma.spaceQrCode.upsert).not.toHaveBeenCalled();
     });
   });
 

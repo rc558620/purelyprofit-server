@@ -11,6 +11,7 @@ import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { reportScanQrBaseUrlStatus } from '../../../shared/scan-qr-base-url-status.utils';
+import { isProductionEnvironment } from '../../../shared/qr-public-url.utils';
 import { buildSpaceQrTokenSecrets } from '../../../shared/space-qr-token-codec.utils';
 import {
   buildCacheRefreshTaskKey,
@@ -93,8 +94,8 @@ export class SpaceQrCodeService implements OnModuleInit, OnModuleDestroy {
   /**
    * 启动期把「已印刷空间码」相关的配置风险显式暴露出来。
    *
-   * 只告警不阻断启动：域名目前允许缺省（缺省即回退历史 `purelyclub://` 格式），
-   * 但它一旦配置错，后果是**已印刷物料不可逆失效**，必须能被看见。
+   * 只告警不阻断启动：非生产环境域名缺省回退历史 `purelyclub://` 格式供联调；
+   * 生产环境缺省/非法时出码直接报错（503），但启动播报仍需让配置问题尽早可见。
    *
    * 与桌码共用 `reportScanQrBaseUrlStatus`（同一份 `SCAN_QR_BASE_URL`），
    * 按域名取值去重，两处 service 只播报一次。
@@ -144,6 +145,9 @@ export class SpaceQrCodeService implements OnModuleInit, OnModuleDestroy {
       token,
       readSpaceQrTokenKeyConfig(this.configService),
     );
+    // 先拼装并校验载荷再 upsert：生产域名未配/非法时直接抛错，
+    // 不能把库里唯一的空间码 token 覆盖掉才让商家拿到失败响应（旧码随之作废）。
+    const content = this.buildQrContent(token);
     // 轮换后 tokenHash 必然变化 → 图片缓存键随之变化：
     // 这里不需要显式失效，旧键已不可能再被读到，随 TTL 自然回收。
     const rotated = await this.prisma.spaceQrCode.upsert({
@@ -162,8 +166,6 @@ export class SpaceQrCodeService implements OnModuleInit, OnModuleDestroy {
       select: { tokenHash: true },
     });
     // 明文只在本次轮换的内存里：出图直接用它，不再回读（库里没有明文列）
-    const content = this.buildQrContent(token);
-
     return {
       spaceId: space.id,
       spaceName: space.name,
@@ -335,6 +337,7 @@ export class SpaceQrCodeService implements OnModuleInit, OnModuleDestroy {
     return buildSpaceQrContent(
       token,
       this.configService.get<string>('club.scanQrBaseUrl'),
+      isProductionEnvironment(),
     );
   }
 }

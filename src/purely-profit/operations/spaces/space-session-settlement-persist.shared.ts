@@ -157,6 +157,19 @@ export const runSettlementTransaction = async (
     context: persistContext,
     createdOrder,
   });
+  // 同事务把本房间已入账（已支付）的自助订单回写 settledAt 并 version+1（B/C 端据此统一显示「已结账」）
+  await transaction.selfOrder.updateMany({
+    where: {
+      sessionId: context.params.session.id,
+      paymentStatus: 'paid',
+      settledAt: null,
+      deletedAt: null,
+    },
+    data: {
+      settledAt: new Date(context.params.checkoutAt),
+      version: { increment: 1 },
+    },
+  });
   return {
     session,
     cancelledReservationId: outcome.cancelledReservationId,

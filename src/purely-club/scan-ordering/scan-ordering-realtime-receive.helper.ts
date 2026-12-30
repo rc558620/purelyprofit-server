@@ -20,6 +20,7 @@ export interface RealtimeReceiveDeps {
   hasLocalActiveStore: (storeId: number) => boolean;
   hasNativeOrderSubscriber: (orderId: number) => boolean;
   hasNativeVoucherSubscriber: (orderNo: string) => boolean;
+  hasNativeSelfOrderSubscriber?: (orderNo: string) => boolean;
 }
 
 interface PreviewBatchEnvelope {
@@ -110,4 +111,7 @@ const shouldDispatchLocallyForReceive = (
     hasLocalActiveStore: deps.hasLocalActiveStore,
     hasNativeOrderSubscriber: deps.hasNativeOrderSubscriber,
     hasNativeVoucherSubscriber: deps.hasNativeVoucherSubscriber,
+    ...(deps.hasNativeSelfOrderSubscriber
+      ? { hasNativeSelfOrderSubscriber: deps.hasNativeSelfOrderSubscriber }
+      : {}),
   });

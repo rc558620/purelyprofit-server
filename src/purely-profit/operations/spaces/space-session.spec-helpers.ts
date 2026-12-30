@@ -261,6 +261,11 @@ export const createSpaceTransactionClient = () => ({
     deleteMany: jest.fn(),
     createMany: jest.fn(),
   },
+  selfOrder: {
+    count: jest.fn().mockResolvedValue(0),
+    findMany: jest.fn().mockResolvedValue([]),
+    updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+  },
   spaceSessionRenewRecord: {
     findMany: jest.fn().mockResolvedValue([]),
     create: jest.fn(),

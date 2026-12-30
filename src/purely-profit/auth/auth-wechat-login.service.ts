@@ -6,6 +6,7 @@ import { AuthProfileService } from './auth-profile.service';
 import { AuthBanGuardService } from './auth-ban-guard.service';
 import { AuthPasswordService } from './auth-password.service';
 import { AuthSessionService } from './auth-session.service';
+import type { PhoneUserRecord } from './auth-account.types';
 import type {
   CreateUserFromWechatParams,
   WechatLoginAuthParams,
@@ -42,80 +43,92 @@ export class AuthWechatLoginService {
       await this.authAccountLookupService.findUserByWechatOpenid(params.openid);
 
     if (existingUser) {
-      // 每次登录刷新微信头像、昵称和 unionid。
-      //
-      // 三个字段都为空时整段跳过：静默登录（`Taro.login()`，无授权弹窗）正是这种
-      // 形态，而它是**最高频**的登录方式（每次冷启动 / 每次 401 恢复都走一遍）。
-      // 写库本身是空 update（Prisma 仍发一条 SQL），真正的代价在
-      // `updateWechatProfile` 末尾的缓存失效 —— 它无条件清掉 JwtStrategy 的
-      // 5 分钟用户缓存，于是下一次鉴权请求必然回源数据库。高频静默登录下，
-      // 这份缓存等于从不存在。
-      const hasProfileUpdate =
-        params.nickname != null ||
-        params.avatar != null ||
-        params.unionid != null;
+      return this.loginExistingUser(existingUser, params);
+    }
 
-      if (hasProfileUpdate) {
-        await this.authProfileService.updateWechatProfile(existingUser.id, {
-          nickname: params.nickname,
-          avatar: params.avatar,
-          unionid: params.unionid,
-        });
-      }
+    if (params.phone) {
+      const mergedToken = await this.tryBindExistingPhoneAccount(params);
+      if (mergedToken) return mergedToken;
+    }
 
-      // 若本次传入了手机号，写入 wechat_phone 前，先检查该手机号是否已被其他用户绑定
-      if (params.phone) {
-        await this.safeUpdateWechatPhone(existingUser.id, params.phone);
-      }
+    return this.registerNewWechatUser(params);
+  }
 
-      await this.authBanGuardService.ensureUserNotBanned(existingUser.id);
+  private async loginExistingUser(
+    existingUser: PhoneUserRecord,
+    params: WechatLoginAuthParams,
+  ): Promise<AuthTokenResponseDto> {
+    // 封禁检查必须先于任何写库，避免已封禁账号持续触发资料写入与缓存清理
+    await this.authBanGuardService.ensureUserNotBanned(existingUser.id);
 
-      return this.authSessionService.signToken(existingUser.id, {
-        phone: existingUser.phone,
-        email: existingUser.email,
-        accountScope: 'purely_club',
+    // 纯静默登录只有昵称头像缺失、unionid 与库内一致时完全跳过资料回写，
+    // 避免每次冷启动都写库并清掉 JwtStrategy 的 5 分钟用户缓存。
+    const unionidChanged =
+      params.unionid != null && params.unionid !== existingUser.wechatUnionid;
+    if (params.nickname != null || params.avatar != null || unionidChanged) {
+      await this.authProfileService.updateWechatProfile(existingUser.id, {
+        nickname: params.nickname,
+        avatar: params.avatar,
+        unionid: params.unionid,
       });
     }
 
-    // openid 未绑定账号。若有真实手机号，先尝试找手机号账号并合并
+    let phoneForToken = existingUser.phone;
     if (params.phone) {
-      const phoneUser = await this.authAccountLookupService.findUserByPhone(
+      const updated = await this.safeUpdateWechatPhone(
+        existingUser.id,
         params.phone,
-        params.productScope,
       );
-
-      if (phoneUser) {
-        // 手机号账号已存在：将 openid 绑定到该账号（账号合并）
-        // 使用 try/catch 处理 wechatOpenid 唯一约束冲突（P2002）
-        try {
-          await this.authProfileService.bindWechatToUser(phoneUser.id, {
-            openid: params.openid,
-            unionid: params.unionid,
-            nickname: params.nickname,
-            avatar: params.avatar,
-            phone: params.phone,
-          });
-        } catch (error) {
-          if (this.isUniqueConstraintError(error)) {
-            throw new ConflictException(
-              '该微信已绑定其他账号，无法自动合并，请联系客服',
-            );
-          }
-          throw error;
-        }
-
-        await this.authBanGuardService.ensureUserNotBanned(phoneUser.id);
-
-        return this.authSessionService.signToken(phoneUser.id, {
-          phone: phoneUser.phone,
-          email: phoneUser.email,
-          accountScope: 'purely_club',
-        });
-      }
+      if (updated) phoneForToken = params.phone;
     }
 
-    // 首次微信登录且无对应手机号账号：自动注册
-    // 跨产品线手机号唯一性检查：确保手机号未在另一个产品线注册
+    return this.authSessionService.signToken(existingUser.id, {
+      phone: phoneForToken,
+      email: existingUser.email,
+      accountScope: 'purely_club',
+    });
+  }
+
+  private async tryBindExistingPhoneAccount(
+    params: WechatLoginAuthParams,
+  ): Promise<AuthTokenResponseDto | null> {
+    if (!params.phone) return null;
+
+    const phoneUser = await this.authAccountLookupService.findUserByPhone(
+      params.phone,
+      params.productScope,
+    );
+    if (!phoneUser) return null;
+
+    try {
+      await this.authProfileService.bindWechatToUser(phoneUser.id, {
+        openid: params.openid,
+        unionid: params.unionid,
+        nickname: params.nickname,
+        avatar: params.avatar,
+        phone: params.phone,
+      });
+    } catch (error) {
+      if (this.isUniqueConstraintError(error)) {
+        throw new ConflictException(
+          '该微信已绑定其他账号，无法自动合并，请联系客服',
+        );
+      }
+      throw error;
+    }
+
+    await this.authBanGuardService.ensureUserNotBanned(phoneUser.id);
+
+    return this.authSessionService.signToken(phoneUser.id, {
+      phone: phoneUser.phone,
+      email: phoneUser.email,
+      accountScope: 'purely_club',
+    });
+  }
+
+  private async registerNewWechatUser(
+    params: WechatLoginAuthParams,
+  ): Promise<AuthTokenResponseDto> {
     if (params.phone) {
       await this.authAccountLookupService.assertPhoneNotRegisteredInOtherScope(
         params.phone,
@@ -132,46 +145,84 @@ export class AuthWechatLoginService {
       productScope: params.productScope,
     };
 
+    return this.createUserOrFindByOpenid(createParams);
+  }
+
+  /**
+   * 创建微信用户；P2002 时区分「同 openid 并发创建」与「unionid 归属旧账号」：
+   * - 能按 openid 查到：直接登录已创建账号；
+   * - 查不到但带了 unionid：去掉 unionid 降级重试一次，防止换 AppID 后永久 500。
+   */
+  private async createUserOrFindByOpenid(
+    createParams: CreateUserFromWechatParams,
+  ): Promise<AuthTokenResponseDto> {
     try {
       const newUser =
         await this.authPasswordService.createUserFromWechat(createParams);
-
       return this.authSessionService.signToken(newUser.id, {
-        // 若拿到了真实手机号，使用真实手机号作为 JWT phone；否则用 openid 派生标识
-        phone: params.phone ?? buildClubWechatMemberPhone(params.openid),
+        phone:
+          createParams.phone ?? buildClubWechatMemberPhone(createParams.openid),
         email: newUser.email,
         accountScope: 'purely_club',
       });
     } catch (error) {
-      // 并发首个微信登录时，可能被唯一索引 wechat_openid / email 抢占。
-      // 这里回退成读取已创建账号并登录，避免正常重复点击直接 500。
-      if (this.isUniqueConstraintError(error)) {
-        const resolvedUser =
-          await this.authAccountLookupService.findUserByWechatOpenid(
-            params.openid,
-          );
-        if (resolvedUser) {
-          await this.authBanGuardService.ensureUserNotBanned(resolvedUser.id);
-
-          return this.authSessionService.signToken(resolvedUser.id, {
-            phone: resolvedUser.phone,
-            email: resolvedUser.email,
-            accountScope: 'purely_club',
-          });
-        }
-      }
-      throw error;
+      if (!this.isUniqueConstraintError(error)) throw error;
     }
+
+    const existing = await this.loginByOpenidIfCreated(createParams.openid);
+    if (existing) return existing;
+    if (!createParams.unionid) {
+      throw new ConflictException('微信账号注册冲突，请重新发起登录');
+    }
+
+    this.logger.warn(
+      `createUserFromWechat openid=${createParams.openid} unionid 唯一冲突，降级不携带 unionid 重试`,
+    );
+    try {
+      const newUser = await this.authPasswordService.createUserFromWechat({
+        ...createParams,
+        unionid: undefined,
+      });
+      return this.authSessionService.signToken(newUser.id, {
+        phone:
+          createParams.phone ?? buildClubWechatMemberPhone(createParams.openid),
+        email: newUser.email,
+        accountScope: 'purely_club',
+      });
+    } catch (retryError) {
+      if (!this.isUniqueConstraintError(retryError)) throw retryError;
+      const resolvedAfterRetry = await this.loginByOpenidIfCreated(
+        createParams.openid,
+      );
+      if (!resolvedAfterRetry) throw retryError;
+      return resolvedAfterRetry;
+    }
+  }
+
+  private async loginByOpenidIfCreated(
+    openid: string,
+  ): Promise<AuthTokenResponseDto | null> {
+    const resolvedUser =
+      await this.authAccountLookupService.findUserByWechatOpenid(openid);
+    if (!resolvedUser) return null;
+
+    await this.authBanGuardService.ensureUserNotBanned(resolvedUser.id);
+    return this.authSessionService.signToken(resolvedUser.id, {
+      phone: resolvedUser.phone,
+      email: resolvedUser.email,
+      accountScope: 'purely_club',
+    });
   }
 
   /**
    * 安全更新 wechatPhone：写入前先检查该手机号是否已被其他用户绑定，
    * 避免 A 用户的 wechatPhone 被覆盖为 B 用户手机号导致账号混淆。
+   * 返回 true 表示已写入（调用方才能据此切换 JWT phone）。
    */
   private async safeUpdateWechatPhone(
     userId: number,
     phone: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const existingHolder =
       await this.authAccountLookupService.findUserByWechatPhone(phone);
 
@@ -181,10 +232,11 @@ export class AuthWechatLoginService {
         `wechatPhone 冲突：用户 ${userId} 尝试绑定手机号 ${phone}` +
           `，但该手机号已被用户 ${existingHolder.id}（email=${existingHolder.email}）绑定，已跳过`,
       );
-      return;
+      return false;
     }
 
     await this.authProfileService.updateWechatPhone(userId, phone);
+    return true;
   }
 
   private isUniqueConstraintError(error: unknown): boolean {

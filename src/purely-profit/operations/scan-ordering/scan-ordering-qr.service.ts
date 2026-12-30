@@ -5,15 +5,20 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import QRCode from 'qrcode';
 import { randomBytes } from 'node:crypto';
 import { recordHealthCheck } from '../../../observability';
 import { reportScanQrBaseUrlStatus } from '../../../shared/scan-qr-base-url-status.utils';
+import { isProductionEnvironment } from '../../../shared/qr-public-url.utils';
 import { CommerceAccessService } from '../../commerce/commerce-access.service';
 import type { AuthenticatedUser } from '../../auth/strategies/jwt.strategy';
-import { buildScanOrderingTableQrPayload } from '../scan-qr-payload.utils';
+import {
+  buildScanOrderingTableQrPayload,
+  hasUsableScanQrBaseUrl,
+} from '../scan-qr-payload.utils';
 import type {
   ScanOrderingQrCodeExportItem,
   ScanOrderingQrCodeListItem,
@@ -221,7 +226,14 @@ export class ScanOrderingQrService implements OnModuleInit, OnModuleDestroy {
       qrCodeId: qrCode.id,
       tokenHash: qrCode.tokenHash,
     });
-    return this.toQrCodeResponse(qrCode.id, tableId, qrCode.version, token);
+    const payload = this.resolveTableQrPayload(token);
+    return this.toQrCodeResponse({
+      id: qrCode.id,
+      tableId,
+      version: qrCode.version,
+      token,
+      payload,
+    });
   }
 
   async listQrCodes(
@@ -303,6 +315,9 @@ export class ScanOrderingQrService implements OnModuleInit, OnModuleDestroy {
   ): Promise<ScanOrderingQrCodeResponse> {
     const token = randomBytes(32).toString('base64url');
     const secrets = this.qrTokenService.buildTokenSecrets(token);
+    // 先解析并校验载荷再落库：生产环境缺域名直接拒绝出码，
+    // 绝不能先把当前有效桌码作废了才抛错让商家拿不到新图。
+    const payload = this.resolveTableQrPayload(token);
 
     const qrCode = await this.qrStore.createNextVersion({
       storeId,
@@ -312,34 +327,57 @@ export class ScanOrderingQrService implements OnModuleInit, OnModuleDestroy {
     });
 
     await this.qrStore.invalidateListCache(storeId, tableId);
-    return this.toQrCodeResponse(qrCode.id, tableId, qrCode.version, token);
+    return this.toQrCodeResponse({
+      id: qrCode.id,
+      tableId,
+      version: qrCode.version,
+      token,
+      payload,
+    });
   }
 
-  private async toQrCodeResponse(
-    id: number,
-    tableId: number,
-    version: number,
-    token: string,
-  ): Promise<ScanOrderingQrCodeResponse> {
-    // 二维码内容优先使用稳定 URL（「扫普通链接二维码打开小程序」要求载荷是
-    // http/https URL），未配置 SCAN_QR_BASE_URL 时回退裸 token，
-    // 保证已印刷桌码与本机联调不受影响。
-    const payload = buildScanOrderingTableQrPayload(token, {
-      baseUrl: this.configService.get<string>('club.scanQrBaseUrl'),
-    });
-    // 空载荷说明 token 形态非法（正常由本服务生成，出现即内部错误）。
-    // 必须在这里拦住：否则会出一张内容为空/无效的二维码图片，商家端显示
-    // 「成功」，打印后才发现扫不出来——失效在纸面上是不可逆的。
+  /**
+   * 解析桌码载荷：优先 `{baseUrl}/t/{token}` 稳定 URL（「扫普通链接二维码」要求 http/https URL）。
+   *
+   * 生产环境 `SCAN_QR_BASE_URL` 未配置或被 sanitize 拒绝时直接抛错，不再静默回退裸 token ——
+   * 裸 token 外部微信扫一扫无法唤起小程序，商家看到成功出图印出来就是报废物料。
+   * 非生产环境保留裸 token 回退供本机联调。
+   */
+  private resolveTableQrPayload(token: string): string {
+    const baseUrl = this.configService.get<string>('club.scanQrBaseUrl');
+    if (isProductionEnvironment() && !hasUsableScanQrBaseUrl(baseUrl)) {
+      throw new ServiceUnavailableException(
+        '扫码域名 SCAN_QR_BASE_URL 未配置或非法，已阻止生成外部不可扫的裸 token 桌码',
+      );
+    }
+    const payload = buildScanOrderingTableQrPayload(token, { baseUrl });
+    // 空载荷说明 token 形态非法（正常由本服务生成，出现即内部错误），同样必须拦住。
     if (!payload) {
       throw new InternalServerErrorException(
         '桌码内容生成失败，请重新轮换桌码',
       );
     }
-    const qrCodeImageUrl = await QRCode.toDataURL(payload, {
+    return payload;
+  }
+
+  private async toQrCodeResponse(input: {
+    id: number;
+    tableId: number;
+    version: number;
+    token: string;
+    payload: string;
+  }): Promise<ScanOrderingQrCodeResponse> {
+    const qrCodeImageUrl = await QRCode.toDataURL(input.payload, {
       width: SCAN_ORDERING_QR_CODE_SIZE,
       margin: 0,
       type: 'image/png',
     });
-    return { id, tableId, version, token, qrCodeImageUrl };
+    return {
+      id: input.id,
+      tableId: input.tableId,
+      version: input.version,
+      token: input.token,
+      qrCodeImageUrl,
+    };
   }
 }

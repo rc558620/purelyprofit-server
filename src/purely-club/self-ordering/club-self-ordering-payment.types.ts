@@ -1,3 +1,5 @@
+import type { ClubPaymentCallbackSettlementParams } from '../payments/club-payments.types';
+
 /**
  * 自助下单支付共用契约
  *
@@ -26,7 +28,6 @@ export interface PayableOrder {
   /** 应付金额（分） */
   payableAmount: number;
   paidAmount: number;
-  status: string;
   paymentStatus: string;
   /** 乐观锁版本：落账时做 CAS 条件更新 */
   version: number;
@@ -67,4 +68,12 @@ export interface SettlePaidOrderParams {
   /** 微信支付流水号（回调落账时传入，余额/开发态确认为空） */
   transactionId?: string;
   balanceTransaction?: { customerId: number; amount: number };
+}
+
+/** 微信回调落账事务与退款补偿共用的定位参数 */
+export interface WechatCallbackSettleInput {
+  attemptId: number;
+  orderId: number;
+  merchantPaymentNo: string;
+  params: ClubPaymentCallbackSettlementParams;
 }

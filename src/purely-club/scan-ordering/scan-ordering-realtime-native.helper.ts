@@ -10,6 +10,10 @@ export class NativeRealtimeSubscriberRegistry {
     string,
     Set<NativeListener>
   >();
+  private readonly selfOrderSubscribers = new Map<
+    string,
+    Set<NativeListener>
+  >();
 
   constructor(
     private readonly onSubscriberCountChange?: (total: number) => void,
@@ -29,6 +33,18 @@ export class NativeRealtimeSubscriberRegistry {
 
   hasVoucherOrderSubscriber(orderNo: string): boolean {
     return this.voucherOrderSubscribers.has(orderNo);
+  }
+
+  subscribeSelfOrder(orderNo: string, listener: NativeListener): () => void {
+    return this.register(this.selfOrderSubscribers, orderNo, listener);
+  }
+
+  hasSelfOrderSubscriber(orderNo: string): boolean {
+    return this.selfOrderSubscribers.has(orderNo);
+  }
+
+  publishSelfOrder(orderNo: string, message: unknown): void {
+    this.emitToListeners(this.selfOrderSubscribers.get(orderNo), message);
   }
 
   publishOrder(orderId: number, message: unknown): void {
@@ -59,7 +75,9 @@ export class NativeRealtimeSubscriberRegistry {
 
   private notifyCountChange(): void {
     this.onSubscriberCountChange?.(
-      this.orderSubscribers.size + this.voucherOrderSubscribers.size,
+      this.orderSubscribers.size +
+        this.voucherOrderSubscribers.size +
+        this.selfOrderSubscribers.size,
     );
   }
 

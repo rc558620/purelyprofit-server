@@ -1,4 +1,8 @@
-import { InternalServerErrorException, Logger } from '@nestjs/common';
+import {
+  InternalServerErrorException,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
@@ -112,6 +116,63 @@ describe('ScanOrderingQrService - 已印刷物料保护', () => {
       await expect(service.getCurrentQrCode({} as never, 1)).rejects.toThrow(
         InternalServerErrorException,
       );
+    });
+  });
+
+  describe('生产环境禁止静默回退裸 token 桌码', () => {
+    it('生产缺省域名时重新下载与建码均抛 503，且建码在写库前拦截不作废旧码', async () => {
+      jest.mocked(isProductionEnvironment).mockReturnValue(true);
+      const key = createHash('sha256')
+        .update(`scan-ordering-qr-token:${JWT_SECRET}`)
+        .digest();
+      prismaService.scanOrderingTableQrCode.findFirst.mockResolvedValue({
+        id: 10,
+        tableId: 1,
+        version: 1,
+        tokenHash: createHash('sha256').update(TABLE_TOKEN).digest('hex'),
+        tokenCiphertext: encrypt(TABLE_TOKEN, key),
+      });
+      const service = await buildService({
+        'jwt.secret': JWT_SECRET,
+        'club.scanQrBaseUrl': undefined,
+      });
+      await expect(service.getCurrentQrCode({} as never, 1)).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+
+      const freshService = await buildService({
+        'jwt.secret': JWT_SECRET,
+        'club.scanQrBaseUrl': 'scan.purelyprofit.com', // 无协议非法域名，同样拦截
+      });
+      await expect(freshService.createInitialQrCode(1, 1)).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+      expect(prismaService.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('非生产环境未配置域名时仍回退裸 token，保证本机联调可用', async () => {
+      const key = createHash('sha256')
+        .update(`scan-ordering-qr-token:${JWT_SECRET}`)
+        .digest();
+      prismaService.scanOrderingTableQrCode.findFirst.mockResolvedValue({
+        id: 10,
+        tableId: 1,
+        version: 1,
+        tokenHash: createHash('sha256').update(TABLE_TOKEN).digest('hex'),
+        tokenCiphertext: encrypt(TABLE_TOKEN, key),
+      });
+      const service = await buildService({
+        'jwt.secret': JWT_SECRET,
+        'club.scanQrBaseUrl': undefined,
+      });
+
+      await expect(
+        service.getCurrentQrCode({} as never, 1),
+      ).resolves.toMatchObject({
+        id: 10,
+        token: TABLE_TOKEN,
+        qrCodeImageUrl: expect.stringContaining('data:image/png'),
+      });
     });
   });
 

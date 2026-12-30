@@ -8,7 +8,7 @@ import {
   clubSelfOrderingError,
 } from './club-self-ordering.errors';
 import { Prisma } from '@prisma/client';
-import { PrismaService } from '../../prisma/prisma.service';
+import { PrismaService, TX_TIMEOUT_MEDIUM } from '../../prisma/prisma.service';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { SELF_ORDER_PAYMENT_TIMEOUT_MS } from './club-self-ordering-order.service';
 import {
@@ -36,8 +36,40 @@ export interface SelfOrderPaymentAttemptRef {
 export class ClubSelfOrderingPaymentRepository {
   constructor(private readonly prisma: PrismaService) {}
 
-  /** 加载待支付订单：归属 + 状态 + 超时三重校验 */
+  /** 加载待支付订单（发起新支付用）：归属 + 未支付 + 超时校验；已支付抛 409 而非误报 404 */
   async loadPayableOrder(
+    user: AuthenticatedUser,
+    orderId: number,
+  ): Promise<PayableOrder> {
+    const order = await this.loadOwnedOrder(user, orderId);
+    if (order.paymentStatus !== 'unpaid') {
+      throw new ConflictException(
+        clubSelfOrderingError(
+          CLUB_SELF_ORDERING_ERROR_CODE.STATUS_ORDER_STATE_CHANGED,
+          '订单已支付或状态已变化，请刷新后重试',
+        ),
+      );
+    }
+    this.assertPaymentNotExpired(order);
+    return order;
+  }
+
+  /**
+   * 加载余额支付订单（锁内重读用）：不筛 paymentStatus，让已支付订单能被识别并幂等返回。
+   * 未支付单仍做 15 分钟超时校验；已支付单不再校验超时（已收款应返回成功摘要）。
+   */
+  async loadOrderForBalancePayment(
+    user: AuthenticatedUser,
+    orderId: number,
+  ): Promise<PayableOrder> {
+    const order = await this.loadOwnedOrder(user, orderId);
+    if (order.paymentStatus === 'unpaid') {
+      this.assertPaymentNotExpired(order);
+    }
+    return order;
+  }
+
+  private async loadOwnedOrder(
     user: AuthenticatedUser,
     orderId: number,
   ): Promise<PayableOrder> {
@@ -52,17 +84,10 @@ export class ClubSelfOrderingPaymentRepository {
           '订单不存在',
         ),
       );
-    if (
-      order.status !== 'pending_payment' ||
-      order.paymentStatus !== 'unpaid'
-    ) {
-      throw new ConflictException(
-        clubSelfOrderingError(
-          CLUB_SELF_ORDERING_ERROR_CODE.STATUS_ORDER_STATE_CHANGED,
-          '订单状态已变化，请刷新后重试',
-        ),
-      );
-    }
+    return order;
+  }
+
+  private assertPaymentNotExpired(order: PayableOrder): void {
     if (
       Date.now() - order.createdAt.getTime() >
       SELF_ORDER_PAYMENT_TIMEOUT_MS
@@ -74,17 +99,13 @@ export class ClubSelfOrderingPaymentRepository {
         ),
       );
     }
-    return order;
   }
 
-  /** 回读订单摘要（支付完成后的对外返回形态） */
+  /** 回读订单摘要（支付完成后的对外返回形态，不拉商品明细整行） */
   async findOrderSummary(
     user: AuthenticatedUser,
     orderId: number,
   ): Promise<Record<string, unknown>> {
-    // 摘要是支付结果轮询的返回体，只消费订单级 9 列：
-    // 改前的 `include: { items: true }` 把整张商品明细（及其全部列）连同
-    // 订单整行一起拉回后直接丢弃，属纯无效 IO，且随明细行数线性增长。
     const order = await this.prisma.selfOrder.findFirst({
       where: { id: orderId, clubUserId: user.id, deletedAt: null },
       select: {
@@ -92,7 +113,6 @@ export class ClubSelfOrderingPaymentRepository {
         orderNo: true,
         sessionId: true,
         spaceId: true,
-        status: true,
         paymentStatus: true,
         payableAmount: true,
         paidAt: true,
@@ -111,7 +131,6 @@ export class ClubSelfOrderingPaymentRepository {
       orderNo: order.orderNo,
       sessionId: order.sessionId,
       spaceId: order.spaceId,
-      status: order.status,
       paymentStatus: order.paymentStatus,
       payableAmount: order.payableAmount,
       paidAt: order.paidAt?.toISOString() ?? null,
@@ -138,7 +157,12 @@ export class ClubSelfOrderingPaymentRepository {
     attemptId: number,
     orderId: number,
   ): Promise<{
-    paymentAttempt: { id: number; amountFen: number; status: string } | null;
+    paymentAttempt: {
+      id: number;
+      amountFen: number;
+      status: string;
+      transactionId?: string | null;
+    } | null;
     order: PayableOrder | null;
   }> {
     const paymentAttempt = await tx.selfOrderPaymentAttempt.findUnique({
@@ -227,23 +251,56 @@ export class ClubSelfOrderingPaymentRepository {
     });
   }
 
+  /** 事务内锁定空间会话行并读取状态（只加锁不改业务表，供异常资金分支分流） */
+  async lockSessionStatusForPayment(
+    tx: Prisma.TransactionClient,
+    sessionId: number,
+  ): Promise<string | null> {
+    const rows = await tx.$queryRaw<Array<{ status: string }>>`
+      SELECT status FROM space_sessions WHERE id = ${sessionId} FOR UPDATE
+    `;
+    return rows[0]?.status ?? null;
+  }
+
   /**
-   * 订单已取消却收到支付成功回调：流水标记成功（事务正常提交，让微信停止重试），
-   * 并写明待人工退款 —— 自助下单暂无自动退款服务（P2）
+   * 微信已扣款但订单已支付/会话已结无法入账：流水标记成功并留存 transactionId 与退款原因，
+   * 事务正常提交让微信停止重投，供财务/客服按 transactionId 人工退款核对。
    */
-  async markAttemptSucceededAwaitingRefund(
+  async markAttemptSucceededForRefundReview(
     tx: Prisma.TransactionClient,
     attemptId: number,
-    transactionId: string,
+    transactionId: string | undefined,
+    reason: string,
   ): Promise<void> {
     await tx.selfOrderPaymentAttempt.update({
       where: { id: attemptId },
       data: {
         status: 'succeeded',
-        transactionId,
-        failureReason: '订单已取消，待人工退款',
+        ...(transactionId ? { transactionId } : {}),
+        failureReason: reason,
       },
     });
+  }
+
+  /**
+   * 独立事务记录待人工退款：供原落账事务已整体回滚后的微信库存失败补偿调用。
+   * 只更新 self_order_payment_attempt，绝不修改 self_orders 主状态。
+   */
+  async markRefundReviewInNewTransaction(
+    attemptId: number,
+    transactionId: string | undefined,
+    reason: string,
+  ): Promise<void> {
+    await this.prisma.$transaction(
+      (tx) =>
+        this.markAttemptSucceededForRefundReview(
+          tx,
+          attemptId,
+          transactionId,
+          reason,
+        ),
+      { timeout: TX_TIMEOUT_MEDIUM },
+    );
   }
 
   /** 读取订单号：支付回调返回值需要它 */

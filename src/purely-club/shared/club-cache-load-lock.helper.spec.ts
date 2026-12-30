@@ -90,6 +90,8 @@ describe('runClubLockedLoad', () => {
     await expect(runClubLockedLoad(service, input)).resolves.toBe('loaded');
 
     expect(input.loadAndPublish).toHaveBeenCalledTimes(1);
+    // 锁异常通常是 Redis 故障，不得再进入缓存轮询空等
+    expect(input.readCached).not.toHaveBeenCalled();
   });
 
   it('重读缓存异常按未命中处理，仍在回源前正常返回', async () => {

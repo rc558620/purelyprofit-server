@@ -29,6 +29,7 @@ describe('ProductSpecPricingService', () => {
       costPriceCents: 300,
       profitCents: 700,
       categoryName: '咖啡',
+      imageUrl: null,
       specOptionIds: [],
       specNames: [],
       specOptions: [],

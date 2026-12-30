@@ -1,8 +1,6 @@
 import {
-  BadRequestException,
   ConflictException,
   Injectable,
-  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -10,19 +8,19 @@ import {
   clubScanOrderingError,
 } from './club-scan-ordering.errors';
 import { ConfigService } from '@nestjs/config';
-import { randomBytes, randomUUID } from 'node:crypto';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClubStoreAccessService } from '../stores/club-store-access.service';
 import { ClubCurrentStoreContextService } from '../stores/club-current-store-context.service';
 import { ClubScanOrderingQrTokenService } from './club-scan-ordering-qr-token.service';
+import { buildCurrentRoundSessionWhere } from './club-scan-ordering-order-query.service';
+import { createScanSessionSerialized } from './club-scan-ordering-session-create.helper';
 import type {
   CreateClubScanSessionDto,
   UpdateClubScanSessionDto,
 } from './dto/club-scan-ordering.dto';
 
 import type {
-  SessionEntryContext,
   SessionRecord,
   SessionTableSnapshot,
 } from './club-scan-ordering-session.types';
@@ -38,8 +36,6 @@ const DEFAULT_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
  */
 @Injectable()
 export class ClubScanOrderingSessionService {
-  private readonly logger = new Logger(ClubScanOrderingSessionService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly qrTokenService: ClubScanOrderingQrTokenService,
@@ -65,8 +61,11 @@ export class ClubScanOrderingSessionService {
     user: AuthenticatedUser,
     dto: CreateClubScanSessionDto,
   ): Promise<unknown> {
-    const { storeId, table, storeFlags } =
-      await this.resolveSessionEntryContext(dto);
+    // 直传 qrToken 一步完成「桌码有效性 + 餐饮业态 + 桌台状态」权威校验（不走 Redis 凭据）
+    const verified = await this.qrTokenService.resolveVerifiedTableContext(
+      dto.qrToken,
+    );
+    const { storeId, table, store: storeFlags } = verified;
 
     // 到店消费即成为该门店会员：补齐 Member / MarketingCustomer 档案。
     // 缺少这一步会导致商家端看不到该顾客，且以「当前门店」为前提的接口
@@ -84,83 +83,25 @@ export class ClubScanOrderingSessionService {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + this.sessionTtlMs);
 
-    // 每次使用新的扫码凭据进入桌台都创建新的点餐会话。购物车以 sessionId 为边界，
+    // 每次进入桌台都创建新的点餐会话。购物车以 sessionId 为边界，
     // 不能复用上次未结算会话，否则新一轮扫码会看到旧购物车条目。
-    await this.prisma.scanOrderingSession.updateMany({
-      where: {
-        clubUserId: user.id,
+    const session = await createScanSessionSerialized(
+      this.prisma,
+      this.sessionTtlMs,
+      {
+        storeId,
         tableId: table.id,
-        status: 'active',
-        deletedAt: null,
+        clubUserId: user.id,
+        guestCount: dto.guestCount,
+        expiresAt,
+        now,
       },
-      data: { status: 'left', deletedAt: now, endedAt: now },
-    });
-    const session = await this.upsertSession(
-      storeId,
-      table.id,
-      user.id,
-      dto.guestCount,
-      expiresAt,
-      now,
     );
-    const sessionResponse = this.toSessionResponse(session, table);
-    // qrToken 直传分支附带门店业态/护理档案档位，前端无需再拉一次 /stores/current
-    return storeFlags
-      ? { ...sessionResponse, store: storeFlags }
-      : sessionResponse;
-  }
-
-  /** 解析建会话上下文：qrToken 一步直传（免 Redis 凭据往返），scanToken 保持原两步链路兼容 */
-  private async resolveSessionEntryContext(
-    dto: CreateClubScanSessionDto,
-  ): Promise<SessionEntryContext> {
-    if (dto.qrToken) {
-      const verified = await this.qrTokenService.resolveVerifiedTableContext(
-        dto.qrToken,
-      );
-      return {
-        storeId: verified.storeId,
-        table: verified.table,
-        storeFlags: verified.store,
-      };
-    }
-
-    if (!dto.scanToken) {
-      throw new BadRequestException(
-        clubScanOrderingError(
-          CLUB_SCAN_ORDERING_ERROR_CODE.PARAM_QR_CREDENTIAL_INVALID,
-          '扫码凭据不能为空',
-        ),
-      );
-    }
-    const scanContext = await this.qrTokenService.consumeScanToken(
-      dto.scanToken,
-    );
-    const table = await this.prisma.scanOrderingTable.findFirst({
-      where: {
-        id: scanContext.tableId,
-        storeId: scanContext.storeId,
-        isActive: true,
-        deletedAt: null,
-      },
-      select: {
-        id: true,
-        tableCode: true,
-        name: true,
-        capacity: true,
-        status: true,
-        area: { select: { name: true } },
-      },
-    });
-    if (!table || table.status === 'disabled' || table.status === 'clearing') {
-      throw new ConflictException(
-        clubScanOrderingError(
-          CLUB_SCAN_ORDERING_ERROR_CODE.STATUS_TABLE_UNAVAILABLE,
-          '当前桌台暂不可点餐',
-        ),
-      );
-    }
-    return { storeId: scanContext.storeId, table };
+    // 附带门店业态/护理档案档位，前端无需再拉一次 /stores/current
+    return {
+      ...this.toSessionResponse(session, table),
+      store: storeFlags,
+    };
   }
 
   async getCurrentSession(
@@ -169,30 +110,13 @@ export class ClubScanOrderingSessionService {
   ): Promise<unknown> {
     const session = await this.prisma.scanOrderingSession.findFirst({
       where: {
+        // 与订单追踪页 buildCurrentRoundSessionWhere 共用同一口径（含 refunding
+        // 未闭环订单）：避免会话查询判 404 而订单列表仍展示退款中订单的分叉。
+        ...buildCurrentRoundSessionWhere(new Date()),
         clubUserId: user.id,
-        status: 'active',
-        deletedAt: null,
         // 指定桌台时只看该桌台的会话：默认口径（用户最近活跃的会话）在用户同时开着
         // 多桌台会话时（例如先在 A01 下单，再回到 A02）会把 A02 的有效会话判成失效。
         ...(tableId ? { tableId } : {}),
-        OR: [
-          { expiresAt: { gt: new Date() } },
-          {
-            orders: {
-              some: {
-                deletedAt: null,
-                status: {
-                  in: [
-                    'pending_payment',
-                    'pending_acceptance',
-                    'preparing',
-                    'served',
-                  ],
-                },
-              },
-            },
-          },
-        ],
       },
       orderBy: { lastActiveAt: 'desc' },
       include: {
@@ -287,86 +211,11 @@ export class ClubScanOrderingSessionService {
           '不存在有效点餐会话',
         ),
       );
+    const now = new Date();
     await this.prisma.scanOrderingSession.update({
       where: { id: session.id },
-      data: { status: 'left', deletedAt: new Date() },
+      data: { status: 'left', deletedAt: now, endedAt: now },
     });
-  }
-
-  /**
-   * 通过 upsert 创建或恢复会话，避免并发场景下的唯一键冲突。
-   */
-  private async upsertSession(
-    storeId: number,
-    tableId: number,
-    clubUserId: number,
-    guestCount: number | undefined,
-    expiresAt: Date,
-    now: Date,
-  ): Promise<SessionRecord & { diningRoundId: string }> {
-    const existingRound = await this.prisma.scanOrderingSession.findFirst({
-      where: {
-        storeId,
-        tableId,
-        clubUserId,
-        status: { in: ['active', 'left'] },
-        // 只允许复用最近一个会话有效期内的 diningRound，防止跨天/跨轮次复用
-        // 导致旧会话的退款订单出现在新订单详情中——清桌后的旧会话不应再与当前用餐关联
-        lastActiveAt: { gte: new Date(now.getTime() - this.sessionTtlMs) },
-      },
-      orderBy: { lastActiveAt: 'desc' },
-      select: { diningRoundId: true },
-    });
-    const diningRoundId = existingRound?.diningRoundId ?? randomUUID();
-    const data = {
-      storeId,
-      tableId,
-      clubUserId,
-      diningRoundId,
-      session: randomBytes(24).toString('base64url'),
-      guestCount: guestCount ?? 1,
-      expiresAt,
-      lastActiveAt: now,
-    };
-    try {
-      return await this.prisma.scanOrderingSession.create({ data });
-    } catch (error) {
-      // 如果是因为唯一键冲突，说明有竞态条件，先清理可能存在的冲突记录
-      if (
-        error instanceof Error &&
-        (error.message.includes('Unique constraint') ||
-          error.message.includes('unique violation'))
-      ) {
-        this.logger.warn(
-          '检测到会话创建的竞态条件，尝试清理后重新创建，user_id=%d, table_id=%d',
-          clubUserId,
-          tableId,
-        );
-
-        // 查找并标记可能冲突的会话为 left 状态
-        await this.prisma.scanOrderingSession.updateMany({
-          where: {
-            clubUserId,
-            tableId,
-            status: 'active',
-            deletedAt: null,
-          },
-          data: {
-            status: 'left',
-            deletedAt: now,
-          },
-        });
-
-        // 重试创建新会话
-        return await this.prisma.scanOrderingSession.create({
-          data: {
-            ...data,
-            session: randomBytes(24).toString('base64url'),
-          },
-        });
-      }
-      throw error;
-    }
   }
 
   private toSessionResponse(

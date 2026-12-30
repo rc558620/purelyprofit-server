@@ -33,7 +33,6 @@ import {
   ListClubScanOrdersQueryDto,
   PreviewClubScanOrderDto,
   QuoteClubScanCartItemDto,
-  ResolveClubScanQrDto,
   UpdateClubScanCartItemDto,
   UpdateClubScanSessionDto,
 } from './dto/club-scan-ordering.dto';
@@ -48,16 +47,12 @@ export class ClubScanOrderingController {
     private readonly pickupSettingsService: ScanOrderingPickupSettingsService,
   ) {}
 
-  @Post('scan/resolve')
-  @ApiOperation({ summary: '解析扫码点餐桌码' })
-  resolveQr(@Body() dto: ResolveClubScanQrDto): Promise<unknown> {
-    return this.service.resolveQrToken(dto.qrToken);
-  }
-
   @UseGuards(ClubJwtAuthGuard)
   @ApiBearerAuth()
   @Post('sessions')
-  @ApiOperation({ summary: '建立或恢复当前用户桌台会话' })
+  @ApiOperation({
+    summary: '建立当前用户桌台会话（直传桌码 qrToken 一步校验并建会话）',
+  })
   createSession(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateClubScanSessionDto,

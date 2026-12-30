@@ -345,9 +345,9 @@ export class ClubStoreAccessService {
   /**
    * 解析用于 Member / MarketingCustomer 表的 phone 值。
    *
-   * 对于微信无手机号用户（phone 格式为 club_wechat:xxx），
-   * 使用 email 中的稳定标识符代替，避免 phone 字段语义混乱及后续账号合并时数据断裂。
-   * 对于手机号登录用户，直接使用 user.phone。
+   * 直接使用 user.phone：手机号用户为真实号码；微信静默登录未绑手机号的用户为
+   * 稳定占位串 `club_wechat:{openid}`（列类型为 text 无长度限制）。后续换绑真实手机号时
+   * 由 syncPhoneAcrossProfiles 按 clubUserId 主锚点统一改写为真实号码。
    */
   private resolveMemberPhone(user: AuthenticatedUser): string {
     return user.phone;

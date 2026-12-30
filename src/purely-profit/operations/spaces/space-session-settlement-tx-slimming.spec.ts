@@ -24,6 +24,10 @@ const createHarness = () => {
     product: { findMany: jest.fn().mockResolvedValue([]) },
     staff: { findUnique: jest.fn().mockResolvedValue(null) },
     clubVoucherOrder: { findFirst: jest.fn() },
+    selfOrder: {
+      count: jest.fn().mockResolvedValue(0),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   };
   const salesRecordService = {
     create: jest.fn().mockResolvedValue({

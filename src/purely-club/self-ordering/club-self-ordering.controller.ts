@@ -3,13 +3,21 @@ import {
   Controller,
   Get,
   Headers,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseIntPipe,
   Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../../purely-profit/auth/current-user.decorator';
 import { ClubJwtAuthGuard } from '../../purely-profit/auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
@@ -20,7 +28,8 @@ import { ClubSelfOrderingMenuService } from './club-self-ordering-menu.service';
 import { ClubSelfOrderStatusQueryDto } from './dto/club-self-order-status-query.dto';
 import { CreateSelfOrderDto } from './dto/create-self-order.dto';
 import { CreateSelfOrderWechatPaymentDto } from './dto/create-self-order-payment.dto';
-import { ListSelfOrdersQueryDto } from './dto/list-self-orders.dto';
+import { ListMySelfOrdersQueryDto } from './dto/list-my-self-orders.dto';
+import { QuoteSelfOrderResponseDto } from './dto/quote-self-order.dto';
 import { ResolveSpaceDto } from './dto/resolve-space.dto';
 import { SelfOrderingMenuQueryDto } from './dto/self-ordering-menu-query.dto';
 
@@ -56,6 +65,20 @@ export class ClubSelfOrderingController {
     return this.menuService.getMenu(user, dto.sessionId);
   }
 
+  @Post('cart/quote')
+  @HttpCode(HttpStatus.OK)
+  // 计价是前端 120ms/200ms 防抖联动的只读高频接口，且门店 Wi-Fi 常共享公网出口 IP；
+  // 放宽单路由上限到 300 次/60s/IP 防正常点按与 NAT 连坐 429，同时保留上限防脚本刷 DB。
+  @Throttle({ default: { ttl: 60_000, limit: 300 } })
+  @ApiOperation({ summary: '自助下单本地购物车服务端计价（只算价，不落单）' })
+  @ApiOkResponse({ type: QuoteSelfOrderResponseDto })
+  quoteCart(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateSelfOrderDto,
+  ): Promise<QuoteSelfOrderResponseDto> {
+    return this.orderService.quoteCart(user, dto);
+  }
+
   @Post('orders')
   @ApiOperation({
     summary: '创建自助下单订单（需携带 Idempotency-Key 请求头）',
@@ -68,18 +91,15 @@ export class ClubSelfOrderingController {
     return this.orderService.create(user, dto, idempotencyKey);
   }
 
-  @Get('orders')
+  @Get('my-orders')
   @ApiOperation({
-    summary: '分页查询当前会话的自助下单历史（游标分页）',
-    description:
-      '按 createdAt 倒序返回当前用户在该空间会话下的订单；cursor 为不透明游标，' +
-      '是否还有下一页以 hasMore 为准。改造前是 take:50 硬上限，超出部分永久不可见。',
+    summary: '分页查询当前用户在本店已入账的自助订单（跨空间会话，只读）',
   })
-  listOrders(
+  listMyOrders(
     @CurrentUser() user: AuthenticatedUser,
-    @Query() query: ListSelfOrdersQueryDto,
+    @Query() query: ListMySelfOrdersQueryDto,
   ) {
-    return this.orderService.listBySession(user, query);
+    return this.orderService.listMyOrders(user, query);
   }
 
   @Get('orders/:orderId')

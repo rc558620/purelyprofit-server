@@ -26,13 +26,13 @@ export function buildSelfOrderCreateData(
     idempotencyKey: creation.key,
     itemTotalAmount: creation.priced.itemTotalAmount,
     payableAmount: creation.priced.payableAmount,
-    status: 'pending_payment',
     paymentStatus: 'unpaid',
     items: {
       create: creation.priced.items.map((item) => ({
         productId: item.productId,
         productName: item.productName,
         categoryName: item.categoryName,
+        imageUrl: item.imageUrl,
         salePrice: item.salePrice,
         costPrice: item.costPrice,
         quantity: item.quantity,

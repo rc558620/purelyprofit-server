@@ -261,6 +261,13 @@ export class ScanOrderingRealtimeService
     return this.nativeRegistry.subscribeVoucherOrder(orderNo, listener);
   }
 
+  subscribeNativeSelfOrder(
+    orderNo: string,
+    listener: (payload: unknown) => void,
+  ): () => void {
+    return this.nativeRegistry.subscribeSelfOrder(orderNo, listener);
+  }
+
   storeRoom(storeId: number): string {
     return buildStoreRoom(storeId);
   }
@@ -344,6 +351,8 @@ export class ScanOrderingRealtimeService
         this.nativeRegistry.hasOrderSubscriber(orderId),
       hasNativeVoucherSubscriber: (orderNo) =>
         this.nativeRegistry.hasVoucherOrderSubscriber(orderNo),
+      hasNativeSelfOrderSubscriber: (orderNo) =>
+        this.nativeRegistry.hasSelfOrderSubscriber(orderNo),
     });
   }
 
@@ -356,6 +365,8 @@ export class ScanOrderingRealtimeService
         this.nativeRegistry.publishOrder(orderId, payload),
       onNativeVoucherOrderEvent: (orderNo, payload) =>
         this.nativeRegistry.publishVoucherOrder(orderNo, payload),
+      onNativeSelfOrderEvent: (orderNo, payload) =>
+        this.nativeRegistry.publishSelfOrder(orderNo, payload),
     };
   }
 }

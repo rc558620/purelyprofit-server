@@ -717,12 +717,6 @@ const createAuthChainStack = (warmCache = true): AuthChainStack => {
   }
 
   const configService = { get: () => undefined };
-  const sessionService = new AuthSessionService(
-    redis as never,
-    {} as never,
-    new AuthRefreshTokenService(redis as never, configService as never),
-    configService as never,
-  );
   const userCacheService = new AuthUserCacheService(
     prisma as never,
     redis as never,
@@ -730,6 +724,14 @@ const createAuthChainStack = (warmCache = true): AuthChainStack => {
   const banGuardService = new AuthBanGuardService(
     prisma as never,
     redis as never,
+  );
+  const sessionService = new AuthSessionService(
+    redis as never,
+    {} as never,
+    new AuthRefreshTokenService(redis as never, configService as never),
+    configService as never,
+    prisma as never,
+    banGuardService,
   );
   const validateContextService = new AuthValidateContextService(
     redis as never,

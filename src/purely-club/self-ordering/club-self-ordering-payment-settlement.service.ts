@@ -16,10 +16,9 @@ import {
 } from '../payments/club-payment-channels.constants';
 
 /**
- * 自助下单订单落账服务
- *
- * 三条支付路径（余额 / 微信回调 / 开发态确认）在事务内调用同一个 settlePaidOrder，
- * 保证「收钱」与「商品进空间账单」永远同一结局。
+ * 自助下单支付落账服务：只有线上支付成功的订单才在这里写入房账。
+ * 余额 / 微信回调 / 主动查单补账 / 开发态确认全部共用同一个 settlePaidOrder，
+ * 保证「扣款（或确认已扣款）+ 严格扣库存 + 入房账 + 订单置已支付」同一结局。
  */
 @Injectable()
 export class ClubSelfOrderingPaymentSettlementService {
@@ -28,30 +27,35 @@ export class ClubSelfOrderingPaymentSettlementService {
   ) {}
 
   /**
-   * 订单落账（必须在事务内调用）
-   *
-   * 1. 乐观锁把订单置为已支付（version CAS + 状态双重条件）
-   * 2. 写入支付尝试记录
-   * 3. 余额渠道额外写余额流水
-   * 4. 商品行写入空间会话账单（幂等）
+   * 订单落账（必须在事务内调用）：
+   * 1. 先锁空间会话行并校验 active（与结账锁顺序一致，避免死锁；会话已结整单回滚）
+   * 2. 乐观锁 + paymentStatus 条件 CAS 把订单置为已支付（CAS 失败直接抛错，不写明细）
+   * 3. upsert 支付尝试流水与余额流水（余额渠道）
+   * 4. 写 SpaceSessionItem 入房账并严格扣减库存（库存不足抛错，余额扣减一并回滚）
+   * 广播不在事务内发，由 PaymentService 在事务提交后调 notifier.broadcastOrderPaid。
    */
   async settlePaidOrder(
     tx: Prisma.TransactionClient,
     order: PayableOrder,
     params: SettlePaidOrderParams,
   ): Promise<void> {
+    const paidAt = new Date();
+    const paidChannel = isBalancePaymentChannel(params.channel)
+      ? CLUB_CHANNEL_BALANCE
+      : CLUB_CHANNEL_WECHAT;
+
+    await this.sessionBridge.lockActiveSessionForSelfOrder(tx, order.sessionId);
+
     const updated = await tx.selfOrder.updateMany({
       where: {
         id: order.id,
         version: order.version,
-        status: 'pending_payment',
         paymentStatus: 'unpaid',
       },
       data: {
-        status: 'paid',
         paymentStatus: 'paid',
         paidAmount: order.payableAmount,
-        paidAt: new Date(),
+        paidAt,
         version: { increment: 1 },
       },
     });
@@ -98,9 +102,7 @@ export class ClubSelfOrderingPaymentSettlementService {
     await this.sessionBridge.appendPaidItemsToSession(tx, {
       sessionId: order.sessionId,
       orderNo: order.orderNo,
-      sourceChannel: isBalancePaymentChannel(params.channel)
-        ? CLUB_CHANNEL_BALANCE
-        : CLUB_CHANNEL_WECHAT,
+      sourceChannel: paidChannel,
       items: order.items.map((item) => ({
         id: item.id,
         productId: item.productId,
@@ -115,9 +117,5 @@ export class ClubSelfOrderingPaymentSettlementService {
         ),
       })),
     });
-
-    // 广播不在事务内发：由 ClubSelfOrderingPaymentNotifierService 在事务提交之后
-    // 统一发 self_order.created + self_order.status_changed（与扫码点餐同一时延约定），
-    // 避免「通知到了、事务却回滚」产生幽灵订单。
   }
 }

@@ -1,8 +1,53 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PrismaService } from '../../prisma/prisma.service';
 import { SESSION_ITEM_SOURCE_TYPE } from './club-self-ordering.utils';
-import { deductInventoryForSaleBestEffort } from '../../purely-profit/goods/inventory/inventory-stock.write';
+import { applyInventoryDeductionsInTransaction } from '../../purely-profit/goods/inventory/inventory-stock.write';
+
+/**
+ * 严格扣库存的确定性业务失败（库存不足 / 商品不存在或已软删）。
+ * 继承 BadRequestException：余额支付等未捕获此异常的调用方仍整体回滚并抛 400 业务错，
+ * 微信已扣款回调路径则按类型识别后转「待人工退款」，不误捕死锁与连接异常。
+ */
+export class SelfOrderStockSettleError extends BadRequestException {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SelfOrderStockSettleError';
+  }
+}
+
+/**
+ * 只匹配库存写路径明确抛出的两类业务异常：
+ * 1. buildInventoryStockChangePlan 的 BadRequestException「商品【xx】库存不足/可用库存不足」；
+ * 2. 商品不存在（NotFoundException「商品不存在」或普通 Error「商品【xx】不存在或无权访问」）。
+ * Prisma 死锁 P2034、连接中断、5xx 等瞬时异常一律返回 false，由调用方继续抛出触发重试。
+ */
+const isDeterministicStockSettleFailure = (error: unknown): boolean => {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    return false;
+  }
+  if (error instanceof HttpException) {
+    if (error.getStatus() >= 500) return false;
+    if (error instanceof NotFoundException) {
+      return error.message === '商品不存在';
+    }
+    return (
+      error instanceof BadRequestException &&
+      error.message.startsWith('商品【') &&
+      error.message.includes('库存不足')
+    );
+  }
+  return (
+    error instanceof Error &&
+    /^商品【[^】]+】不存在或无权访问$/.test(error.message)
+  );
+};
 
 /** 待写入空间账单的订单行快照 */
 export interface PaidOrderItemSnapshot {
@@ -16,17 +61,22 @@ export interface PaidOrderItemSnapshot {
   /** 成本单价（分） */
   costPrice: number;
   quantity: number;
-  /** 规格签名（选项 ID 升序 sha256）；无规格时为 null，参与空间账单合并键 */
+  /** 规格签名（选项 ID 升序 sha256）；无规格时为 null */
   specSignature?: string | null;
-  /** 规格名（如 ["大杯","热"]）；无规格时为空数组 */
+  /** 规格名快照（如 ["大杯","热"]）；无规格时为空数组 */
   specNames?: string[];
 }
 
+type LockedSessionRow = {
+  id: number;
+  storeId: number;
+  status: string;
+};
+
 /**
- * 自助下单 → 空间账单 桥接服务
- *
- * 支付成功后把订单商品行写入 SpaceSessionItem，使顾客自助购买的商品出现在
- * 空间会话账单里（结算时由 SYS_SELF_ORDER_DEDUCTION 抵扣行冲减，避免重复收费）。
+ * 自助下单 → 空间账单桥接（仅在支付成功落账事务内调用）。
+ * 商品写入后统一标记 sourceType = member_self_order，随房结账时由等额抵扣行冲减，
+ * 避免顾客线上已付的钱在房间结账时再收一次。
  */
 @Injectable()
 export class ClubSelfOrderingSessionBridgeService {
@@ -34,28 +84,48 @@ export class ClubSelfOrderingSessionBridgeService {
     ClubSelfOrderingSessionBridgeService.name,
   );
 
-  constructor(private readonly prisma: PrismaService) {}
+  /**
+   * 事务内锁定空间会话行并校验 active（FOR UPDATE，与房间结账锁顺序一致）。
+   * 返回会话所属门店 ID；不存在抛 404，已结账抛 409。
+   */
+  async lockActiveSessionForSelfOrder(
+    tx: Prisma.TransactionClient,
+    sessionId: number,
+  ): Promise<{ storeId: number }> {
+    const locked = await tx.$queryRaw<LockedSessionRow[]>`
+      SELECT id, store_id AS "storeId", status
+      FROM space_sessions
+      WHERE id = ${sessionId}
+      FOR UPDATE
+    `;
+    const session = locked[0];
+    if (!session) {
+      throw new NotFoundException('空间会话不存在，无法将自助订单入账');
+    }
+    if (session.status !== 'active') {
+      throw new ConflictException('空间会话已结账，无法将自助订单入账');
+    }
+    return { storeId: session.storeId };
+  }
 
   /**
-   * 将已支付订单的商品行写入空间会话账单
-   *
-   * 必须在调用方事务内执行（传入 tx），保证「订单落账」与「商品入账」原子，
-   * 不出现「钱收了但商品没进账单」的中间态。
-   *
-   * 幂等：同一 sourceOrderNo 只录入一次 —— 支付回调重复触发时不会重复累加数量。
+   * 将已支付订单商品写入空间会话账单并严格扣减库存（必须在调用方事务内执行）。
+   * 内部会先调 lockActiveSessionForSelfOrder 持有会话行锁；同事务重复调用行锁可重入。
    */
   async appendPaidItemsToSession(
     tx: Prisma.TransactionClient,
     params: {
       sessionId: number;
       orderNo: string;
-      /** 支付渠道：balance=储值余额 / wechat=微信支付；随行写入用于账单明细展示来源 */
+      /** 支付渠道：balance=储值余额 / wechat=微信支付 */
       sourceChannel: 'balance' | 'wechat';
       items: PaidOrderItemSnapshot[];
     },
   ): Promise<void> {
     const { sessionId, orderNo, sourceChannel, items } = params;
     if (items.length === 0) return;
+
+    const session = await this.lockActiveSessionForSelfOrder(tx, sessionId);
 
     const existing = await tx.spaceSessionItem.findFirst({
       where: { sessionId, sourceOrderNo: orderNo },
@@ -68,7 +138,6 @@ export class ClubSelfOrderingSessionBridgeService {
       return;
     }
 
-    // 追加到账单末尾：取当前最大序号 +1，避免打乱既有明细顺序
     const maxSort = await tx.spaceSessionItem.aggregate({
       where: { sessionId },
       _max: { sortOrder: true },
@@ -82,7 +151,6 @@ export class ClubSelfOrderingSessionBridgeService {
         productName: item.productName,
         categoryName: item.categoryName ?? '',
         salePrice: item.salePrice,
-        // profit 为单件利润（分），与空间管理「追加商品」的写入语义保持一致
         profit: item.salePrice - item.costPrice,
         quantity: item.quantity,
         sortOrder: sortOrder++,
@@ -91,7 +159,6 @@ export class ClubSelfOrderingSessionBridgeService {
         sourceOrderNo: orderNo,
         sourceOrderItemId: item.id,
         specSignature: item.specSignature ?? null,
-        // 规格名快照：无规格时保持 NULL（nullable Json 不写即 NULL）
         ...(item.specNames && item.specNames.length > 0
           ? { specNames: item.specNames }
           : {}),
@@ -107,29 +174,20 @@ export class ClubSelfOrderingSessionBridgeService {
       data: { itemsCost: { increment: addedCost } },
     });
 
-    // 同步扣减库存：自助下单与员工追加点单一样是真实销售，
-    // 此前缺少这一步导致非餐饮门店库存不变（餐饮门店走扫码点餐预留，不受影响）。
-    await this.deductPaidItemsInventory(tx, sessionId, items);
+    await this.deductInventoryStrictly(tx, session.storeId, items);
   }
 
   /**
-   * 按订单行扣减商品库存（与入账同一事务，幂等短路在前，不会重复扣）
-   *
-   * 使用尽力而为扣减：支付已完成，库存不足或未维护库存都不能回滚落账，
-   * 否则会出现「钱已收、账单未入账」的资金事故。
+   * 严格扣减真实数字商品库存并写库存流水。
+   * 刻意不传 relatedSpaceSessionId：自助单顾客已线上付款，若挂房间会话回填键，
+   * 结账回填 saleOrderId 后删除房间销售单会把自助单库存回滚加回（货款却未退）。
+   * 确定性库存/商品不可用失败包装为 SelfOrderStockSettleError，瞬时异常原样上抛。
    */
-  private async deductPaidItemsInventory(
+  private async deductInventoryStrictly(
     tx: Prisma.TransactionClient,
-    sessionId: number,
-    items: PaidOrderItemSnapshot[],
+    storeId: number,
+    items: readonly PaidOrderItemSnapshot[],
   ): Promise<void> {
-    const session = await tx.spaceSession.findUnique({
-      where: { id: sessionId },
-      select: { storeId: true },
-    });
-    if (!session) return;
-
-    // 只扣真实商品：跳过非数字 productId 与数量非正的行
     const inventoryItems = items
       .map((item) => ({
         productId: Number.parseInt(String(item.productId ?? '').trim(), 10),
@@ -144,12 +202,20 @@ export class ClubSelfOrderingSessionBridgeService {
       );
     if (inventoryItems.length === 0) return;
 
-    await deductInventoryForSaleBestEffort(
-      tx,
-      inventoryItems,
-      session.storeId,
-      null,
-      '会员自助下单',
-    );
+    try {
+      await applyInventoryDeductionsInTransaction({
+        transaction: tx,
+        storeId,
+        items: inventoryItems,
+        operatorStaffId: null,
+        adjustType: 'sale',
+        note: '会员自助下单',
+      });
+    } catch (error: unknown) {
+      if (isDeterministicStockSettleFailure(error) && error instanceof Error) {
+        throw new SelfOrderStockSettleError(error.message);
+      }
+      throw error;
+    }
   }
 }

@@ -19,13 +19,12 @@ export interface SessionRecord {
   expiresAt: Date;
 }
 
-/** 建会话所需的门店/桌台上下文；qrToken 直传分支顺带给出前端同步业态所需的门店标记 */
-export interface SessionEntryContext {
+/** 事务内创建新会话所需的参数。 */
+export interface SessionCreateInput {
   storeId: number;
-  table: SessionTableSnapshot;
-  storeFlags?: {
-    id: number;
-    businessMode: string;
-    memberCareEnabled: boolean;
-  };
+  tableId: number;
+  clubUserId: number;
+  guestCount: number | undefined;
+  expiresAt: Date;
+  now: Date;
 }

@@ -33,6 +33,8 @@ export interface PhoneUserRecord {
   accountScope: AuthenticatedAccountScope;
   /** 登录时命中的 Staff ID（可选，仅通过 Staff 查找时携带） */
   staffId?: number;
+  /** 当前已存储的微信 unionid（仅微信 openid 查找返回，用于静默登录跳过无变化写库） */
+  wechatUnionid?: string | null;
 }
 
 export interface AuthResolvedIdentity {

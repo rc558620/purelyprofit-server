@@ -21,6 +21,10 @@ import {
 import { MarketingConsumptionLinkService } from '../../marketing/marketing-consumption-link.service';
 import { CommissionCoreService } from '../commission/commission-core.service';
 import { ScanOrderingRealtimeService } from '../../../purely-club/scan-ordering/scan-ordering-realtime.service';
+import {
+  buildSelfOrderStatusRealtimePayload,
+  SELF_ORDER_STATUS_REALTIME_SELECT,
+} from '../../../purely-club/self-ordering/self-order-realtime.shared';
 import type {
   SettleSpaceSessionParams,
   SettleSpaceSessionResult,
@@ -81,6 +85,7 @@ export class SpaceSessionSettlementService {
 
       await this.invalidateSettlementCaches(params);
       await this.publishSettlementSettled(params, updated);
+      await this.publishSelfOrderSettledStatuses(params);
       await this.writeSettlementCareRecord(user, params, updated);
 
       return updated;
@@ -146,6 +151,34 @@ export class SpaceSessionSettlementService {
     } catch (error: unknown) {
       this.logger.debug(
         `[space-settlement] 清理实时预览签名失败 sessionId=${params.session.id} reason=${
+          error instanceof Error ? error.name : 'UnknownError'
+        }`,
+      );
+    }
+  }
+
+  /** 结账提交后广播本单已入账单自助订单的「已结账」状态（失败只告警，不影响已提交结账） */
+  private async publishSelfOrderSettledStatuses(
+    params: SettleSpaceSessionParams,
+  ): Promise<void> {
+    try {
+      const settledOrders = await this.prisma.selfOrder.findMany({
+        where: {
+          sessionId: params.session.id,
+          paymentStatus: 'paid',
+          settledAt: { not: null },
+          deletedAt: null,
+        },
+        select: SELF_ORDER_STATUS_REALTIME_SELECT,
+      });
+      for (const order of settledOrders) {
+        this.realtimeService.publishSelfOrderStatusChanged(
+          buildSelfOrderStatusRealtimePayload(order),
+        );
+      }
+    } catch (error: unknown) {
+      this.logger.warn(
+        `[space-settlement] 推送自助订单已结账状态失败 sessionId=${params.session.id} reason=${
           error instanceof Error ? error.name : 'UnknownError'
         }`,
       );

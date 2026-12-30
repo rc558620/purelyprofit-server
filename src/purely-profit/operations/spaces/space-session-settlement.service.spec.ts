@@ -31,6 +31,10 @@ describe('SpaceSessionSettlementService', () => {
     clubVoucherOrder: { findFirst: jest.fn() },
     product: { findMany: jest.fn().mockResolvedValue([]) },
     staff: { findUnique: jest.fn().mockResolvedValue(null) },
+    selfOrder: {
+      count: jest.fn().mockResolvedValue(0),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
   };
   const salesRecordService = {
     create: jest.fn(),

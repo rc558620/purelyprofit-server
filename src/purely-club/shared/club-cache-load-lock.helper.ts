@@ -46,17 +46,28 @@ export interface ClubLockedLoadParams<T> {
  *
  * 返回值语义与直接回源一致（不会因为抢锁失败而返回空）。
  */
+type LockAcquireOutcome =
+  | { kind: 'acquired'; lock: DistributedLock }
+  | { kind: 'busy' }
+  | { kind: 'error' };
+
 export async function runClubLockedLoad<T>(
   lockService: RedisLockService,
   params: ClubLockedLoadParams<T>,
   logger?: Logger,
 ): Promise<T> {
-  const lock = await acquireLockQuietly(
+  const outcome = await acquireLockQuietly(
     lockService,
     params.lockResource,
     logger,
   );
-  if (!lock) {
+
+  // 锁服务本身异常（通常是 Redis 故障）：直接回源，绝不进入缓存轮询空等
+  if (outcome.kind === 'error') {
+    return params.loadAndPublish();
+  }
+
+  if (outcome.kind === 'busy') {
     const waited = await waitForCachedValue(params, logger);
     if (waited !== null) {
       return waited;
@@ -64,6 +75,8 @@ export async function runClubLockedLoad<T>(
     // 兜底直连：宁可多打一次回源，也不让用户等到超时
     return params.loadAndPublish();
   }
+
+  const lock = outcome.lock;
 
   try {
     // 双检：拿到锁之前可能已有别的 worker 完成回源并写入
@@ -82,16 +95,17 @@ async function acquireLockQuietly(
   lockService: RedisLockService,
   lockResource: string,
   logger?: Logger,
-): Promise<DistributedLock | null> {
+): Promise<LockAcquireOutcome> {
   try {
-    return await lockService.acquireLock(lockResource, {
+    const lock = await lockService.acquireLock(lockResource, {
       ttlSeconds: CLUB_CACHE_LOAD_LOCK_LEASE_SECONDS,
     });
+    return lock ? { kind: 'acquired', lock } : { kind: 'busy' };
   } catch (error) {
     logger?.warn(
       `[club-cache-lock] 抢租约异常，直接回源 resource=${lockResource}: ${toMessage(error)}`,
     );
-    return null;
+    return { kind: 'error' };
   }
 }
 

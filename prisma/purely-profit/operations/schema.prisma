@@ -759,13 +759,14 @@ enum ScanOrderRefundTrigger {
 // 且不含任何优惠/积分/促销字段（非餐饮自助下单不参与会员优惠）。
 // 订单号使用 SF 前缀，微信支付回调按前缀路由（见 club-payment-callback-dispatch）。
 
-/// 自助下单订单：归属到空间会话，支付成功后自动录入 SpaceSessionItem
+/// 自助下单订单：归属空间会话。仅线上支付成功后才严格扣库存并写入 SpaceSessionItem（已入账）；
+/// 随房结账回写 settledAt。无商家手动录入/拒单环节。
 model SelfOrder {
   id              Int                    @id @default(autoincrement()) @map("id")
   storeId         Int                    @map("store_id")
   /// 业务订单号（SF 前缀）
   orderNo         String                 @map("order_no") @db.VarChar(64)
-  /// 空间会话 ID：订单归属基准，也是自动录入 SpaceSessionItem 的依据
+  /// 空间会话 ID：订单归属基准，支付成功入房账的依据
   sessionId       Int                    @map("session_id")
   spaceId         Int                    @map("space_id")
   clubUserId      Int                    @map("club_user_id")
@@ -777,13 +778,13 @@ model SelfOrder {
   /// 应付金额（分）
   payableAmount   Int                    @default(0) @map("payable_amount")
   paidAmount      Int                    @default(0) @map("paid_amount")
-  status          SelfOrderStatus        @default(pending_payment) @map("status")
+  /// 支付状态：unpaid=待支付（不入房账、不进列表）/ paid=已支付已入账
   paymentStatus   SelfOrderPaymentStatus @default(unpaid) @map("payment_status")
-  /// 乐观锁版本号：并发支付/取消时防重复落账
+  /// 乐观锁版本号：并发支付落账 CAS 防重复入账
   version         Int                    @default(0) @map("version")
   paidAt          DateTime?              @map("paid_at")
-  cancelledAt     DateTime?              @map("cancelled_at")
-  cancelReason    String?                @map("cancel_reason")
+  /// 随空间会话结账完成时间（唯一展示进度口径）：null=已入账待随房结，非空=已随房结账
+  settledAt       DateTime?              @map("settled_at")
   deletedAt       DateTime?              @map("deleted_at")
   createdAt       DateTime               @default(now()) @map("created_at")
   updatedAt       DateTime               @updatedAt @map("updated_at")
@@ -794,10 +795,10 @@ model SelfOrder {
 
   @@unique([storeId, orderNo])
   @@unique([storeId, idempotencyKey], map: "uq_self_orders_store_idempotency_key", where: raw("((deleted_at IS NULL) AND (idempotency_key IS NOT NULL))"))
-  @@index([sessionId, status])
-  @@index([spaceId, status])
+  @@index([sessionId, paymentStatus])
+  @@index([spaceId, paymentStatus])
   @@index([clubUserId, createdAt(sort: Desc)])
-  @@index([storeId, status, createdAt(sort: Desc)], map: "idx_self_orders_store_status_created", where: raw("(deleted_at IS NULL)"))
+  @@index([storeId, paymentStatus, createdAt(sort: Desc)], map: "idx_self_orders_store_paystatus_created", where: raw("(deleted_at IS NULL)"))
   @@map("self_orders")
 }
 
@@ -809,6 +810,8 @@ model SelfOrderItem {
   productId     String              @map("product_id") @db.VarChar(64)
   /// 商品名称快照
   productName   String              @map("product_name") @db.VarChar(200)
+  /// 商品图片快照（下单时取 Product.image，避免后续换图或删除导致历史订单无图）
+  imageUrl      String?             @map("image_url") @db.VarChar(500)
   /// 商品分类快照
   categoryName  String?             @map("category_name") @db.VarChar(100)
   /// 销售单价快照（分）
@@ -886,12 +889,6 @@ model SelfOrderBalanceTransaction {
   @@unique([orderId, type])
   @@index([customerId])
   @@map("self_order_balance_transactions")
-}
-
-enum SelfOrderStatus {
-  pending_payment
-  paid
-  cancelled
 }
 
 enum SelfOrderPaymentStatus {

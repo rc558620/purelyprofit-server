@@ -32,6 +32,7 @@ describe('ClubStoresService', () => {
     },
     member: {
       findFirst: jest.fn(),
+      findMany: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
       upsert: jest.fn(),
@@ -128,6 +129,7 @@ describe('ClubStoresService', () => {
     redisService.mget.mockResolvedValue([null, null]);
     // 真实事务链路：member / marketingCustomer 均不存在时走创建路径
     prismaService.member.findFirst.mockResolvedValue(null);
+    prismaService.member.findMany.mockResolvedValue([]);
     prismaService.marketingCustomer.findMany.mockResolvedValue([]);
     inviteAttributionService.resolveIssueScanAttribution.mockResolvedValue({
       continueScan: true,
@@ -304,7 +306,7 @@ describe('ClubStoresService', () => {
     prismaService.store.findFirst.mockResolvedValue(
       createStore({ id: 18, name: '中关村店' }),
     );
-    prismaService.member.findFirst.mockResolvedValue(null);
+    prismaService.member.findMany.mockResolvedValue([]);
     prismaService.member.create.mockResolvedValue({ id: 2801 });
     prismaService.marketingCustomer.create.mockResolvedValue({ id: 3801 });
 
@@ -326,6 +328,7 @@ describe('ClubStoresService', () => {
         storeId: 18,
         name: '俱乐部用户',
         phone: '13800138000',
+        clubUserId: 201,
       },
     });
     expect(prismaService.marketingCustomer.create).toHaveBeenCalledWith({
@@ -352,7 +355,7 @@ describe('ClubStoresService', () => {
     prismaService.store.findFirst.mockResolvedValue(
       createStore({ id: 18, name: '中关村店' }),
     );
-    prismaService.member.findFirst.mockResolvedValue(null);
+    prismaService.member.findMany.mockResolvedValue([]);
     prismaService.member.create.mockResolvedValue({ id: 2801 });
     prismaService.marketingCustomer.create.mockResolvedValue({ id: 3801 });
 
@@ -369,6 +372,7 @@ describe('ClubStoresService', () => {
         storeId: 18,
         name: '俱乐部用户',
         phone: '13800138000',
+        clubUserId: 201,
       },
     });
     expect(prismaService.marketingCustomer.create).toHaveBeenCalledWith({
@@ -395,7 +399,7 @@ describe('ClubStoresService', () => {
     prismaService.store.findFirst.mockResolvedValue(
       createStore({ id: 18, name: '中关村店' }),
     );
-    prismaService.member.findFirst.mockResolvedValue(null);
+    prismaService.member.findMany.mockResolvedValue([]);
     prismaService.member.create.mockResolvedValue({ id: 4801 });
     prismaService.marketingCustomer.create.mockResolvedValue({ id: 5801 });
 
@@ -414,6 +418,7 @@ describe('ClubStoresService', () => {
         storeId: 18,
         name: '微信昵称',
         phone: 'club_wechat:oOPENID123',
+        clubUserId: 301,
       },
     });
     expect(prismaService.marketingCustomer.create).toHaveBeenCalledWith({
@@ -446,7 +451,7 @@ describe('ClubStoresService', () => {
     prismaService.store.findFirst.mockResolvedValue(
       createStore({ id: 18, name: '中关村店' }),
     );
-    prismaService.member.findFirst.mockResolvedValue(null);
+    prismaService.member.findMany.mockResolvedValue([]);
     prismaService.member.create.mockResolvedValue({ id: 2801 });
     prismaService.marketingCustomer.create.mockResolvedValue({ id: 3801 });
 

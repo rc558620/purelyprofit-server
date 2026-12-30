@@ -57,3 +57,47 @@ export const hashSelfOrderRequest = (payload: unknown): string => {
   }
   return hash.toString(16);
 };
+
+/**
+ * 建单入参的规范化请求指纹：与幂等键一起校验「同键是否提交了不同内容」。
+ * 合并同商品同规格行、对行与规格排序，保证仅行顺序不同的重试指纹一致，
+ * 而商品、数量、规格、备注或会话任一不同则指纹不同。
+ */
+export const hashSelfOrderCreateRequest = (dto: {
+  sessionId: number;
+  items: ReadonlyArray<{
+    productId: string;
+    quantity: number;
+    specOptionIds?: number[];
+  }>;
+  remark?: string;
+}): string => {
+  const merged = new Map<
+    string,
+    { productId: string; specKey: string; quantity: number }
+  >();
+  for (const item of dto.items) {
+    const specKey = [...new Set(item.specOptionIds ?? [])]
+      .sort((left, right) => left - right)
+      .join(',');
+    const key = `${item.productId}:${specKey}`;
+    const hit = merged.get(key);
+    if (hit) {
+      hit.quantity += item.quantity;
+    } else {
+      merged.set(key, {
+        productId: item.productId,
+        specKey,
+        quantity: item.quantity,
+      });
+    }
+  }
+  const rows = [...merged.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([, row]) => [row.productId, row.specKey, row.quantity]);
+  return hashSelfOrderRequest({
+    sessionId: dto.sessionId,
+    items: rows,
+    remark: dto.remark?.trim() || null,
+  });
+};

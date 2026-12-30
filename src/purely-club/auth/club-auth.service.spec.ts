@@ -246,7 +246,7 @@ describe('ClubAuthService', () => {
       expect(result.needPhoneBind).toBe(false);
     });
 
-    it('传入 phoneCode 时解密手机号并透传给登录服务', async () => {
+    it('传入 phoneCode 时不直写 wechatPhone，改走 bindVerifiedPhone 迁移档案并用最新手机号签 token', async () => {
       clubWechatAuthService.code2session.mockResolvedValue({
         openid: 'openid_abc',
         sessionKey: 'sk_1',
@@ -259,9 +259,31 @@ describe('ClubAuthService', () => {
         access_token: 'token_x',
         userId: 42,
       });
-      prismaService.user.findUnique.mockResolvedValue({ wechatPhone: null });
+      const currentUserRow = {
+        id: 42,
+        email: 'club_wechat_openid_abc@purelyprofit.local',
+        wechatOpenid: 'openid_abc',
+        wechatUnionid: null,
+        wechatNickname: null,
+        wechatAvatar: null,
+        wechatPhone: null,
+      };
+      prismaService.user.findUnique
+        .mockResolvedValueOnce(currentUserRow)
+        .mockResolvedValueOnce({ wechatPhone: '13800138000' });
+      authAccountLookupService.findUserByPhone.mockResolvedValue(null);
+      prismaService.user.update.mockResolvedValue(undefined);
+      prismaService.member.updateMany.mockResolvedValue({ count: 1 });
+      prismaService.marketingCustomer.findMany.mockResolvedValue([]);
+      prismaService.marketingCustomer.updateMany.mockResolvedValue({
+        count: 0,
+      });
+      authSessionService.signToken.mockResolvedValue({
+        access_token: 'bound_token',
+        userId: 42,
+      });
 
-      await service.wechatLogin({
+      const result = await service.wechatLogin({
         code: 'code_1',
         phoneCode: 'phone_code_1',
       });
@@ -269,10 +291,86 @@ describe('ClubAuthService', () => {
       expect(clubWechatAuthService.getPhoneNumber).toHaveBeenCalledWith(
         'phone_code_1',
       );
+      // 底层 openid 登录不再收到 phone，杜绝 existingUser 分支直写 wechat_phone
       expect(authProductAuthService.wechatLogin).toHaveBeenCalledWith(
-        expect.objectContaining({ phone: '13800138000' }),
+        expect.objectContaining({ phone: undefined }),
         'purely_club',
       );
+      expect(prismaService.member.updateMany).toHaveBeenCalledWith({
+        where: { phone: 'club_wechat:openid_abc' },
+        data: { phone: '13800138000' },
+      });
+      expect(authSessionService.bumpTokenVersion).toHaveBeenCalledWith(42);
+      expect(authSessionService.removeAllSessions).toHaveBeenCalledWith(42);
+      expect(authSessionService.signToken).toHaveBeenCalledWith(42, {
+        phone: '13800138000',
+        email: currentUserRow.email,
+        accountScope: 'purely_club',
+      });
+      expect(
+        authSessionService.removeAllSessions.mock.invocationCallOrder[0],
+      ).toBeLessThan(authSessionService.signToken.mock.invocationCallOrder[0]);
+      expect(result).toEqual({
+        access_token: 'bound_token',
+        userId: 42,
+        needPhoneBind: false,
+      });
+    });
+
+    it('传入 phoneCode 但开关未开放时抛 501，不做绑定', async () => {
+      configServiceMock.get.mockImplementation((key: string) =>
+        key === 'auth.wechatPhoneBindEnabled' ? false : undefined,
+      );
+      clubWechatAuthService.code2session.mockResolvedValue({
+        openid: 'openid_abc',
+        sessionKey: 'sk_1',
+      });
+      authProductAuthService.wechatLogin.mockResolvedValue({
+        access_token: 'token_x',
+        userId: 42,
+      });
+
+      try {
+        await expect(
+          service.wechatLogin({ code: 'code_1', phoneCode: 'p1' }),
+        ).rejects.toBeInstanceOf(NotImplementedException);
+        expect(clubWechatAuthService.getPhoneNumber).not.toHaveBeenCalled();
+        expect(prismaService.user.update).not.toHaveBeenCalled();
+      } finally {
+        configServiceMock.get.mockImplementation((key: string) =>
+          key === 'auth.wechatPhoneBindEnabled' ? true : undefined,
+        );
+      }
+    });
+
+    it('首次绑定同号重复调用时幂等返回新 token，不抛 409 也不清会话', async () => {
+      prismaService.user.findUnique.mockResolvedValue({
+        id: 42,
+        email: 'club_wechat_openid_abc@purelyprofit.local',
+        wechatOpenid: 'openid_abc',
+        wechatPhone: '13800138000',
+      });
+      authAccountLookupService.findUserByPhone.mockResolvedValue({
+        id: 42,
+        email: 'club_wechat_openid_abc@purelyprofit.local',
+        password: 'hash',
+        phone: '13800138000',
+        accountScope: 'purely_club',
+      });
+      authSessionService.signToken.mockResolvedValue({
+        access_token: 'retry_token',
+        userId: 42,
+      });
+
+      const result = await service.bindPhone(42, {
+        phone: '13800138000',
+        code: '123456',
+      });
+
+      expect(prismaService.user.update).not.toHaveBeenCalled();
+      expect(authSessionService.bumpTokenVersion).not.toHaveBeenCalled();
+      expect(authSessionService.removeAllSessions).not.toHaveBeenCalled();
+      expect(result).toEqual({ access_token: 'retry_token', userId: 42 });
     });
   });
 
@@ -1198,13 +1296,20 @@ describe('ClubAuthService', () => {
       });
     });
 
-    it('换绑写入新手机号并记录换绑时间', async () => {
+    it('换绑写入新手机号并记录换绑时间（带旧号与冷静期条件防并发）', async () => {
       prepareHappyPath();
 
       await service.rebindPhone(42, dto);
 
       expect(prismaService.user.update).toHaveBeenCalledWith({
-        where: { id: 42 },
+        where: {
+          id: 42,
+          wechatPhone: PREVIOUS_PHONE,
+          OR: [
+            { phoneRebindAt: null },
+            { phoneRebindAt: { lte: expect.any(Date) } },
+          ],
+        },
         data: { wechatPhone: dto.phone, phoneRebindAt: expect.any(Date) },
       });
     });
@@ -1285,9 +1390,7 @@ describe('ClubAuthService', () => {
       });
     });
 
-    it('同门店存在多条同号无主会员档案时保持不动 —— 无法判定哪条属于本人', async () => {
-      // 历史重复导入会留下同店同号多条：updateMany 会把它们一并改写，
-      // 与商家端改手机号（ensureUniquePhone）同一口径 —— 宁可漏改也不改错他人。
+    it('同门店存在多条同号无主会员档案时阻断换绑 —— 不改写也不留旧号残留', async () => {
       prepareHappyPath(
         [37],
         {},
@@ -1299,9 +1402,14 @@ describe('ClubAuthService', () => {
         },
       );
 
-      await service.rebindPhone(42, dto);
+      await expect(service.rebindPhone(42, dto)).rejects.toThrow(
+        '部分门店存在同手机号的多条历史会员档案',
+      );
 
-      // 没有任何一步按 id 改写：两条都在观望，交给人工 / 迁移脚本处理
+      // 异常发生在 $transaction 内：真实库会整事务回滚（含 user.update）；
+      // mock 只执行回调不回滚，因此断言外部副作用（删验证码、签 token）均未发生。
+      expect(authCodeVerifyService.clearRegisterCode).not.toHaveBeenCalled();
+      expect(authSessionService.signToken).not.toHaveBeenCalled();
       const idScopedCalls = prismaService.member.updateMany.mock.calls.filter(
         (call) =>
           (call[0] as { where: { id?: unknown } }).where.id !== undefined,

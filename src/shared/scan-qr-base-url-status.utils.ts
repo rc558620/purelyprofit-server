@@ -33,8 +33,8 @@ export function reportScanQrBaseUrlStatus(
 
   if (!raw) {
     logger.warn(
-      '未配置 SCAN_QR_BASE_URL：桌码回退为裸 token、空间码回退为 purelyclub:// 自定义协议，' +
-        '微信原生扫一扫无法唤起小程序，仅小程序内扫码可用',
+      '未配置 SCAN_QR_BASE_URL：非生产环境桌码回退为裸 token、空间码回退为 purelyclub:// 自定义协议（微信原生扫一扫无法唤起小程序）；' +
+        '生产环境出码接口将直接报错（503）拒绝出图，请尽快配置',
     );
     return;
   }
@@ -42,8 +42,8 @@ export function reportScanQrBaseUrlStatus(
   const sanitized = sanitizePublicBaseUrl(raw, resolveAllowPrivateNetwork());
   if (!sanitized) {
     logger.error(
-      `SCAN_QR_BASE_URL="${raw}" 非法或在当前环境被拒绝，` +
-        '桌码已静默回退为裸 token、空间码已静默回退为 purelyclub:// 自定义协议。' +
+      `SCAN_QR_BASE_URL="${raw}" 非法或在当前环境被拒绝：` +
+        '生产环境出码接口将直接报错（503）拒绝出图；非生产环境静默回退为裸 token / purelyclub:// 自定义协议。' +
         '请检查协议（仅 http/https）、是否带路径、以及生产环境是否填了内网地址',
     );
     return;

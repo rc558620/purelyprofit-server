@@ -1,49 +1,38 @@
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { ClubSelfOrderingSessionBridgeService } from './club-self-ordering-session-bridge.service';
+import { applyInventoryDeductionsInTransaction } from '../../purely-profit/goods/inventory/inventory-stock.write';
+import {
+  ClubSelfOrderingSessionBridgeService,
+  SelfOrderStockSettleError,
+} from './club-self-ordering-session-bridge.service';
+
+jest.mock('../../purely-profit/goods/inventory/inventory-stock.write', () => ({
+  applyInventoryDeductionsInTransaction: jest.fn(),
+}));
 
 /**
  * 空间账单桥接测试：
- * - 首次录入：追加到账单末尾（sortOrder = 当前最大 +1），单件利润 = 售价 - 成本，累加 itemsCost
- * - 重复录入：同一 sourceOrderNo 直接短路 —— 这是支付回调重复触发时防重复累加的关键
+ * - 支付成功入账：锁 active 会话行 → 追加到账单末尾（sourceType=member_self_order）→ 累加 itemsCost → 严格扣库存
+ * - 库存不足/会话已结/扣库存抛错：直接向上抛，整笔回滚，绝不「尽力扣减」
  */
 describe('ClubSelfOrderingSessionBridgeService', () => {
   let service: ClubSelfOrderingSessionBridgeService;
+  const deductMock = applyInventoryDeductionsInTransaction as jest.Mock;
 
-  /**
-   * 批量读商品行的替身：按请求的 productId 列表返回对应库存。
-   *
-   * 库存写路径已把逐条 findFirst 合并为一次 findMany（where.id.in），
-   * 这里按同样的入参形状回数据。
-   */
-  const stubProductsWithStock =
-    (colaStock: number, chipsStock: number) =>
-    ({ where }: { where: { id: { in: number[] } } }) =>
-      Promise.resolve(
-        where.id.in.map((id) =>
-          id === 101
-            ? { id: 101, name: '可口可乐', stock: colaStock }
-            : { id: 201, name: '乐事薯片', stock: chipsStock },
-        ),
-      );
-
-  /** 事务内客户端 mock */
   const tx = {
+    $queryRaw: jest.fn(),
     spaceSessionItem: {
       findFirst: jest.fn(),
       aggregate: jest.fn(),
       createMany: jest.fn(),
     },
     spaceSession: { update: jest.fn(), findUnique: jest.fn() },
-    /** 库存写路径统一走批量读商品行 */
-    product: { findMany: jest.fn(), update: jest.fn() },
-    /** 扫码点餐预留量查询：默认无预留 */
-    scanOrderingMenuProduct: { findMany: jest.fn().mockResolvedValue([]) },
-    inventoryAdjustmentLog: { createMany: jest.fn() },
-    // 客存冻结聚合：默认无冻结量，未开启 frozen 的门店行为不变
-    custodyOrder: { groupBy: jest.fn().mockResolvedValue([]) },
-    // 批量库存 UPDATE（多个商品合并为一条 SQL）
-    $executeRaw: jest.fn().mockResolvedValue(0),
   };
 
   const items = [
@@ -77,15 +66,12 @@ describe('ClubSelfOrderingSessionBridgeService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    tx.$queryRaw.mockResolvedValue([{ id: 42, storeId: 7, status: 'active' }]);
     tx.spaceSessionItem.findFirst.mockResolvedValue(null);
     tx.spaceSessionItem.aggregate.mockResolvedValue({ _max: { sortOrder: 4 } });
     tx.spaceSessionItem.createMany.mockResolvedValue({ count: 2 });
     tx.spaceSession.update.mockResolvedValue({});
-    tx.spaceSession.findUnique.mockResolvedValue({ storeId: 7 });
-    // 可乐库存 10、薯片库存 1（后者用于覆盖库存不足场景）
-    tx.product.findMany.mockImplementation(stubProductsWithStock(10, 1));
-    tx.product.update.mockResolvedValue({});
-    tx.inventoryAdjustmentLog.createMany.mockResolvedValue({ count: 2 });
+    deductMock.mockResolvedValue(undefined);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -98,16 +84,15 @@ describe('ClubSelfOrderingSessionBridgeService', () => {
     );
   });
 
-  it('首次录入：追加到账单末尾并标记来源', async () => {
+  it('首次入账：先锁会话行，追加到账单末尾并标记 member_self_order 来源', async () => {
     await append();
 
+    expect(tx.$queryRaw.mock.calls[0][0].join(' ')).toContain('FOR UPDATE');
     expect(tx.spaceSessionItem.createMany).toHaveBeenCalledWith({
       data: [
         expect.objectContaining({
           sessionId: 42,
           productId: '101',
-          productName: '可口可乐',
-          categoryName: '酒水饮料',
           salePrice: 800,
           profit: 500,
           quantity: 2,
@@ -121,143 +106,116 @@ describe('ClubSelfOrderingSessionBridgeService', () => {
           productId: '201',
           profit: 400,
           sortOrder: 6,
-          sourceOrderItemId: 12,
         }),
       ],
     });
   });
 
-  it('规格行写入 specSignature / specNames，无规格行保持 null', async () => {
+  it('规格行写入 specSignature / specNames，无规格行不携带 specNames', async () => {
     await service.appendPaidItemsToSession(tx as never, {
       sessionId: 42,
       orderNo: 'SF-2',
       sourceChannel: 'wechat',
       items: [
         {
-          id: 21,
-          productId: '101',
-          productName: '可口可乐（大杯）',
-          categoryName: '酒水饮料',
-          salePrice: 1000,
-          costPrice: 300,
-          quantity: 1,
+          ...items[0],
           specSignature: 'sig-11',
           specNames: ['大杯'],
-        },
-        {
-          id: 22,
-          productId: '201',
-          productName: '乐事薯片',
-          categoryName: '零食小吃',
-          salePrice: 1000,
-          costPrice: 600,
           quantity: 1,
         },
+        items[1],
       ],
     });
 
     const { data } = tx.spaceSessionItem.createMany.mock.calls[0][0] as {
       data: Array<Record<string, unknown>>;
     };
-    // 规格加价等额计入利润：1000 - 300 = 700
     expect(data[0]).toEqual(
       expect.objectContaining({
         specSignature: 'sig-11',
         specNames: ['大杯'],
-        profit: 700,
+        profit: 500,
       }),
     );
     expect(data[1]).toEqual(expect.objectContaining({ specSignature: null }));
     expect(data[1].specNames).toBeUndefined();
   });
 
-  it('首次录入：按售价 × 数量累加会话 itemsCost', async () => {
+  it('按售价 × 数量累加会话 itemsCost，严格扣库存但不挂房间会话回填键', async () => {
     await append();
 
-    // 800×2 + 1000×1 = 2600
     expect(tx.spaceSession.update).toHaveBeenCalledWith({
       where: { id: 42 },
       data: { itemsCost: { increment: 2600 } },
     });
+    expect(deductMock).toHaveBeenCalledTimes(1);
+    const params = deductMock.mock.calls[0][0];
+    expect(params).toMatchObject({
+      storeId: 7,
+      operatorStaffId: null,
+      adjustType: 'sale',
+      items: [
+        { productId: 101, quantity: 2 },
+        { productId: 201, quantity: 1 },
+      ],
+    });
+    // 自助单已线上付款：若落 relatedSpaceSessionId，房间结账会回填 saleOrderId，
+    // 之后删除房间销售单会把自助单商品库存误回滚加回（而线上货款并未退给顾客）。
+    expect('relatedSpaceSessionId' in params).toBe(false);
+    expect(params.relatedSpaceSessionId).toBeUndefined();
   });
 
-  it('首次录入：按数量扣减商品库存（自助下单也是真实销售）', async () => {
-    await append();
+  it('库存不足时包装为确定性 SelfOrderStockSettleError（仍抛错让整单事务回滚）', async () => {
+    deductMock.mockRejectedValueOnce(
+      new BadRequestException('商品【可口可乐】可用库存不足（可用 0）'),
+    );
 
-    /*
-     * 可乐 2 件、薯片 1 件。
-     * 库存扣减已批量化：两个商品合并为一条 UPDATE，delta 由数据库侧在行上做加法，
-     * 与逐个 increment 语义一致（事务内往返从 N 次降为 1 次）。
-     */
-    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
-    const batchValues = (
-      (tx.$executeRaw as jest.Mock).mock.calls[0][1] as {
-        values: number[];
-      }
-    ).values;
-    expect(batchValues).toEqual([101, -2, 201, -1]);
-    /* 多条流水合并为一次 createMany */
-    expect(tx.inventoryAdjustmentLog.createMany).toHaveBeenCalledTimes(1);
-    expect(tx.inventoryAdjustmentLog.createMany).toHaveBeenCalledWith({
-      data: expect.arrayContaining([
-        expect.objectContaining({
-          storeId: 7,
-          productId: 101,
-          beforeStock: 10,
-          afterStock: 8,
-          delta: -2,
-          adjustType: 'sale',
-          note: '会员自助下单',
-        }),
-      ]),
-    });
+    const pending = append();
+    await expect(pending).rejects.toBeInstanceOf(SelfOrderStockSettleError);
+    await expect(pending).rejects.toThrow('库存不足');
   });
 
-  it('库存不足时扣至 0 且不阻断入账（支付已发生，不能回滚落账）', async () => {
-    tx.product.findMany.mockImplementation(stubProductsWithStock(1, 0));
+  it('商品软删/不存在（不存在或无权访问）与 NotFoundException 同样识别为确定性库存业务失败', async () => {
+    deductMock.mockRejectedValueOnce(
+      new Error('商品【可口可乐】不存在或无权访问'),
+    );
+    await expect(append()).rejects.toBeInstanceOf(SelfOrderStockSettleError);
 
-    await expect(append()).resolves.toBeUndefined();
-
-    // 可乐：需要 2 只有 1，扣至 0
-    expect(tx.product.update).toHaveBeenCalledWith({
-      where: { id: 101 },
-      data: { stock: { increment: -1 } },
-    });
-    expect(tx.inventoryAdjustmentLog.createMany).toHaveBeenCalledWith({
-      data: expect.arrayContaining([
-        expect.objectContaining({
-          productId: 101,
-          delta: -1,
-          afterStock: 0,
-          note: expect.stringContaining('库存不足'),
-        }),
-      ]),
-    });
-    // 薯片库存已为 0：无可扣量，不产生流水噪音
-    expect(tx.product.update).not.toHaveBeenCalledWith({
-      where: { id: 201 },
-      data: expect.anything(),
-    });
+    deductMock.mockRejectedValueOnce(new NotFoundException('商品不存在'));
+    await expect(append()).rejects.toBeInstanceOf(SelfOrderStockSettleError);
   });
 
-  it('商品不存在时跳过扣减，不影响账单入账', async () => {
-    tx.product.findMany.mockResolvedValue([]);
+  it('瞬时异常（连接中断 / 5xx / Prisma P2034 死锁）原样透传，不包装为确定性库存失败', async () => {
+    const connError = new Error('Connection terminated');
+    deductMock.mockRejectedValueOnce(connError);
+    await expect(append()).rejects.toBe(connError);
 
-    await expect(append()).resolves.toBeUndefined();
-
-    expect(tx.product.update).not.toHaveBeenCalled();
-    expect(tx.spaceSessionItem.createMany).toHaveBeenCalled();
+    const deadlock = new Prisma.PrismaClientKnownRequestError(
+      'Deadlock detected',
+      { code: 'P2034', clientVersion: Prisma.prismaVersion.client },
+    );
+    deductMock.mockRejectedValueOnce(deadlock);
+    await expect(append()).rejects.toBe(deadlock);
   });
 
-  it('重复录入时幂等短路，不重复写入也不重复累加金额', async () => {
+  it('空间会话已结账时拒绝入账，不写明细也不扣库存', async () => {
+    tx.$queryRaw.mockResolvedValueOnce([
+      { id: 42, storeId: 7, status: 'settled' },
+    ]);
+
+    await expect(append()).rejects.toBeInstanceOf(ConflictException);
+    expect(tx.spaceSessionItem.createMany).not.toHaveBeenCalled();
+    expect(deductMock).not.toHaveBeenCalled();
+  });
+
+  it('重复入账幂等短路：不重复写明细、不累加金额、不重复扣库存', async () => {
     tx.spaceSessionItem.findFirst.mockResolvedValue({ id: 999 });
 
     await append();
 
     expect(tx.spaceSessionItem.createMany).not.toHaveBeenCalled();
     expect(tx.spaceSession.update).not.toHaveBeenCalled();
-    // 幂等短路发生在扣减之前，不会重复扣库存
-    expect(tx.product.update).not.toHaveBeenCalled();
+    expect(deductMock).not.toHaveBeenCalled();
   });
 
   it('订单无商品行时直接返回', async () => {
@@ -268,7 +226,7 @@ describe('ClubSelfOrderingSessionBridgeService', () => {
       items: [],
     });
 
-    expect(tx.spaceSessionItem.findFirst).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
     expect(tx.spaceSessionItem.createMany).not.toHaveBeenCalled();
   });
 });

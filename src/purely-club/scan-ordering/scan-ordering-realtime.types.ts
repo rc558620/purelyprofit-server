@@ -210,19 +210,21 @@ export interface SelfOrderCreatedPayload {
   amountFen: number;
   /** 订单备注 */
   remark: string | null;
-  /** 支付时间 ISO */
-  paidAt: string;
+  /** 支付时间 ISO（支付成功入账后才广播，恒有值） */
+  paidAt?: string;
+  /** 下单时间 ISO */
+  createdAt?: string;
 }
 
-/** 自助下单订单状态变更（当前仅支付成功与取消两种）。 */
+/** 自助下单结账进度变更（目前仅随房结账完成后推送，settledAt 非空表示已随房结账）。 */
 export interface SelfOrderStatusChangedPayload {
   storeId: number;
   orderId: number;
   orderNo: string;
   sessionId: number;
   spaceId: number;
-  status: string;
   paymentStatus: string;
+  settledAt: string | null;
   version: number;
 }
 

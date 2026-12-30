@@ -45,6 +45,7 @@ export interface LocalDeliveryFilterInput {
   hasLocalActiveStore: (storeId: number) => boolean;
   hasNativeOrderSubscriber: (orderId: number) => boolean;
   hasNativeVoucherSubscriber: (orderNo: string) => boolean;
+  hasNativeSelfOrderSubscriber?: (orderNo: string) => boolean;
 }
 
 /**
@@ -70,6 +71,12 @@ export const shouldDispatchLocally = (
   if (event === 'voucher_order.status_changed') {
     const orderNo = readNonEmptyString(payload.orderNo);
     return orderNo !== null && input.hasNativeVoucherSubscriber(orderNo);
+  }
+  if (event === 'self_order.status_changed') {
+    const orderNo = readNonEmptyString(payload.orderNo);
+    return (
+      orderNo !== null && Boolean(input.hasNativeSelfOrderSubscriber?.(orderNo))
+    );
   }
   return false;
 };

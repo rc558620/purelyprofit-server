@@ -1,5 +1,10 @@
 import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import {
+  applyWechatProfileUpdate,
+  buildWechatProfileUpdateData,
+  type WechatProfileInput,
+} from './auth-wechat-profile.helper';
 import { STORE_SUB_ACCOUNT_ROLE_LABELS } from '../access-control/access-control.constants';
 import { AccessControlService } from '../access-control/access-control.service';
 import {
@@ -267,28 +272,33 @@ export class AuthProfileService {
 
   async updateWechatProfile(
     userId: number,
-    params: { nickname?: string; avatar?: string; unionid?: string },
+    params: WechatProfileInput,
   ): Promise<void> {
     const currentUser = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { name: true, avatar: true },
-    });
-
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        ...(params.nickname != null && {
-          wechatNickname: params.nickname,
-          ...(currentUser?.name ? {} : { name: params.nickname }),
-        }),
-        ...(params.avatar != null && {
-          wechatAvatar: params.avatar,
-          ...(currentUser?.avatar ? {} : { avatar: params.avatar }),
-        }),
-        ...(params.unionid != null && { wechatUnionid: params.unionid }),
+      select: {
+        name: true,
+        avatar: true,
+        wechatUnionid: true,
+        wechatNickname: true,
+        wechatAvatar: true,
       },
     });
-    await this.invalidateUserCache(userId);
+    if (!currentUser) return;
+
+    const data = buildWechatProfileUpdateData(currentUser, params);
+    // 资料无实际变化：不写库、不触发用户缓存失效（保护高频静默登录后的鉴权缓存）
+    if (Object.keys(data).length === 0) return;
+
+    const wrote = await applyWechatProfileUpdate(
+      this.prisma,
+      this.logger,
+      userId,
+      data,
+    );
+    if (wrote) {
+      await this.invalidateUserCache(userId);
+    }
   }
 
   async updateWechatPhone(userId: number, phone: string): Promise<void> {

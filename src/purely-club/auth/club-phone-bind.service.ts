@@ -14,6 +14,7 @@ import {
 } from '../../purely-profit/auth/auth.utils';
 import { PrismaService, TX_TIMEOUT_LONG } from '../../prisma/prisma.service';
 import { ClubAccountMergeService } from './club-account-merge.service';
+import { ClubStoreAccessService } from '../stores/club-store-access.service';
 import { AuthTokenResponseDto } from './dto/auth-token-response.dto';
 
 /**
@@ -32,6 +33,7 @@ export class ClubPhoneBindService {
     private readonly authAccountLookupService: AuthAccountLookupService,
     private readonly authSessionService: AuthSessionService,
     private readonly clubAccountMergeService: ClubAccountMergeService,
+    private readonly storeAccessService: ClubStoreAccessService,
   ) {}
 
   /**
@@ -93,23 +95,40 @@ export class ClubPhoneBindService {
           ),
         );
       }
-      return this.clubAccountMergeService.mergeWechatUserToPhoneUser(
-        userId,
-        existingPhoneUser.id,
-        phone,
-        currentUser,
-      );
+      const mergedResult =
+        await this.clubAccountMergeService.mergeWechatUserToPhoneUser(
+          userId,
+          existingPhoneUser.id,
+          phone,
+          currentUser,
+        );
+      await Promise.all([
+        this.storeAccessService.invalidateAccessibleStoresCache(userId),
+        this.storeAccessService.invalidateAccessibleStoresCache(
+          existingPhoneUser.id,
+        ),
+      ]);
+      return mergedResult;
     }
 
     // 3. 手机号无其他账号：绑定到当前用户，并迁移占位手机号记录
-    // 防御性检查：当前账号已绑定手机号时拒绝，避免 wechatPhone 被静默覆盖
-    if (currentUser.wechatPhone?.trim()) {
+    const currentBoundPhone = currentUser.wechatPhone?.trim() ?? '';
+    // 同号重复绑定视为幂等成功（覆盖请求超时重试 / 前端双击场景），不同号才拒绝防覆盖
+    if (currentBoundPhone && currentBoundPhone !== phone) {
       throw new ConflictException(
         clubAuthError(
           CLUB_AUTH_ERROR_CODE.STATUS_PHONE_ALREADY_BOUND,
           '当前账号已绑定手机号，无需重复绑定',
         ),
       );
+    }
+    if (currentBoundPhone === phone) {
+      await this.storeAccessService.invalidateAccessibleStoresCache(userId);
+      return this.authSessionService.signToken(userId, {
+        phone,
+        email: currentUser.email,
+        accountScope: 'purely_club',
+      });
     }
 
     await this.prisma.$transaction(
@@ -131,7 +150,13 @@ export class ClubPhoneBindService {
       { timeout: TX_TIMEOUT_LONG },
     );
 
-    // 4. 签发新 token（phone 更新为真实手机号）
+    // 4. 门店缓存失效 + 旧登录态失效，再签发新 token（顺序严格先于 signToken）：
+    // 旧 access_token 仍带占位 phone；旧 refresh_token 冻结了占位 phone，若不放行
+    // 版本校验就会在未来续期时把占位号重新写进 JWT。同换绑/合并口径两步缺一不可。
+    await this.storeAccessService.invalidateAccessibleStoresCache(userId);
+    await this.authSessionService.bumpTokenVersion(userId);
+    await this.authSessionService.removeAllSessions(userId);
+
     return this.authSessionService.signToken(userId, {
       phone,
       email: currentUser.email,

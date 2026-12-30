@@ -37,6 +37,8 @@ export interface PricedProductSpecs {
   specOptionIds: number[];
   /** 商品分类名快照 */
   categoryName: string | null;
+  /** 商品图片快照（Product.image） */
+  imageUrl: string | null;
   /** 规格名（按组/选项排序，如 ['大杯', '热']） */
   specNames: string[];
   /** 已选选项快照（供订单行规格明细表落库；extraPrice 单位为分） */
@@ -66,6 +68,7 @@ const PRODUCT_PRICING_SELECT = Prisma.validator<Prisma.ProductSelect>()({
   id: true,
   name: true,
   category: true,
+  image: true,
   price: true,
   costPrice: true,
   scanOrderingMenuProducts: {
@@ -235,6 +238,7 @@ export class ProductSpecPricingService {
       return this.buildResult({
         productName: product.name,
         categoryName: product.category ?? null,
+        imageUrl: product.image ?? null,
         menuProductId: null,
         basePriceMoney,
         costPriceCents,
@@ -254,6 +258,7 @@ export class ProductSpecPricingService {
     return this.buildResult({
       productName: product.name,
       categoryName: product.category ?? null,
+      imageUrl: product.image ?? null,
       menuProductId: menuProduct.id,
       basePriceMoney,
       costPriceCents,
@@ -323,6 +328,7 @@ export class ProductSpecPricingService {
   private buildResult(params: {
     productName: string;
     categoryName: string | null;
+    imageUrl: string | null;
     menuProductId: number | null;
     basePriceMoney: Money;
     costPriceCents: number;
@@ -336,6 +342,7 @@ export class ProductSpecPricingService {
     const {
       productName,
       categoryName,
+      imageUrl,
       menuProductId,
       basePriceMoney,
       costPriceCents,
@@ -355,6 +362,7 @@ export class ProductSpecPricingService {
       costPriceCents,
       profitCents: unitPriceCents - costPriceCents,
       categoryName,
+      imageUrl,
       specOptionIds: optionIds,
       specNames,
       specOptions: params.selectedOptions.map((option) => ({

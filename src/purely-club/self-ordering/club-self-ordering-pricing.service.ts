@@ -3,7 +3,11 @@
 // 从 ClubSelfOrderingOrderService 拆出的原因：定价是「金额口径」，
 // 建单是「幂等 + 事务」；两者混在一起时，任何价格规则调整都要在同一段代码里
 // 穿过幂等闸门去改，回归面被放大。
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import {
   CLUB_SELF_ORDERING_ERROR_CODE,
   clubSelfOrderingError,
@@ -13,18 +17,25 @@ import type {
   PricedProductSpecs,
   PriceProductSpecsBatchItem,
 } from '../../purely-profit/goods/products/product-spec-pricing.service';
-import type { SelfOrderItemInputDto } from './dto/create-self-order.dto';
+import {
+  SELF_ORDER_LINE_QUANTITY_MAX,
+  type SelfOrderItemInputDto,
+} from './dto/create-self-order.dto';
 
 /** 定价后的订单行（含服务端重算的价格与商品快照） */
 export interface PricedSelfOrderItem {
   productId: string;
   productName: string;
   categoryName: string | null;
+  /** 商品图片快照 */
+  imageUrl: string | null;
   /** 销售单价（分） */
   salePrice: number;
   /** 成本单价（分） */
   costPrice: number;
   quantity: number;
+  /** 已选规格选项 ID（去重升序，取自合并行口径） */
+  specOptionIds: number[];
   /** 规格签名（选项 ID 升序 sha256）；无规格时为 null */
   specSignature: string | null;
   /** 规格名快照 */
@@ -119,6 +130,17 @@ export class ClubSelfOrderingPricingService {
         quantity: input.quantity,
       });
     }
+    // DTO 的 @Max 只约束合并前入参行；同商品同规格多行合并后同样不得突破单行上限
+    for (const merged of mergedLines.values()) {
+      if (merged.quantity > SELF_ORDER_LINE_QUANTITY_MAX) {
+        throw new BadRequestException(
+          clubSelfOrderingError(
+            CLUB_SELF_ORDERING_ERROR_CODE.PARAM_CART_ITEM_INVALID,
+            `单件商品数量不能超过 ${SELF_ORDER_LINE_QUANTITY_MAX}`,
+          ),
+        );
+      }
+    }
     return mergedLines;
   }
 
@@ -145,9 +167,11 @@ export class ClubSelfOrderingPricingService {
       productId: line.productId,
       productName: priced.displayName,
       categoryName: priced.categoryName,
+      imageUrl: priced.imageUrl,
       salePrice: priced.unitPriceCents,
       costPrice: priced.costPriceCents,
       quantity: line.quantity,
+      specOptionIds: line.specOptionIds,
       specSignature: priced.specSignature,
       specNames: priced.specNames,
       specOptions: priced.specOptions,

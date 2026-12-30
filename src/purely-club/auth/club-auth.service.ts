@@ -91,24 +91,15 @@ export class ClubAuthService {
    * 微信小程序登录即注册
    *
    * 流程：
-   * 1. code2session：wx.login() 的 code → openid / session_key
-   * 2. （可选）getPhoneNumber：phoneCode → 真实手机号（用于账号合并）
-   * 3. wechatLogin：openid + 手机号 → 已有账号则登录并合并；无则自动注册
-   * 4. 检查是否需要绑定手机号：若账号尚无真实手机号，返回 needPhoneBind=true
+   * 1. code2session：wx.login() 的 code → openid / unionid（纯 openid 登录）
+   * 2. 若额外传入 phoneCode：解密手机号后统一走 `bindVerifiedPhone` 完成
+   *    档案迁移 / 账号合并 / 会话失效，并以最新真实手机号签发 token（不直写 wechatPhone）
+   * 3. 检查是否需要绑定手机号：返回 needPhoneBind
    */
   async wechatLogin(dto: WechatLoginDto): Promise<AuthTokenResponseDto> {
     const wechatResult = await this.clubWechatAuthService.code2session(
       dto.code,
     );
-
-    // 若前端传入了手机号授权 code，解密获取真实手机号
-    let phone: string | undefined;
-    if (dto.phoneCode) {
-      const phoneResult = await this.clubWechatAuthService.getPhoneNumber(
-        dto.phoneCode,
-      );
-      phone = phoneResult.purePhoneNumber;
-    }
 
     const result = await this.authProductAuthService.wechatLogin(
       {
@@ -116,18 +107,72 @@ export class ClubAuthService {
         unionid: wechatResult.unionid,
         nickname: dto.nickname,
         avatar: dto.avatar,
-        phone,
+        // 绝不把手机号直接交给底层 wechatLogin 直写 wechat_phone，统一走 bindVerifiedPhone
+        phone: undefined,
       },
       'purely_club',
     );
 
-    // 登录完成后检查用户是否需要绑定手机号
+    if (!dto.phoneCode) {
+      return this.withNeedPhoneBind(result);
+    }
+
+    if (!result.userId) {
+      return this.withNeedPhoneBind(result);
+    }
+    return this.bindWechatPhoneCodeAfterLogin(result.userId, dto.phoneCode);
+  }
+
+  private async withNeedPhoneBind(
+    result: AuthTokenResponseDto,
+  ): Promise<AuthTokenResponseDto> {
     const needPhoneBind = result.userId
       ? await this.checkNeedPhoneBind(result.userId)
       : undefined;
-
     return {
       ...result,
+      ...(needPhoneBind !== undefined && { needPhoneBind }),
+    };
+  }
+
+  /**
+   * `login/wechat { phoneCode }` 的兼容收口：与 `bindPhoneByWechatCode` 同一套
+   * 开关、大陆手机号校验与 `bindVerifiedPhone` 绑定/合并实现，保证 token phone 最新。
+   */
+  private async bindWechatPhoneCodeAfterLogin(
+    userId: number,
+    phoneCode: string,
+  ): Promise<AuthTokenResponseDto> {
+    const enabled = this.configService.get<boolean>(
+      'auth.wechatPhoneBindEnabled',
+    );
+    if (enabled !== true) {
+      throw new NotImplementedException(
+        '该入口暂未开放，请使用短信验证码绑定手机号',
+      );
+    }
+
+    const phoneResult =
+      await this.clubWechatAuthService.getPhoneNumber(phoneCode);
+    const phone = normalizePhone(phoneResult.purePhoneNumber);
+    if (!isMainlandMobilePhone(phone)) {
+      throw new ConflictException(
+        clubAuthError(
+          CLUB_AUTH_ERROR_CODE.PARAM_PHONE_NUMBER_INVALID,
+          '未能获取到有效的手机号，请改用短信验证码绑定',
+        ),
+      );
+    }
+
+    const bindResult = await this.clubPhoneBindService.bindVerifiedPhone(
+      userId,
+      phone,
+    );
+    const needPhoneBind = await this.checkNeedPhoneBind(
+      bindResult.userId ?? userId,
+    );
+    return {
+      ...bindResult,
       ...(needPhoneBind !== undefined && { needPhoneBind }),
     };
   }
@@ -191,35 +236,6 @@ export class ClubAuthService {
   }
 
   /**
-   * 绑定完成后解析**最终**账号 ID。
-   *
-   * 手机号若已属于另一个账号，`bindVerifiedPhone` 会把当前微信账号**合并**到那个
-   * 账号上并为其签发 token —— 此后所有请求携带的都是目标账号 ID。额度留痕若按
-   * 绑定前的 ID 记账，合并后的账号永远查不到它，下次下单 / 换店又会被判成新客
-   * 再扣一次额度（合并事务虽会把旧留痕搬过来，但本次扣减仍可能写到废弃 ID 上）。
-   *
-   * `users.wechat_phone` 唯一，绑定完成后它就是最终账号的标识；查不到（理论上
-   * 不该发生）时回退到调用方传入的 ID，不阻断绑定主流程。
-   */
-  private async resolveBoundUserId(
-    phone: string,
-    fallbackUserId: number,
-  ): Promise<number> {
-    try {
-      const boundUser = await this.prisma.user.findFirst({
-        where: { wechatPhone: phone },
-        select: { id: true },
-      });
-      return boundUser?.id ?? fallbackUserId;
-    } catch (error) {
-      this.logger.warn(
-        `绑定后解析账号 ID 失败，回退到 ${fallbackUserId}：${String(error)}`,
-      );
-      return fallbackUserId;
-    }
-  }
-
-  /**
    * 微信 getPhoneNumber 一键绑定手机号（批次 3 入口）。
    *
    * 与短信验证码绑定（`bindPhone`）的差异**只在「如何证明手机号归属」**：
@@ -227,10 +243,7 @@ export class ClubAuthService {
    * - 本方法：微信官方授权，服务端用 access_token 换取手机号，**无需短信**。
    *
    * 两者拿到手机号之后走完全相同的 `bindVerifiedPhone`，核心逻辑不重复实现。
-   *
-   * ⚠️ **不能复用 `login/wechat { phoneCode }`**：那条路对「已存在用户」走的是
-   * existingUser 分支，只写 `wechat_phone` 而不迁移占位档案，且签发 token 用的是
-   * **更新前**的 phone——会同时踩中批次 2 修好的两个坑（丢门店 + 商家端拿不到手机号）。
+   * `login/wechat { phoneCode }` 也已收口到同一 `bindVerifiedPhone` 实现。
    *
    * 为什么这里**不校验短信验证码**：手机号归属由微信背书，服务端用 access_token
    * 才能兑换 code，且本接口要求 JWT 鉴权——攻击者即便拿到自己的 code，

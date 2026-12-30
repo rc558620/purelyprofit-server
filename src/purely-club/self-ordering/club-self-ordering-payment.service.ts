@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import {
   CLUB_SELF_ORDERING_ERROR_CODE,
   clubSelfOrderingError,
@@ -29,6 +30,8 @@ import { ClubScanOrderingMarketingCustomerService } from '../scan-ordering/club-
 import { ClubSelfOrderingPaymentNotifierService } from './club-self-ordering-payment-notifier.service';
 import { ClubSelfOrderingPaymentRepository } from './club-self-ordering-payment.repository';
 import { ClubSelfOrderingPaymentSettlementService } from './club-self-ordering-payment-settlement.service';
+import { SelfOrderStockSettleError } from './club-self-ordering-session-bridge.service';
+import type { WechatCallbackSettleInput } from './club-self-ordering-payment.types';
 import { SpaceSessionLivePreviewPublisherService } from '../../purely-profit/operations/spaces/space-session-live-preview-publisher.service';
 import {
   CLUB_CHANNEL_MARKETING_BALANCE,
@@ -36,20 +39,12 @@ import {
 } from '../payments/club-payment-channels.constants';
 import { createMerchantPaymentNo } from './club-self-ordering.utils';
 
-/** 分布式锁键：与订单维度保持一致，落账与回调共用同一把锁 */
+/** 分布式锁键：与订单维度保持一致，支付发起与回调落账共用同一把锁 */
 const buildOrderLockKey = (orderId: number): string => `self-order:${orderId}`;
 
 /**
- * 自助下单支付服务
- *
- * 三条支付路径共用同一套落账逻辑（ClubSelfOrderingPaymentSettlementService）：
- * - 余额支付：同步扣减储值余额后落账
- * - 微信支付：仅创建支付尝试，真实落账由支付回调驱动
- * - 开发态确认：不扣余额，直接落账（营业执照/商户号未就绪时用于打通流程，生产禁用）
- *
- * 落账的关键动作是「订单置为已支付」+「商品行写入空间会话账单」，两者在同一事务内。
- * 持久化细节交给 ClubSelfOrderingPaymentRepository，事务提交后的通知交给
- * ClubSelfOrderingPaymentNotifierService，本类只编排流程与状态机。
+ * 自助下单支付服务：只有支付成功（余额同步 / 微信回调 / 查单补账 / 测试确认）才落账入房账。
+ * 同一订单锁 self-order:{orderId} 内串行处理发起支付与落账，保证资金与房账原子一致。
  */
 @Injectable()
 export class ClubSelfOrderingPaymentService {
@@ -68,24 +63,31 @@ export class ClubSelfOrderingPaymentService {
     private readonly livePreviewPublisher: SpaceSessionLivePreviewPublisherService,
   ) {}
 
-  /** 余额支付：扣减储值余额并落账 */
+  /**
+   * 余额支付（锁内幂等）：锁内重读订单，若已支付（超时重试/双击并发）直接返回已支付摘要，不重复扣款；
+   * 未支付则同事务条件扣储值 + 严格扣库存 + 写房账 + CAS 置已支付。
+   */
   async createBalancePayment(
     user: AuthenticatedUser,
     orderId: number,
   ): Promise<Record<string, unknown>> {
-    const order = await this.paymentRepository.loadPayableOrder(user, orderId);
-    const customer = await this.marketingCustomerService.resolveActiveCustomer(
-      order.storeId,
-      user.id,
-    );
-
-    let settled = false;
-    await this.paymentLockService.withOrderLock(
+    const settledSessionId = await this.paymentLockService.withOrderLock(
       buildOrderLockKey(orderId),
-      () =>
-        this.prisma.$transaction(
+      async (): Promise<number | null> => {
+        const order = await this.paymentRepository.loadOrderForBalancePayment(
+          user,
+          orderId,
+        );
+        if (order.paymentStatus === 'paid') {
+          return null;
+        }
+        const customer =
+          await this.marketingCustomerService.resolveActiveCustomer(
+            order.storeId,
+            user.id,
+          );
+        await this.prisma.$transaction(
           async (tx) => {
-            // 条件扣减：靠 balance >= 应付额 的原子条件避免「先查后判」的并发超扣
             await debitCustomerBalance(tx, {
               customerId: customer.id,
               storeId: order.storeId,
@@ -94,7 +96,6 @@ export class ClubSelfOrderingPaymentService {
               buildInsufficientError: () =>
                 new ConflictException('储值余额不足'),
             });
-
             await this.settlementService.settlePaidOrder(tx, order, {
               channel: CLUB_CHANNEL_MARKETING_BALANCE,
               merchantPaymentNo: `BAL-${order.orderNo}`,
@@ -103,28 +104,54 @@ export class ClubSelfOrderingPaymentService {
                 amount: order.payableAmount,
               },
             });
-            settled = true;
           },
           { timeout: TX_TIMEOUT_MEDIUM },
-        ),
+        );
+        return order.sessionId;
+      },
     );
-    if (settled) await this.notifier.broadcastOrderPaid(orderId);
-    if (settled) {
-      // 事务已提交：自助下单商品已入空间账单，推送最新实时预览
-      await this.livePreviewPublisher.publishForSession(order.sessionId, {
-        force: true,
-      });
+
+    const summaryPromise = this.paymentRepository.findOrderSummary(
+      user,
+      orderId,
+    );
+    if (settledSessionId === null) {
+      return summaryPromise;
     }
 
-    return this.paymentRepository.findOrderSummary(user, orderId);
+    // 扣款事务已提交：返回给前端的订单摘要回读与商家广播/房账预览并行执行；
+    // 推送类后置动作失败只记日志不外抛，避免「钱已扣但接口 500、前端误报支付失败」
+    const [summary] = await Promise.all([
+      summaryPromise,
+      this.runBalancePaidNotificationsSafely(orderId, settledSessionId),
+    ]);
+    return summary;
+  }
+
+  /** 余额支付落账后的非资金副作用：彼此并行，异常降级为 error 日志 */
+  private async runBalancePaidNotificationsSafely(
+    orderId: number,
+    sessionId: number,
+  ): Promise<void> {
+    const results = await Promise.allSettled([
+      this.notifier.broadcastOrderPaid(orderId),
+      this.livePreviewPublisher.publishForSession(sessionId, { force: true }),
+    ]);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        this.logger.error(
+          `[自助下单] 余额支付已落账但后置推送失败 orderId=${orderId} sessionId=${sessionId}: ` +
+            (result.reason instanceof Error
+              ? result.reason.message
+              : String(result.reason)),
+        );
+      }
+    }
   }
 
   /**
-   * 微信支付：创建支付尝试并返回拉起支付的参数
-   *
-   * openid 显式传入优先，未传则按 userId 回查 users.wechat_openid；
-   * 仍解析不到时不下单，paymentParams 返回 undefined。
-   * 注意 confirm-paid 兜底在生产已禁用，此分支在生产等同支付不可用。
+   * 微信支付发起（锁内预检与占位）：在订单锁内回收过期尝试、拦截在途重复发起并写入 paying 尝试，
+   * 释放锁后再调微信 JSAPI 下单（避免远程 IO 拉长事务/锁占用；paying 状态已能阻止并发重复发起）。
    */
   async createWechatPayment(
     user: AuthenticatedUser,
@@ -134,31 +161,42 @@ export class ClubSelfOrderingPaymentService {
     merchantPaymentNo: string;
     paymentParams?: ClubWechatPaymentParamsDto;
   }> {
-    const order = await this.paymentRepository.loadPayableOrder(user, orderId);
-
-    // 回收过期在途尝试：避免用户放弃收银台后同订单无法重试
-    await this.paymentRepository.expireStaleInFlightAttempts(orderId);
-    if (await this.paymentRepository.hasInFlightAttempt(orderId)) {
-      throw new ConflictException(
-        clubSelfOrderingError(
-          CLUB_SELF_ORDERING_ERROR_CODE.STATUS_PAYMENT_IN_FLIGHT,
-          '支付请求正在处理中，请勿重复发起',
-        ),
+    const { storeId, payableAmount, merchantPaymentNo, resolvedOpenid } =
+      await this.paymentLockService.withOrderLock(
+        buildOrderLockKey(orderId),
+        async () => {
+          const order = await this.paymentRepository.loadPayableOrder(
+            user,
+            orderId,
+          );
+          await this.paymentRepository.expireStaleInFlightAttempts(orderId);
+          if (await this.paymentRepository.hasInFlightAttempt(orderId)) {
+            throw new ConflictException(
+              clubSelfOrderingError(
+                CLUB_SELF_ORDERING_ERROR_CODE.STATUS_PAYMENT_IN_FLIGHT,
+                '支付请求正在处理中，请勿重复发起',
+              ),
+            );
+          }
+          const resolved = await this.clubWechatOpenidService.resolveOpenid(
+            user.id,
+            openid,
+          );
+          const attemptNo = createMerchantPaymentNo(order.orderNo);
+          await this.paymentRepository.createAttempt({
+            orderId: order.id,
+            merchantPaymentNo: attemptNo,
+            amountFen: order.payableAmount,
+            status: resolved ? 'paying' : 'pending',
+          });
+          return {
+            storeId: order.storeId,
+            payableAmount: order.payableAmount,
+            merchantPaymentNo: attemptNo,
+            resolvedOpenid: resolved,
+          };
+        },
       );
-    }
-
-    const resolvedOpenid = await this.clubWechatOpenidService.resolveOpenid(
-      user.id,
-      openid,
-    );
-
-    const merchantPaymentNo = createMerchantPaymentNo(order.orderNo);
-    await this.paymentRepository.createAttempt({
-      orderId: order.id,
-      merchantPaymentNo,
-      amountFen: order.payableAmount,
-      status: resolvedOpenid ? 'paying' : 'pending',
-    });
 
     if (!resolvedOpenid) {
       return { merchantPaymentNo, paymentParams: undefined };
@@ -167,10 +205,10 @@ export class ClubSelfOrderingPaymentService {
     try {
       const paymentParams =
         await this.wechatJsapiService.createJsapiPaymentParams({
-          storeId: order.storeId,
+          storeId,
           orderNo: merchantPaymentNo,
-          description: `自助下单 ${order.orderNo}`,
-          amountFen: order.payableAmount,
+          description: `自助下单 ${merchantPaymentNo}`,
+          amountFen: payableAmount,
           openid: resolvedOpenid,
         });
       await this.paymentRepository.markAttemptCreated(merchantPaymentNo);
@@ -189,8 +227,6 @@ export class ClubSelfOrderingPaymentService {
     user: AuthenticatedUser,
     orderId: number,
   ): Promise<Record<string, unknown>> {
-    // 资金安全闸门：与通用 confirm-paid 同口径，只有测试模式才允许跳过真实扣款。
-    // 生产环境恒为 false，切到真实模式后同样不可用。
     const manualConfirmPaidAllowed =
       await this.clubPaymentModeService.isManualConfirmPaidAllowed();
     if (!manualConfirmPaidAllowed) {
@@ -202,157 +238,190 @@ export class ClubSelfOrderingPaymentService {
       );
     }
 
-    const order = await this.paymentRepository.loadPayableOrder(user, orderId);
-
     let settled = false;
+    let sessionId = 0;
     await this.paymentLockService.withOrderLock(
       buildOrderLockKey(orderId),
-      () =>
-        this.prisma.$transaction(
+      async () => {
+        const order = await this.paymentRepository.loadOrderForBalancePayment(
+          user,
+          orderId,
+        );
+        if (order.paymentStatus === 'paid') return;
+        sessionId = order.sessionId;
+        await this.prisma.$transaction(
           async (tx) => {
-            // 把在途的支付尝试一并置为成功，避免残留 pending 记录
             await this.paymentRepository.markInFlightAttemptsSucceeded(
               tx,
               orderId,
               `dev-${order.orderNo}`,
             );
-
             await this.settlementService.settlePaidOrder(tx, order, {
               channel: CLUB_CHANNEL_WECHAT_JSAPI,
               merchantPaymentNo: `DEV-${order.orderNo}`,
             });
-            settled = true;
           },
           { timeout: TX_TIMEOUT_MEDIUM },
-        ),
+        );
+        settled = true;
+      },
     );
-    if (settled) await this.notifier.broadcastOrderPaid(orderId);
+
     if (settled) {
-      // 事务已提交：自助下单商品已入空间账单，推送最新实时预览
-      await this.livePreviewPublisher.publishForSession(order.sessionId, {
+      await this.notifier.broadcastOrderPaid(orderId);
+      await this.livePreviewPublisher.publishForSession(sessionId, {
         force: true,
       });
     }
-
     return this.paymentRepository.findOrderSummary(user, orderId);
   }
 
   /**
-   * 微信支付回调落账（由 ClubPaymentCallbackDispatchService 按 SF 前缀路由进来）
-   *
-   * 与扫码点餐同一套防护：金额预校验 → 分布式锁 → 事务内二次校验 → 幂等短路 → 落账。
-   * 落账复用 settlePaidOrder，与余额支付 / 开发态确认完全一致：
-   * 订单置为已支付 + 商品写入空间账单，两者在同一事务内。
+   * 微信支付回调落账：金额校验 → 订单锁 → 事务内二次校验 → 幂等短路 → 落账。
+   * 若订单已通过其它渠道支付、房间已结账、或确定性库存/商品不可用导致落账回滚：
+   * 流水照常记成功并写清 transactionId 与「待人工退款」原因（正常返回让微信停止重投），
+   * 绝不重复入房账或把资金悬挂到重试耗尽；瞬时系统异常继续上抛交由队列重试。
    */
   async confirmOrderPaidByCallback(
     merchantPaymentNo: string,
     params: ClubPaymentCallbackSettlementParams,
   ): Promise<ClubPaymentCallbackResult> {
+    const repo = this.paymentRepository;
     const attempt =
-      await this.paymentRepository.findAttemptByMerchantPaymentNo(
-        merchantPaymentNo,
-      );
-    if (!attempt)
+      await repo.findAttemptByMerchantPaymentNo(merchantPaymentNo);
+    if (!attempt) {
       throw new NotFoundException(
         clubSelfOrderingError(
           CLUB_SELF_ORDERING_ERROR_CODE.RESOURCE_PAYMENT_ATTEMPT_NOT_FOUND,
           '自助下单支付流水不存在',
         ),
       );
-    // 锁前金额预校验：金额不符直接拒绝，避免无谓占用分布式锁
-    // 允许 0 元：0 元订单只可能来自测试模式兜底落账，不经过微信收银台
+    }
     assertClubPaymentAmountMatchesAllowZero(
       attempt.amountFen,
       params.amountFen,
     );
-    const { id: attemptId, orderId } = attempt;
+    const input: WechatCallbackSettleInput = {
+      attemptId: attempt.id,
+      orderId: attempt.orderId,
+      merchantPaymentNo,
+      params,
+    };
+    const { orderId } = input;
 
-    let settledNow = false;
     let settledSessionId: number | null = null;
     await this.paymentLockService.withOrderLock(
       buildOrderLockKey(orderId),
-      () =>
-        this.prisma.$transaction(
-          async (tx) => {
-            const { paymentAttempt, order } =
-              await this.paymentRepository.loadSettlementContext(
-                tx,
-                attemptId,
-                orderId,
-              );
-            if (!paymentAttempt || !order) {
-              throw new NotFoundException(
-                clubSelfOrderingError(
-                  CLUB_SELF_ORDERING_ERROR_CODE.RESOURCE_ORDER_OR_ATTEMPT_NOT_FOUND,
-                  '自助下单订单或支付流水不存在',
-                ),
-              );
-            }
-            // 事务内二次校验：流水金额与订单应付金额都必须与回调一致
-            assertClubPaymentAmountsMatchAllowZero(params.amountFen, [
-              paymentAttempt.amountFen,
-              order.payableAmount,
-            ]);
-
-            // 幂等：回调重复触发时直接返回，不重复落账、不重复写入空间账单
-            if (
-              paymentAttempt.status === 'succeeded' &&
-              order.paymentStatus === 'paid'
-            ) {
-              return;
-            }
-
-            // 订单已取消却收到支付成功回调：
-            // 事务正常提交（让微信停止重试），记录告警等待人工退款 —— 自助下单暂无自动退款服务（P2）
-            if (order.status === 'cancelled') {
-              this.logger.error(
-                `[自助下单] ${order.orderNo} 已取消却收到支付成功回调，需人工退款 ` +
-                  `transactionId=${params.transactionId}`,
-              );
-              await this.paymentRepository.markAttemptSucceededAwaitingRefund(
-                tx,
-                attemptId,
-                params.transactionId,
-              );
-              return;
-            }
-
-            if (
-              order.status !== 'pending_payment' ||
-              order.paymentStatus !== 'unpaid'
-            ) {
-              throw new ConflictException(
-                clubSelfOrderingError(
-                  CLUB_SELF_ORDERING_ERROR_CODE.STATUS_ORDER_NOT_CONFIRMABLE,
-                  '自助下单订单状态不允许确认支付',
-                ),
-              );
-            }
-
-            await this.settlementService.settlePaidOrder(tx, order, {
-              channel: CLUB_CHANNEL_WECHAT_JSAPI,
-              merchantPaymentNo,
-              transactionId: params.transactionId,
-            });
-            settledNow = true;
-            settledSessionId = order.sessionId;
-          },
-          { timeout: TX_TIMEOUT_MEDIUM },
-        ),
+      async (): Promise<void> => {
+        try {
+          settledSessionId = await this.prisma.$transaction(
+            (tx) => this.executeWechatCallbackTx(tx, input),
+            { timeout: TX_TIMEOUT_MEDIUM },
+          );
+        } catch (error: unknown) {
+          if (!(error instanceof SelfOrderStockSettleError)) throw error;
+          await this.markStockSettleFailureForRefundReview(input, error);
+        }
+      },
     );
 
-    if (settledNow) await this.notifier.broadcastOrderPaid(orderId);
-    if (settledNow && settledSessionId !== null) {
-      // 事务已提交：自助下单商品已入空间账单，推送最新实时预览
+    if (settledSessionId !== null) {
+      await this.notifier.broadcastOrderPaid(orderId);
       await this.livePreviewPublisher.publishForSession(settledSessionId, {
         force: true,
       });
     }
-
     return {
-      orderNo: await this.paymentRepository.findOrderNo(orderId),
+      orderNo: await repo.findOrderNo(orderId),
       orderType: 'self_ordering',
       status: 'paid',
     };
+  }
+
+  /** 落账事务体：二次校验金额与状态；冲突分支只更新支付尝试，不改订单主状态 */
+  private async executeWechatCallbackTx(
+    tx: Prisma.TransactionClient,
+    input: WechatCallbackSettleInput,
+  ): Promise<number | null> {
+    const repo = this.paymentRepository;
+    const { attemptId, orderId } = input;
+    const { amountFen, transactionId } = input.params;
+    const { paymentAttempt, order } = await repo.loadSettlementContext(
+      tx,
+      attemptId,
+      orderId,
+    );
+    if (!paymentAttempt || !order) {
+      throw new NotFoundException(
+        clubSelfOrderingError(
+          CLUB_SELF_ORDERING_ERROR_CODE.RESOURCE_ORDER_OR_ATTEMPT_NOT_FOUND,
+          '自助下单订单或支付流水不存在',
+        ),
+      );
+    }
+    assertClubPaymentAmountsMatchAllowZero(amountFen, [
+      paymentAttempt.amountFen,
+      order.payableAmount,
+    ]);
+    const alreadySettled =
+      paymentAttempt.status === 'succeeded' &&
+      order.paymentStatus === 'paid' &&
+      Boolean(paymentAttempt.transactionId);
+    if (alreadySettled) return null;
+
+    if (order.paymentStatus !== 'unpaid') {
+      return this.markRefundReviewInTx(tx, input, {
+        reason: '订单已通过其他方式支付成功，此笔重复收款待人工退款',
+        logText: `[自助下单] 重复扣款待人工退款 orderNo=${order.orderNo} merchantPaymentNo=${input.merchantPaymentNo} transactionId=${transactionId ?? ''}`,
+      });
+    }
+    const status = await repo.lockSessionStatusForPayment(tx, order.sessionId);
+    if (status !== 'active') {
+      return this.markRefundReviewInTx(tx, input, {
+        reason: '空间会话已结账无法入房账，顾客已付款待人工退款',
+        logText: `[自助下单] 会话已结账微信已扣款待人工退款 orderNo=${order.orderNo} sessionId=${order.sessionId} transactionId=${transactionId ?? ''}`,
+      });
+    }
+    await this.settlementService.settlePaidOrder(tx, order, {
+      channel: CLUB_CHANNEL_WECHAT_JSAPI,
+      merchantPaymentNo: input.merchantPaymentNo,
+      transactionId,
+    });
+    return order.sessionId;
+  }
+
+  /** 事务内标记待人工退款并打错误日志；返回 null 供落账事务正常结束 */
+  private async markRefundReviewInTx(
+    tx: Prisma.TransactionClient,
+    input: WechatCallbackSettleInput,
+    entry: { reason: string; logText: string },
+  ): Promise<null> {
+    await this.paymentRepository.markAttemptSucceededForRefundReview(
+      tx,
+      input.attemptId,
+      input.params.transactionId,
+      entry.reason,
+    );
+    this.logger.error(entry.logText);
+    return null;
+  }
+
+  /**
+   * 确定性库存失败补偿（原事务已回滚、仍在订单锁内）：独立事务只把支付尝试
+   * 标记 succeeded + 待退款原因，绝不触碰 selfOrder；余额路径不走此方法。
+   */
+  private async markStockSettleFailureForRefundReview(
+    input: WechatCallbackSettleInput,
+    cause: SelfOrderStockSettleError,
+  ): Promise<void> {
+    const repo = this.paymentRepository;
+    const { attemptId, orderId, merchantPaymentNo, params } = input;
+    const txid = params.transactionId;
+    const reason = `商品库存不足/商品不可用，微信已扣款未入房账，待人工退款（${cause.message.slice(0, 200)}）`;
+    await repo.markRefundReviewInNewTransaction(attemptId, txid, reason);
+    const orderNo = await repo.findOrderNo(orderId);
+    this.logger.error(
+      `[自助下单] 库存扣减失败微信已扣款待人工退款 orderNo=${orderNo} merchantPaymentNo=${merchantPaymentNo} transactionId=${txid ?? ''} 原因=${reason}`,
+    );
   }
 }

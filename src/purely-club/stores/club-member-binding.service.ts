@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService, TX_TIMEOUT_MEDIUM } from '../../prisma/prisma.service';
 
 /** 入店绑定结果：isNewMember 表示会员档案是否本次首次创建（用于渠道拉新计数） */
@@ -37,39 +38,13 @@ export class ClubMemberBindingService {
 
     await this.prisma.$transaction(
       async (tx) => {
-        // 多取一列 name：昵称未变化时跳过 UPDATE。扫码进桌是最高频写路径，
-        // 「每次扫码都无条件写一遍同样的昵称」会持续制造无效死元组。
-        const existingMemberRecord = await tx.member.findFirst({
-          where: {
-            storeId,
-            phone,
-            deletedAt: null,
-          },
-          select: {
-            id: true,
-            name: true,
-          },
-        });
-
-        if (existingMemberRecord) {
-          if (existingMemberRecord.name !== displayName) {
-            await tx.member.update({
-              where: { id: existingMemberRecord.id },
-              data: {
-                name: displayName,
-              },
-            });
-          }
-        } else {
-          await tx.member.create({
-            data: {
-              storeId,
-              name: displayName,
-              phone,
-            },
-          });
-          isNewMember = true;
-        }
+        isNewMember = await this.syncMemberRecord(
+          tx,
+          storeId,
+          phone,
+          displayName,
+          clubUserId,
+        );
 
         // 优先按 club_user_id 复用：否则「只有 club_user_id、phone 为 null」的既有档案
         // 匹配不到，会为同一顾客重复创建一条营销档案。
@@ -150,5 +125,81 @@ export class ClubMemberBindingService {
     );
 
     return { isNewMember };
+  }
+
+  /**
+   * 同步 Member 档案并确保落上 `clubUserId` 身份锚点。
+   *
+   * 与 MarketingCustomer 同口径（`members.club_user_id` 是查询与换绑手机号的主锚点）：
+   * - 优先命中本人已绑定档案，其次按 phone 匹配未删档案并在未占用时补 clubUserId；
+   * - 绝不覆盖已归属其他 club 用户的档案，防止抢绑；
+   * - 唯一索引 `uq_members_store_club_user` 仅过滤 `club_user_id IS NOT NULL`（不排除软删行），
+   *   因此查 clubUserId 候选不能带 `deletedAt: null`，写入前也只在「全店无记录占用该值」时才写。
+   *
+   * @returns isNewMember 是否本次新建了 Member 档案
+   */
+  private async syncMemberRecord(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    phone: string,
+    displayName: string,
+    clubUserId?: number,
+  ): Promise<boolean> {
+    const candidates = await tx.member.findMany({
+      where: {
+        storeId,
+        ...(clubUserId
+          ? { OR: [{ clubUserId }, { phone, deletedAt: null }] }
+          : { phone, deletedAt: null }),
+      },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        clubUserId: true,
+        deletedAt: true,
+      },
+      orderBy: [{ clubUserId: 'asc' }, { id: 'asc' }],
+      take: 4,
+    });
+    const boundRow = clubUserId
+      ? (candidates.find((row) => row.clubUserId === clubUserId) ?? null)
+      : null;
+    const activeBound =
+      boundRow && boundRow.deletedAt == null ? boundRow : null;
+    const matched =
+      activeBound ??
+      candidates.find((row) => row.deletedAt == null && row.phone === phone) ??
+      null;
+
+    if (matched) {
+      const attachClubUserId =
+        clubUserId && !boundRow && matched.clubUserId == null
+          ? clubUserId
+          : undefined;
+      const updateData = {
+        ...(matched.name !== displayName ? { name: displayName } : {}),
+        ...(attachClubUserId !== undefined
+          ? { clubUserId: attachClubUserId }
+          : {}),
+      };
+      if (Object.keys(updateData).length > 0) {
+        await tx.member.update({ where: { id: matched.id }, data: updateData });
+      }
+      return false;
+    }
+
+    // 无未删档案可复用：若该 clubUserId 已被软删行占住唯一索引，跳过新建避免撞 P2002
+    if (clubUserId && boundRow) return false;
+
+    await tx.member.create({
+      data: {
+        storeId,
+        name: displayName,
+        phone,
+        ...(clubUserId ? { clubUserId } : {}),
+      },
+    });
+    return true;
   }
 }

@@ -1,3 +1,4 @@
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { AuthenticatedUser } from '../../purely-profit/auth/strategies/jwt.strategy';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -17,6 +18,7 @@ describe('ClubSelfOrderingService', () => {
   const prisma = {
     spaceQrCode: { findFirst: jest.fn() },
     spaceSession: { findFirst: jest.fn() },
+    store: { findUnique: jest.fn() },
   };
 
   const currentStoreContext = {
@@ -40,12 +42,13 @@ describe('ClubSelfOrderingService', () => {
     });
   };
 
-  /** 构造空间二维码查询返回 */
+  /** 构造空间二维码查询返回，并同步目标门店业态查询桩 */
   const mockQrCode = (overrides: {
     storeId: number;
     revokedAt?: Date | null;
     deletedAt?: Date | null;
     zoneName?: string | null;
+    targetBusinessMode?: 'catering' | 'general';
   }): void => {
     prisma.spaceQrCode.findFirst.mockResolvedValue({
       storeId: overrides.storeId,
@@ -56,6 +59,10 @@ describe('ClubSelfOrderingService', () => {
         deletedAt: overrides.deletedAt ?? null,
         zone: overrides.zoneName ? { name: overrides.zoneName } : null,
       },
+    });
+    prisma.store.findUnique.mockResolvedValue({
+      id: overrides.storeId,
+      businessMode: overrides.targetBusinessMode ?? 'general',
     });
   };
 
@@ -148,10 +155,41 @@ describe('ClubSelfOrderingService', () => {
 
   it('餐饮门店时拒绝', async () => {
     mockStoreContext(1, 'catering');
+    mockQrCode({ storeId: 1, targetBusinessMode: 'catering' });
 
     await expect(
       service.resolveSpace(user, { spaceToken: 'tok-1' }),
     ).rejects.toThrow('餐饮门店请使用扫码点餐');
+  });
+
+  it('跨店扫餐饮空间码：先过目标店业态门禁报错，不补会员关系也不切走当前门店', async () => {
+    mockQrCode({ storeId: 999, targetBusinessMode: 'catering' });
+
+    await expect(
+      service.resolveSpace(user, { spaceToken: 'tok-1' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.resolveSpace(user, { spaceToken: 'tok-1' }),
+    ).rejects.toThrow('餐饮门店请使用扫码点餐');
+
+    expect(storeAccessService.ensureStoreMembership).not.toHaveBeenCalled();
+    expect(currentStoreContext.switchCurrentStore).not.toHaveBeenCalled();
+    expect(currentStoreContext.requireCurrentContext).not.toHaveBeenCalled();
+  });
+
+  it('跨店扫未开台空间码：先校验开台会话报 404，不补会员关系也不切走当前门店', async () => {
+    mockQrCode({ storeId: 999 });
+    prisma.spaceSession.findFirst.mockResolvedValue(null);
+
+    await expect(
+      service.resolveSpace(user, { spaceToken: 'tok-1' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      service.resolveSpace(user, { spaceToken: 'tok-1' }),
+    ).rejects.toThrow('当前空间未开台，请联系工作人员');
+
+    expect(storeAccessService.ensureStoreMembership).not.toHaveBeenCalled();
+    expect(currentStoreContext.switchCurrentStore).not.toHaveBeenCalled();
   });
 
   it('空间码进店即入店：门店不一致时补齐会员关系并切到空间所属门店', async () => {

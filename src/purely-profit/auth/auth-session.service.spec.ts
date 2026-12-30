@@ -1,6 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { UnauthorizedException } from '@nestjs/common';
+import { PrismaService } from '../../prisma/prisma.service';
+import { AuthBanGuardService } from './auth-ban-guard.service';
 import { AuthSessionService } from './auth-session.service';
 import { AuthRefreshTokenService } from './auth-refresh-token.service';
 import { RedisService } from '../../redis/redis.service';
@@ -31,6 +34,12 @@ describe('AuthSessionService – Refresh Token', () => {
   const mockJwt = {
     signAsync: jest.fn(),
   };
+  const mockPrisma = {
+    user: { findUnique: jest.fn() },
+  };
+  const mockBanGuard = {
+    ensureUserNotBanned: jest.fn(),
+  };
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -50,7 +59,11 @@ describe('AuthSessionService – Refresh Token', () => {
     mockRedis.zremrangebyrank.mockResolvedValue(0);
     mockRedis.zscore.mockResolvedValue(null);
     mockRedis.mget.mockResolvedValue([]);
+    mockRedis.incr.mockResolvedValue(1);
+    mockRedis.expire.mockResolvedValue(true);
     mockJwt.signAsync.mockResolvedValue('mock-jwt-token');
+    mockPrisma.user.findUnique.mockResolvedValue(null);
+    mockBanGuard.ensureUserNotBanned.mockResolvedValue(undefined);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -60,6 +73,8 @@ describe('AuthSessionService – Refresh Token', () => {
           useValue: mockRedis,
         },
         { provide: JwtService, useValue: mockJwt },
+        { provide: PrismaService, useValue: mockPrisma },
+        { provide: AuthBanGuardService, useValue: mockBanGuard },
         AuthRefreshTokenService,
         {
           provide: ConfigService,
@@ -111,6 +126,7 @@ describe('AuthSessionService – Refresh Token', () => {
         phone: '13800138000',
         email: 'phone_138@purelyprofit.local',
         accountScope: 'purely_profit',
+        sessionVersion: 0,
       });
       expect(ttl).toBe(2592000); // 30 days
     });
@@ -395,6 +411,138 @@ describe('AuthSessionService – Refresh Token', () => {
 
       expect(result).not.toBeNull();
       expect(result!.access_token).toBe('mock-jwt-token');
+    });
+  });
+
+  describe('refreshAccessToken 版本、封禁与 club phone 一致性回归', () => {
+    it('refresh token 的 sessionVersion 落后于当前版本时拒绝续签，不洗白旧 token', async () => {
+      mockRedis.getJsonAndDelete.mockResolvedValue({
+        userId: 42,
+        phone: '13800138000',
+        email: 'e',
+        accountScope: 'purely_club',
+        sessionVersion: 1,
+      });
+      mockRedis.get.mockResolvedValue('5'); // 当前版本已 bump 到 5
+
+      await expect(service.refreshAccessToken('rt_stale')).resolves.toBeNull();
+      expect(mockJwt.signAsync).not.toHaveBeenCalled();
+    });
+
+    it('club 账号续期时使用 DB 最新 wechatPhone 而非 refresh token 里冻结的旧占位 phone', async () => {
+      mockRedis.getJsonAndDelete.mockResolvedValue({
+        userId: 42,
+        phone: 'club_wechat:o1',
+        email: 'club_wechat_o1@purelyprofit.local',
+        accountScope: 'purely_club',
+        sessionVersion: 0,
+      });
+      mockRedis.get.mockResolvedValue(null); // tokenVersion 0
+      mockPrisma.user.findUnique.mockResolvedValue({
+        email: 'club_wechat_o1@purelyprofit.local',
+        wechatPhone: '13800138000',
+        wechatOpenid: 'o1',
+      });
+
+      const result = await service.refreshAccessToken('rt_old');
+
+      expect(result).not.toBeNull();
+      expect(mockJwt.signAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          phone: '13800138000',
+          sessionVersion: 0,
+        }),
+      );
+      // 新签发的 refresh token 载荷同步带上了最新真实手机号与 sessionVersion
+      const setJsonCalls = mockRedis.setJson.mock.calls;
+      const newPayload = setJsonCalls[setJsonCalls.length - 1]?.[1];
+      expect(newPayload).toEqual(
+        expect.objectContaining({
+          phone: '13800138000',
+          sessionVersion: 0,
+        }),
+      );
+    });
+
+    it('club 账号合并且 openid/wechatPhone 已迁走的空壳源账号不允许续期', async () => {
+      mockRedis.getJsonAndDelete.mockResolvedValue({
+        userId: 42,
+        phone: 'club_wechat:o1',
+        email: 'old',
+        accountScope: 'purely_club',
+      });
+      mockPrisma.user.findUnique.mockResolvedValue({
+        email: 'old',
+        wechatPhone: null,
+        wechatOpenid: null,
+      });
+
+      await expect(service.refreshAccessToken('rt_old')).resolves.toBeNull();
+      expect(mockJwt.signAsync).not.toHaveBeenCalled();
+    });
+
+    it('续期前检查封禁：已封禁用户拒绝签发新 token', async () => {
+      mockRedis.getJsonAndDelete.mockResolvedValue({
+        userId: 42,
+        phone: '13800138000',
+        email: 'e',
+        accountScope: 'purely_profit',
+      });
+      mockBanGuard.ensureUserNotBanned.mockRejectedValue(
+        new UnauthorizedException('账号已被封禁'),
+      );
+
+      await expect(
+        service.refreshAccessToken('rt_banned'),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(mockJwt.signAsync).not.toHaveBeenCalled();
+    });
+
+    it('消费 refresh token 后从 user-index 摘除已消费哈希，避免索引膨胀', async () => {
+      mockRedis.getJsonAndDelete.mockResolvedValue({
+        userId: 42,
+        phone: '13800138000',
+        email: 'e',
+        accountScope: 'purely_profit',
+      });
+
+      await service.refreshAccessToken('rt_once');
+
+      expect(mockRedis.srem).toHaveBeenCalledWith(
+        'auth:refresh-token:user-index:42',
+        expect.stringMatching(/^[a-f0-9]{64}$/),
+      );
+    });
+  });
+
+  describe('签发 token 时 token version TTL 滑动续期', () => {
+    it('签发时 key 存在则刷新 30 天 TTL，避免自然过期后版本号归零', async () => {
+      mockRedis.get.mockResolvedValue('3');
+
+      await service.signToken(42, {
+        phone: '13800138000',
+        email: 'e',
+        accountScope: 'purely_club',
+      });
+
+      expect(mockRedis.expire).toHaveBeenCalledWith(
+        expect.stringContaining('auth:token-version:42'),
+        30 * 24 * 60 * 60,
+      );
+    });
+
+    it('key 不存在时签发不发 expire 命令，getTokenVersion 纯读不写', async () => {
+      mockRedis.get.mockResolvedValue(null);
+
+      await service.signToken(42, {
+        phone: '13800138000',
+        email: 'e',
+        accountScope: 'purely_club',
+      });
+      mockRedis.get.mockResolvedValue('2');
+      await expect(service.getTokenVersion(42)).resolves.toBe(2);
+
+      expect(mockRedis.expire).not.toHaveBeenCalled();
     });
   });
 });

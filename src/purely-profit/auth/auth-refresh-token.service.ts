@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomBytes } from 'node:crypto';
 import { RedisService } from '../../redis/redis.service';
@@ -26,6 +26,8 @@ export interface RefreshTokenPayload {
   accountScope?: string;
   staffId?: number;
   sid?: string;
+  /** 签发时的 token version（旧数据缺省时不按版本拒绝，轮换后自动补齐） */
+  sessionVersion?: number;
 }
 
 /**
@@ -36,6 +38,7 @@ export interface RefreshTokenPayload {
  */
 @Injectable()
 export class AuthRefreshTokenService {
+  private readonly logger = new Logger(AuthRefreshTokenService.name);
   private readonly ttlSeconds: number;
 
   constructor(
@@ -81,9 +84,22 @@ export class AuthRefreshTokenService {
    * 一次性使用：并发刷新时只有一个调用能拿到载荷，其余返回 null。
    */
   async consume(rawToken: string): Promise<RefreshTokenPayload | null> {
-    return this.redisService.getJsonAndDelete<RefreshTokenPayload>(
-      this.buildTokenKey(this.hashToken(rawToken)),
-    );
+    const tokenHash = this.hashToken(rawToken);
+    const payload =
+      await this.redisService.getJsonAndDelete<RefreshTokenPayload>(
+        this.buildTokenKey(tokenHash),
+      );
+    if (!payload) return null;
+
+    // 已消费的一次性 token 同步从 user-index 摘除，避免索引只增不减无限膨胀
+    try {
+      await this.pruneUserIndex(payload.userId, [tokenHash]);
+    } catch (error) {
+      this.logger.warn(
+        `消费 refresh token 后清理用户索引失败: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    return payload;
   }
 
   /**

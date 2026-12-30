@@ -19,6 +19,7 @@ import { ClubSelfOrderingPaymentService } from './club-self-ordering-payment.ser
 import { ClubSelfOrderingPaymentRepository } from './club-self-ordering-payment.repository';
 import { ClubSelfOrderingPaymentSettlementService } from './club-self-ordering-payment-settlement.service';
 import { ClubSelfOrderingPaymentNotifierService } from './club-self-ordering-payment-notifier.service';
+import { RedisService } from '../../redis/redis.service';
 import { ClubSelfOrderingSessionBridgeService } from './club-self-ordering-session-bridge.service';
 
 /**
@@ -37,7 +38,7 @@ describe('ClubSelfOrderingPaymentService', () => {
       create: jest.fn(),
       updateMany: jest.fn(),
     },
-    space: { findUnique: jest.fn() },
+    space: { findUnique: jest.fn(), findMany: jest.fn() },
     $transaction: jest.fn(),
   };
 
@@ -67,7 +68,10 @@ describe('ClubSelfOrderingPaymentService', () => {
   };
   const wechatJsapi = { createJsapiPaymentParams: jest.fn() };
   const marketingCustomer = { resolveActiveCustomer: jest.fn() };
-  const sessionBridge = { appendPaidItemsToSession: jest.fn() };
+  const sessionBridge = {
+    lockActiveSessionForSelfOrder: jest.fn().mockResolvedValue({ storeId: 1 }),
+    appendPaidItemsToSession: jest.fn(),
+  };
   const realtimeService = {
     publishSelfOrderCreated: jest.fn(),
     publishSelfOrderStatusChanged: jest.fn(),
@@ -118,6 +122,7 @@ describe('ClubSelfOrderingPaymentService', () => {
       balance: 5000,
     });
     prisma.space.findUnique.mockResolvedValue({ name: 'A03' });
+    prisma.space.findMany.mockResolvedValue([{ id: 7, name: 'A03' }]);
     tx.marketingCustomer.updateMany.mockResolvedValue({ count: 1 });
     tx.selfOrder.updateMany.mockResolvedValue({ count: 1 });
     tx.selfOrderPaymentAttempt.upsert.mockResolvedValue({});
@@ -157,6 +162,14 @@ describe('ClubSelfOrderingPaymentService', () => {
           useValue: livePreviewPublisher,
         },
         {
+          provide: RedisService,
+          useValue: {
+            getClient: jest.fn().mockReturnValue({
+              set: jest.fn().mockResolvedValue('OK'),
+            }),
+          },
+        },
+        {
           // 支付落账后需要失效空间读侧缓存（会话快照/列表/看板）
           provide: CacheInvalidatorService,
           useValue: {
@@ -187,11 +200,9 @@ describe('ClubSelfOrderingPaymentService', () => {
         where: {
           id: 1,
           version: 0,
-          status: 'pending_payment',
           paymentStatus: 'unpaid',
         },
         data: expect.objectContaining({
-          status: 'paid',
           paymentStatus: 'paid',
           paidAmount: 1600,
           version: { increment: 1 },
@@ -229,6 +240,81 @@ describe('ClubSelfOrderingPaymentService', () => {
       expect(livePreviewPublisher.publishForSession).toHaveBeenCalledWith(42, {
         force: true,
       });
+    });
+
+    it('扣款事务后订单摘要回读与广播/预览并行发起（摘要不等待广播完成）', async () => {
+      const deps = service as unknown as {
+        notifier: { broadcastOrderPaid: (id: number) => Promise<void> };
+        paymentRepository: {
+          findOrderSummary: (
+            ...args: unknown[]
+          ) => Promise<Record<string, unknown>>;
+        };
+      };
+      let resolveBroadcast!: () => void;
+      let summaryStarted = false;
+      const summaryResult = { id: 1, paymentStatus: 'paid' };
+      const broadcastSpy = jest
+        .spyOn(deps.notifier, 'broadcastOrderPaid')
+        .mockImplementation(
+          () =>
+            new Promise<void>((res) => {
+              resolveBroadcast = res;
+            }),
+        );
+      const summarySpy = jest
+        .spyOn(deps.paymentRepository, 'findOrderSummary')
+        .mockImplementation(() => {
+          summaryStarted = true;
+          return Promise.resolve(summaryResult);
+        });
+
+      try {
+        const pending = service.createBalancePayment(user, 1);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(broadcastSpy).toHaveBeenCalledTimes(1);
+        expect(summaryStarted).toBe(true);
+        resolveBroadcast();
+        await expect(pending).resolves.toBe(summaryResult);
+      } finally {
+        broadcastSpy.mockRestore();
+        summarySpy.mockRestore();
+      }
+    });
+
+    it('扣款已提交后广播/房账预览推送失败：不向上抛 500，返回支付结果并记录 error 日志', async () => {
+      const deps = service as unknown as {
+        notifier: { broadcastOrderPaid: (id: number) => Promise<void> };
+        paymentRepository: {
+          findOrderSummary: (
+            ...args: unknown[]
+          ) => Promise<Record<string, unknown>>;
+        };
+        logger: { error: (msg: string) => void };
+      };
+      const summaryResult = { id: 1, paymentStatus: 'paid' };
+      const broadcastSpy = jest
+        .spyOn(deps.notifier, 'broadcastOrderPaid')
+        .mockRejectedValueOnce(new Error('Redis 抖动'));
+      const summarySpy = jest
+        .spyOn(deps.paymentRepository, 'findOrderSummary')
+        .mockResolvedValueOnce(summaryResult);
+      const loggerSpy = jest.spyOn(deps.logger, 'error').mockImplementation();
+      livePreviewPublisher.publishForSession.mockRejectedValueOnce(
+        new Error('预览推送失败'),
+      );
+
+      try {
+        await expect(service.createBalancePayment(user, 1)).resolves.toBe(
+          summaryResult,
+        );
+        expect(summarySpy).toHaveBeenCalledTimes(1);
+        expect(loggerSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        broadcastSpy.mockRestore();
+        summarySpy.mockRestore();
+        loggerSpy.mockRestore();
+      }
     });
 
     it('余额不足时拒绝支付', async () => {

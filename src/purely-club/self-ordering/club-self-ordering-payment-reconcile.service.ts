@@ -80,7 +80,6 @@ export class ClubSelfOrderingPaymentReconcileService {
     const now = Date.now();
     const rows = await this.prisma.selfOrder.findMany({
       where: {
-        status: 'pending_payment',
         paymentStatus: 'unpaid',
         deletedAt: null,
         // 只核对还有在途微信支付尝试的订单：余额支付在请求内同步落账，

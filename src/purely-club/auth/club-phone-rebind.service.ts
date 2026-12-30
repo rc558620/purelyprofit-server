@@ -2,8 +2,10 @@ import { CLUB_AUTH_ERROR_CODE, clubAuthError } from './club-auth.errors';
 import {
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { AuthCodeVerifyService } from '../../purely-profit/auth/auth-code-verify.service';
 import { AuthAccountLookupService } from '../../purely-profit/auth/auth-account-lookup.service';
 import { AuthSessionService } from '../../purely-profit/auth/auth-session.service';
@@ -21,6 +23,9 @@ const CLUB_PHONE_REBIND_COOLDOWN_DAYS = 30;
 const CLUB_PHONE_REBIND_COOLDOWN_MS =
   CLUB_PHONE_REBIND_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+const isPrismaErrorCode = (error: unknown, code: string): boolean =>
+  error instanceof Prisma.PrismaClientKnownRequestError && error.code === code;
 
 /**
  * 手机号换绑：已绑定手机号的用户更换联系方式。
@@ -48,6 +53,8 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
  */
 @Injectable()
 export class ClubPhoneRebindService {
+  private readonly logger = new Logger(ClubPhoneRebindService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly authCodeVerifyService: AuthCodeVerifyService,
@@ -140,49 +147,25 @@ export class ClubPhoneRebindService {
     // 3. 冷静期
     this.assertRebindAllowed(currentUser.phoneRebindAt);
 
-    // 4. 校验新手机号归属（一次性消费）。
+    // 4. 校验新手机号归属（此处只校验不删码）。
     //
-    // 刻意排在「同号 / 他人占用 / 冷静期」这些**确定性校验之后**：这些失败都与
-    // 验证码无关，先消费验证码会让用户白白损失一次短信（必须重新获取才能再试）。
+    // 排在「同号 / 他人占用 / 冷静期」等确定性校验之后；真正的删码延后到事务提交之后，
+    // 否则事务内的门店冲突 / 历史档案歧义 / 并发抢占一旦回滚，用户短信码已被白烧一条。
     await this.authCodeVerifyService.ensureRegisterCodeValid(
       dto.phone,
       dto.code,
       'purely_club',
     );
-    await this.authCodeVerifyService.clearRegisterCode(
-      dto.phone,
-      'purely_club',
-    );
 
-    // 5. 事务内同步三处。
-    //
-    // 顺序刻意**先认领 + 校验，再写 users**：任何一步失败都会整事务回滚，
-    // 不会出现「users 已换号、顾客档案没跟上」的半截状态。
     const change: ClubPhoneRebindChange = {
       userId,
       previousPhone,
       nextPhone: dto.phone,
     };
-    await this.prisma.$transaction(
-      async (tx) => {
-        const storeIds = await this.profilesService.prepareRebindTargets(
-          tx,
-          change,
-        );
+    await this.runRebindTransaction(change);
 
-        await tx.user.update({
-          where: { id: userId },
-          data: { wechatPhone: dto.phone, phoneRebindAt: new Date() },
-        });
-
-        await this.profilesService.syncPhoneAcrossProfiles(
-          tx,
-          change,
-          storeIds,
-        );
-      },
-      { timeout: TX_TIMEOUT_LONG },
-    );
+    // 5. 事务已提交：此时才消费短信验证码，任何回滚分支都保留原验证码供处理完重试
+    await this.consumeCodeSafely(dto.phone);
 
     // 6. 清「可访问门店」缓存：其内容是按旧手机号匹配 Member 得到的
     await this.storeAccessService.invalidateAccessibleStoresCache(userId);
@@ -195,6 +178,97 @@ export class ClubPhoneRebindService {
       email: currentUser.email,
       accountScope: 'purely_club',
     });
+  }
+
+  /**
+   * 事务内「先认领/冲突校验 → 条件更新 users → 批量同步档案」。
+   *
+   * `user.update` 的 `where` 同时限定 `wechatPhone = 旧号` 与冷静期未触发：
+   * PostgreSQL 在 users 行锁上串行化并发换绑并在解锁后重估 WHERE，并发落败方命中
+   * `P2025` 并整事务回滚（含它刚认领的孤儿档案），30 天冷静期不会被并发穿透，
+   * 也不会用事务前读到的旧 `previousPhone` 去改无主档案。
+   */
+  private async runRebindTransaction(
+    change: ClubPhoneRebindChange,
+  ): Promise<void> {
+    try {
+      await this.prisma.$transaction(
+        async (tx) => {
+          const storeIds = await this.profilesService.prepareRebindTargets(
+            tx,
+            change,
+          );
+
+          const now = new Date();
+          await tx.user.update({
+            where: {
+              id: change.userId,
+              wechatPhone: change.previousPhone,
+              OR: [
+                { phoneRebindAt: null },
+                {
+                  phoneRebindAt: {
+                    lte: new Date(
+                      now.getTime() - CLUB_PHONE_REBIND_COOLDOWN_MS,
+                    ),
+                  },
+                },
+              ],
+            },
+            data: { wechatPhone: change.nextPhone, phoneRebindAt: now },
+          });
+
+          await this.profilesService.syncPhoneAcrossProfiles(
+            tx,
+            change,
+            storeIds,
+          );
+        },
+        { timeout: TX_TIMEOUT_LONG },
+      );
+    } catch (error: unknown) {
+      // 两账号并发抢同一新号时，后提交者撞 users.wechat_phone 唯一索引：映射为 409 而非 500
+      if (isPrismaErrorCode(error, 'P2002')) {
+        throw new ConflictException(
+          clubAuthError(
+            CLUB_AUTH_ERROR_CODE.STATUS_PHONE_BOUND_BY_OTHER_ACCOUNT,
+            '该手机号已绑定其他账号，请更换手机号',
+          ),
+        );
+      }
+      if (isPrismaErrorCode(error, 'P2025')) {
+        await this.rejectStaleRebindAttempt(change.userId);
+      }
+      throw error;
+    }
+  }
+
+  /** 条件更新未命中：区分「刚被并发换绑进入冷静期」与「旧号已被并发改掉」 */
+  private async rejectStaleRebindAttempt(userId: number): Promise<never> {
+    const latest = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { phoneRebindAt: true },
+    });
+    this.assertRebindAllowed(latest?.phoneRebindAt ?? null);
+    throw new ConflictException(
+      clubAuthError(
+        CLUB_AUTH_ERROR_CODE.STATUS_PHONE_CONCURRENTLY_REBOUND,
+        '当前手机号已被其他请求修改，请刷新页面后再试',
+      ),
+    );
+  }
+
+  /** 提交后尽力清理验证码；失败只告警，不让已落库的换绑向用户谎报失败 */
+  private async consumeCodeSafely(phone: string): Promise<void> {
+    try {
+      await this.authCodeVerifyService.clearRegisterCode(phone, 'purely_club');
+    } catch (error: unknown) {
+      // 日志只打尾号，遵守敏感信息脱敏要求
+      this.logger.warn(
+        `rebindPhone 已提交但清理验证码失败（尾号 ${phone.slice(-4)}）：` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   /**

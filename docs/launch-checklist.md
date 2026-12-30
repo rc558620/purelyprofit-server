@@ -172,7 +172,7 @@
 | `api.chunlibao.cn` | purelyprofit-server API + Socket.IO + 原生 WebSocket | Nginx 反代 `127.0.0.1:3000` |
 | `pulse.chunlibao.cn` | purelyPulse 平台运营端 | Nginx 静态 `/var/www/purelypulse/current` |
 | `club.chunlibao.cn` | purelyClub 邀请码落地 H5（`CLUB_PUBLIC_BASE_URL`） | Nginx 静态 `/var/www/club/current` |
-| `scan.chunlibao.cn` | 桌码 / 空间码入口（`SCAN_QR_BASE_URL`） | Nginx 占位页（微信客户端直接拦截） |
+| `scan.chunlibao.cn` | 桌码 / 空间码入口（`SCAN_QR_BASE_URL`） | Nginx 占位页 + `/var/www/wechat-verify/*.txt` 校验文件（微信客户端命中规则时不请求服务器） |
 
 > `club` 与 `scan` 必须分域：微信「扫普通链接二维码」按域名+路径前缀下发规则，共用会把邀请码一并唤起小程序。
 
@@ -190,13 +190,44 @@
    sudo cp deploy/nginx/purelyprofit.conf /etc/nginx/conf.d/api.chunlibao.cn.conf
    sudo cp deploy/nginx/chunlibao-sites.conf /etc/nginx/conf.d/
    sudo cp deploy/nginx/snippets/purelyprofit-api-proxy.inc /etc/nginx/snippets/
+   sudo install -d -m 755 /var/www/wechat-verify
    sudo nginx -t && sudo systemctl reload nginx
    ```
 
 **小程序后台配置**（微信公众平台 → 开发 → 开发管理 → 开发设置）：
 - request 合法域名：`https://api.chunlibao.cn`
 - socket 合法域名：`wss://api.chunlibao.cn`
-- 「扫普通链接二维码」规则前缀：`https://scan.chunlibao.cn/t/`、`https://scan.chunlibao.cn/p/`
+- 「扫普通链接二维码」规则（两条规则的前缀与落地页按下表配置）：
+
+  | 规则前缀 | 小程序功能页面（落地页） | 用途 |
+  |------|------|------|
+  | `https://scan.chunlibao.cn/t/` | `pages/scanEntry/index` | 桌码外部扫一扫直达桌台菜单页 |
+  | `https://scan.chunlibao.cn/p/` | `pages/scanEntry/index` | 空间码外部扫一扫进自助下单 |
+
+  > ⚠️ 落地页必须是 `pages/scanEntry/index`：中转页负责静默登录与建会话（`menu` 页未加路由守卫白名单，
+  > 冷启动直落会被踢登录页）。若误配成 `pages/home/index` 等其它页，前端 App 层会兜底 `reLaunch` 到
+  > 中转页并透传原始内容，但应改回统一落地页避免二次跳转。
+- **域名归属校验文件（规则能保存/发布的前提）**：从微信公众平台下载校验文件（`.txt`），放到服务器
+  `/var/www/wechat-verify/` 目录（文件名保持原样，对应 `chunlibao-sites.conf` 的 `*.txt` 精确正则 location，
+  不会被 `location /` 的 HTML 占位页截走）。提交规则前先在公网/本机验证：
+  ```bash
+  curl -sS -i https://scan.chunlibao.cn/<校验文件名>.txt
+  # 预期：HTTP/2 200、content-type: text/plain，正文与文件内容完全一致（不能是 HTML）
+  ```
+- 生产 `/etc/purelyprofit-server/production.env` 确认：
+  - `SCAN_QR_BASE_URL=https://scan.chunlibao.cn`（必须与规则前缀同域名同协议；不能回退用 `CLUB_PUBLIC_BASE_URL`）。
+    **生产环境缺省或被 `sanitizePublicBaseUrl` 拒绝时，出码接口直接报 503 拒绝生成裸 token 桌码**（非生产环境才保留裸 token 回退）。
+  - `SCAN_ORDERING_QR_TOKEN_ENCRYPTION_KEY` 必须显式填独立随机密钥（32 字节 Base64），不要依赖 `JWT_SECRET` 派生，
+    否则未来轮换 `JWT_SECRET` 会导致全部历史桌码「重新下载 / 批量导出」解密失败。
+
+**开发版 / 体验版自测「扫普通链接二维码」（未上线阶段必配）**：
+- 微信正式「扫普通链接二维码」规则**只对正式版生效**：未上线前用体验版/开发版微信直接扫正式桌码，会落到 Nginx 的 HTML 占位页而**不会**唤起小程序。
+- 正确测法（微信公众平台 → 开发管理 → 开发设置 → 扫普通链接二维码，选「体验版」或「开发版」配置）：
+  1. 在「测试链接」里填入**完整桌码测试链接**：域名必须与正式规则前缀域名一致（`https://scan.chunlibao.cn/t/`），
+     `{token}` 必须是**体验版后端实际连接数据库里真实存在的 active 桌码 token**。可用脚本连该库生成（脚本自动读取 `.env`）：
+     `SCAN_QR_BASE_URL=https://scan.chunlibao.cn node scripts/seed-scan-test-qr.mjs 18`，复制输出的 `qrToken` 拼成 `https://scan.chunlibao.cn/t/{qrToken}`。
+  2. 在「测试范围」加入测试人员微信号（体验版成员/管理员需已具备体验版权限）。仅测试范围内微信号用微信扫一扫扫该链接对应的桌码，才会唤起体验版/开发版小程序直达桌台。
+  3. 开发者工具联调仍用「编译模式 → 启动页面 `pages/scanEntry/index`、启动参数 `q=<encodeURIComponent(完整桌码URL)>`、场景值 `1011`」（`scripts/seed-scan-test-qr.mjs` 会直接打印现成可粘贴的参数）。
 
 **构建时环境变量**：
 - purelyClub：`TARO_APP_API_BASE_URL=https://api.chunlibao.cn`、`TARO_APP_WS_BASE_URL=https://api.chunlibao.cn`

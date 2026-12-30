@@ -15,16 +15,22 @@ import { ProductSpecPricingService } from '../../purely-profit/goods/products/pr
 import { MembershipDowngradeService } from '../../purely-profit/member/platform-membership/membership-downgrade.service';
 import { ClubNewCustomerQuotaService } from '../shared/club-new-customer-quota.service';
 import { ClubSelfOrderingWechatVerifyService } from './club-self-ordering-wechat-verify.service';
+import { loadInventoryWriteContext } from '../../purely-profit/goods/inventory/inventory-stock.query';
 import { buildSpecPricingStub } from './club-self-ordering-order.service.fixture';
+
+jest.mock('../../purely-profit/goods/inventory/inventory-stock.query', () => ({
+  loadInventoryWriteContext: jest.fn(),
+}));
 
 /**
  * 自助下单建单测试：
- * - 价格由服务端按 Product 重算（不信任客户端），同商品多行先合并数量
- * - 幂等：缺失/过短拒绝、命中记录回放快照
- * - 会话：不存在或非 active 一律拒绝，杜绝订单挂到已结账会话
+ * - 服务端重算价格、同商品合并、规格快照与幂等回放
+ * - 建单时加锁预检可用库存：库存不足直接失败下不了单；建单本身不写房账、不扣库存
+ * - 只查询已支付已入账（paymentStatus=paid）的「我的自助订单」
  */
 describe('ClubSelfOrderingOrderService', () => {
   let service: ClubSelfOrderingOrderService;
+  const loadInventoryMock = loadInventoryWriteContext as jest.Mock;
 
   const prisma = {
     idempotencyRecord: {
@@ -33,19 +39,23 @@ describe('ClubSelfOrderingOrderService', () => {
     spaceSession: { findFirst: jest.fn() },
     product: { findMany: jest.fn() },
     selfOrder: { findFirst: jest.fn(), findMany: jest.fn() },
+    space: {
+      findMany: jest
+        .fn()
+        .mockResolvedValue([{ id: 7, name: 'A03', zone: null, type: null }]),
+    },
     $transaction: jest.fn(),
   };
 
-  /** 事务内客户端：service 的所有写操作都经由它 */
   const tx = {
     idempotencyRecord: { create: jest.fn(), update: jest.fn() },
     selfOrder: { create: jest.fn() },
+    spaceSessionItem: { create: jest.fn(), createMany: jest.fn() },
   };
 
   const currentStoreContext = { requireCurrentContext: jest.fn() };
   const user = { id: 100 } as unknown as AuthenticatedUser;
 
-  /** 建单写入的订单行结构（只声明断言用到的字段） */
   interface CreatedItem {
     productName: string;
     salePrice: number;
@@ -61,7 +71,6 @@ describe('ClubSelfOrderingOrderService', () => {
     };
   }
 
-  /** 取最近一次建单写入的订单行 */
   const lastCreatedItems = (): CreatedItem[] => {
     const calls = tx.selfOrder.create.mock.calls as unknown as Array<
       [{ data: { items: { create: CreatedItem[] } } }]
@@ -69,12 +78,10 @@ describe('ClubSelfOrderingOrderService', () => {
     return calls[calls.length - 1][0].data.items.create;
   };
 
-  /** 会员降级门禁桩：默认未过期，放行全部自助下单 */
   const downgradeService = {
     assertStoreCanOrder: jest.fn().mockResolvedValue(undefined),
   };
 
-  /** 新客额度桩：默认放行且不真正扣减（额度另有专项用例覆盖） */
   const newCustomerQuota = {
     assertAvailableForOrder: jest.fn().mockResolvedValue(true),
     consumeWithinOrderTransaction: jest
@@ -93,9 +100,10 @@ describe('ClubSelfOrderingOrderService', () => {
     remark: null,
     itemTotalAmount: 1600,
     payableAmount: 1600,
-    status: 'pending_payment',
     paymentStatus: 'unpaid',
     version: 0,
+    paidAt: null,
+    settledAt: null,
     createdAt: new Date('2026-09-04T00:00:00Z'),
     items: [
       {
@@ -103,28 +111,31 @@ describe('ClubSelfOrderingOrderService', () => {
         productId: '101',
         productName: '可口可乐',
         categoryName: '酒水饮料',
+        imageUrl: null,
         salePrice: 800,
         quantity: 2,
+        specSignature: null,
+        specs: [],
       },
     ],
   };
 
+  const stubStock = (stock: number) => {
+    loadInventoryMock.mockResolvedValue({
+      products: new Map([[101, { id: 101, name: '可口可乐', stock }]]),
+      frozenQty: new Map(),
+      reservedQty: new Map(),
+    });
+  };
+
   beforeEach(async () => {
     jest.clearAllMocks();
+    stubStock(50);
     currentStoreContext.requireCurrentContext.mockResolvedValue({
       store: { id: 1, businessMode: 'general' },
     });
     prisma.idempotencyRecord.findUnique.mockResolvedValue(null);
     prisma.spaceSession.findFirst.mockResolvedValue({ id: 42, spaceId: 7 });
-    prisma.product.findMany.mockResolvedValue([
-      {
-        id: 101,
-        name: '可口可乐',
-        category: '酒水饮料',
-        price: 800,
-        costPrice: 300,
-      },
-    ]);
     tx.selfOrder.create.mockResolvedValue(createdOrder);
     tx.idempotencyRecord.create.mockResolvedValue({});
     tx.idempotencyRecord.update.mockResolvedValue({});
@@ -135,10 +146,8 @@ describe('ClubSelfOrderingOrderService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ClubSelfOrderingOrderService,
-        // 幂等与门禁已拆到独立 service：均只依赖本 spec 已注入的桩
         ClubSelfOrderingIdempotencyService,
         ClubSelfOrderingGateService,
-        // 定价已拆到独立 service：仍复用同一份商品规格定价桩
         ClubSelfOrderingPricingService,
         { provide: PrismaService, useValue: prisma },
         {
@@ -146,10 +155,8 @@ describe('ClubSelfOrderingOrderService', () => {
           useValue: currentStoreContext,
         },
         { provide: ProductSpecPricingService, useValue: specPricing },
-        // 默认「未过期」，不拦截自助下单；需要验证拦截的用例自行覆盖
         { provide: MembershipDowngradeService, useValue: downgradeService },
         { provide: ClubNewCustomerQuotaService, useValue: newCustomerQuota },
-        // 微信侧核对服务在本 spec 中不参与断言，只满足 DI 装配
         {
           provide: ClubSelfOrderingWechatVerifyService,
           useValue: { verifyAndSettle: jest.fn().mockResolvedValue(false) },
@@ -161,7 +168,7 @@ describe('ClubSelfOrderingOrderService', () => {
     );
   });
 
-  it('建单成功：服务端重算金额，应付恒等于商品合计', async () => {
+  it('建单成功：服务端重算金额、状态为未支付，且建单阶段不写房账', async () => {
     const result = await service.create(
       user,
       { sessionId: 42, items: [{ productId: '101', quantity: 2 }] },
@@ -173,12 +180,58 @@ describe('ClubSelfOrderingOrderService', () => {
         data: expect.objectContaining({
           itemTotalAmount: 1600,
           payableAmount: 1600,
-          status: 'pending_payment',
           paymentStatus: 'unpaid',
         }),
       }),
     );
-    expect(result).toMatchObject({ payableAmount: 1600, sessionId: 42 });
+    expect(tx.selfOrder.create.mock.calls[0][0].data).not.toHaveProperty(
+      'status',
+    );
+    expect(tx.spaceSessionItem.createMany).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      payableAmount: 1600,
+      sessionId: 42,
+      paymentStatus: 'unpaid',
+      settledAt: null,
+    });
+  });
+
+  it('库存不足时建单直接失败（409 库存不足码），不落订单也不写房账', async () => {
+    stubStock(1);
+
+    await expect(
+      service.create(
+        user,
+        { sessionId: 42, items: [{ productId: '101', quantity: 2 }] },
+        'idem-key-stock-1',
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({
+        code: 'CLUB_SELF_ORDERING_RULE_STOCK_INSUFFICIENT',
+      }),
+    });
+    expect(tx.selfOrder.create).not.toHaveBeenCalled();
+    expect(tx.spaceSessionItem.createMany).not.toHaveBeenCalled();
+  });
+
+  it('同商品不同规格共享库存：合并总量超库存时同样拦截建单', async () => {
+    stubStock(3);
+
+    await expect(
+      service.create(
+        user,
+        {
+          sessionId: 42,
+          items: [
+            { productId: '101', quantity: 1, specOptionIds: [11] },
+            { productId: '101', quantity: 3 },
+          ],
+        },
+        'idem-key-stock-2',
+      ),
+    ).rejects.toThrow('库存不足');
+    expect(tx.selfOrder.create).not.toHaveBeenCalled();
   });
 
   it('同一商品多行时先合并数量', async () => {
@@ -340,7 +393,6 @@ describe('ClubSelfOrderingOrderService', () => {
       1,
       100,
     );
-    // 扣减必须拿到事务客户端：与订单落库同事务提交才能做到不多不少
     expect(newCustomerQuota.consumeWithinOrderTransaction).toHaveBeenCalledWith(
       tx,
       1,
@@ -369,7 +421,6 @@ describe('ClubSelfOrderingOrderService', () => {
   });
 
   it('并发抢不到额度时整笔建单回滚：订单不成立', async () => {
-    // 闸门是乐观预检（此时还有额度），真正的抢占发生在事务内的扣减
     newCustomerQuota.consumeWithinOrderTransaction.mockRejectedValueOnce(
       new ForbiddenException('新用户额度已用完，当前无法下单，请联系商家'),
     );
@@ -382,7 +433,30 @@ describe('ClubSelfOrderingOrderService', () => {
       ),
     ).rejects.toThrow(ForbiddenException);
 
-    // 幂等记录不能停在 succeeded：否则同键重试会被回放成一个没扣额度的订单
     expect(tx.idempotencyRecord.update).not.toHaveBeenCalled();
+  });
+
+  it('my-orders 只查已支付已入账单（paymentStatus=paid），按 settledAt 表达结账进度', async () => {
+    prisma.selfOrder.findMany.mockResolvedValueOnce([
+      { ...createdOrder, paymentStatus: 'paid', paidAt: new Date() },
+    ]);
+    const res = await service.listMyOrders(user, { limit: 10 });
+    const findArgs = prisma.selfOrder.findMany.mock.calls[0][0] as {
+      where: Record<string, unknown>;
+    };
+    expect(findArgs.where).toMatchObject({
+      storeId: 1,
+      clubUserId: 100,
+      paymentStatus: 'paid',
+      deletedAt: null,
+    });
+    expect(findArgs.where).not.toHaveProperty('sessionId');
+    expect(res.items[0]).toMatchObject({
+      orderNo: 'SF-test',
+      paymentStatus: 'paid',
+      spaceName: 'A03',
+      settledAt: null,
+    });
+    expect(res.items[0]).not.toHaveProperty('progressStatus');
   });
 });

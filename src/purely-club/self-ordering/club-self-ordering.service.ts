@@ -52,17 +52,17 @@ export class ClubSelfOrderingService {
     dto: ResolveSpaceDto,
   ): Promise<ResolvedSpace> {
     const qrCode = await this.resolveActiveSpaceQrCode(dto.spaceToken);
+    // 先校验目标门店业态与开台状态，全部通过后才允许切店：
+    // 避免跨店扫餐饮店码或未开台房间码时把用户当前门店切走再报错。
+    const session = await this.assertTargetSpaceReadyForSelfOrdering(
+      qrCode.storeId,
+      qrCode.space.id,
+    );
+
     let currentContext =
       await this.currentStoreContextService.requireCurrentContext(user);
 
-    // 空间码进店即入店：与桌码链路同口径（ClubScanOrderingService.createOrRestoreSession）。
-    //
-    // 此前只要当前门店与空间所属门店不一致就直接「该二维码不属于当前门店」，
-    // 多门店用户扫别家店的码根本进不去；当前门店恰好是餐饮店时还会先撞上业态门禁，
-    // 报出与事实不符的「餐饮门店请使用扫码点餐」。
-    //
-    // 刻意做成**条件式**：只在门店不一致时才补会员关系 + 切门店，对齐时
-    // 走的路径与改动前完全一致，不产生任何额外写入。
+    // 空间码进店即入店（条件式）：只在门店不一致时才补会员关系 + 切门店。
     // ensureStoreMembership 必须在 switchCurrentStore 之前：后者按 Member 关系
     // 校验可访问性，会员档案还没建立时会查不到这家店。
     if (currentContext.store.id !== qrCode.storeId) {
@@ -75,27 +75,12 @@ export class ClubSelfOrderingService {
         await this.currentStoreContextService.requireCurrentContext(user);
     }
 
-    // 自助下单面向非餐饮业态；餐饮门店走既有的扫码点餐链路
     assertGeneralStoreForSelfOrdering(currentContext.store);
     if (qrCode.storeId !== currentContext.store.id) {
       throw new ForbiddenException(
         clubSelfOrderingError(
           CLUB_SELF_ORDERING_ERROR_CODE.AUTH_QR_STORE_MISMATCH,
           '该二维码不属于当前门店',
-        ),
-      );
-    }
-
-    const session = await this.prisma.spaceSession.findFirst({
-      where: { spaceId: qrCode.space.id, status: 'active' },
-      orderBy: { startTime: 'desc' },
-      select: { id: true },
-    });
-    if (!session) {
-      throw new NotFoundException(
-        clubSelfOrderingError(
-          CLUB_SELF_ORDERING_ERROR_CODE.RESOURCE_SPACE_SESSION_NOT_FOUND,
-          '当前空间未开台，请联系工作人员',
         ),
       );
     }
@@ -111,6 +96,44 @@ export class ClubSelfOrderingService {
       // 护理档案档位：扫码进空间后本地 store 据此同步档位，避免沿用上一家门店
       memberCareEnabled: currentContext.store.memberCareEnabled,
     };
+  }
+
+  /**
+   * 切店前的目标空间预检：先查目标门店（qrCode.storeId）做非餐饮业态门禁，
+   * 再查空间当前 active 会话；任一不通过直接抛与原口径一致的异常。
+   */
+  private async assertTargetSpaceReadyForSelfOrdering(
+    storeId: number,
+    spaceId: number,
+  ): Promise<{ id: number }> {
+    const targetStore = await this.prisma.store.findUnique({
+      where: { id: storeId },
+      select: { id: true, businessMode: true },
+    });
+    if (!targetStore) {
+      throw new NotFoundException(
+        clubSelfOrderingError(
+          CLUB_SELF_ORDERING_ERROR_CODE.PARAM_QR_TOKEN_INVALID,
+          '二维码无效，请扫描空间二维码',
+        ),
+      );
+    }
+    assertGeneralStoreForSelfOrdering(targetStore);
+
+    const session = await this.prisma.spaceSession.findFirst({
+      where: { spaceId, status: 'active' },
+      orderBy: { startTime: 'desc' },
+      select: { id: true },
+    });
+    if (!session) {
+      throw new NotFoundException(
+        clubSelfOrderingError(
+          CLUB_SELF_ORDERING_ERROR_CODE.RESOURCE_SPACE_SESSION_NOT_FOUND,
+          '当前空间未开台，请联系工作人员',
+        ),
+      );
+    }
+    return session;
   }
 
   /** 解析并校验空间二维码；码不存在 / 已作废 / 空间已删除时均拒绝 */

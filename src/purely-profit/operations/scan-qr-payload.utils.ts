@@ -120,6 +120,19 @@ function sanitizeScanBaseUrl(options: BuildScanQrPayloadOptions): string {
   );
 }
 
+/**
+ * 当前环境下公共扫码域名是否可用（非空且通过 sanitize）。
+ *
+ * 出码服务据此在生产环境拦截「回退裸 token / purelyclub:// 自定义协议」：
+ * 那两种载荷外部微信扫一扫无法唤起小程序，印成物料即不可逆报废。
+ */
+export function hasUsableScanQrBaseUrl(
+  baseUrl?: string,
+  allowPrivateNetwork?: boolean,
+): boolean {
+  return Boolean(sanitizeScanBaseUrl({ baseUrl, allowPrivateNetwork }));
+}
+
 function normalizeToken(token: string, pattern: RegExp): string {
   const normalized = typeof token === 'string' ? token.trim() : '';
   return pattern.test(normalized) ? normalized : '';

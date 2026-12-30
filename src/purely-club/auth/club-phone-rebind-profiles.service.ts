@@ -3,6 +3,15 @@ import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { buildClubMemberDisplayName } from '../../purely-profit/auth/auth.utils';
 
+/** 按门店统计条数，用于「同店同号必须唯一命中」判定 */
+function countByStoreId(items: { storeId: number }[]): Map<number, number> {
+  const counts = new Map<number, number>();
+  for (const item of items) {
+    counts.set(item.storeId, (counts.get(item.storeId) ?? 0) + 1);
+  }
+  return counts;
+}
+
 /**
  * 一次换绑涉及的账号与新旧手机号。
  *
@@ -229,7 +238,7 @@ export class ClubPhoneRebindProfilesService {
     });
 
     this.logger.log(
-      `rebindPhone 同步档案：${previousPhone} → ${nextPhone}，user ${userId}，` +
+      `rebindPhone 同步档案：尾号 ${previousPhone.slice(-4)} → ${nextPhone.slice(-4)}，user ${userId}，` +
         `门店 ${storeIds.length} 家，` +
         `MarketingCustomer phone ${customerResult.count} 条 / name ${renamedCustomerResult.count} 条，` +
         `Member phone ${memberResult.count} 条（clubUserId）+ ${unboundMemberResult.count} 条（无主兜底）/ ` +
@@ -240,20 +249,11 @@ export class ClubPhoneRebindProfilesService {
   /**
    * 挑出可以安全改号的**无主**会员档案（`clubUserId IS NULL`）。
    *
-   * 「无主」档案只靠 `phone` 与本人关联，换绑后 `previousPhone` 一改就彻底失联，
-   * 因此必须在本轮一起改到新号。判定收紧到三条同时成立：
-   *
-   * 1. 门店在 `storeIds` 内（本人确实与该门店有关系）；
-   * 2. `phone = 旧号` 且 `clubUserId IS NULL`（已归属任何 club 用户的档案走主锚点
-   *    那条路径，不在本方法的射程内，避免重复改写）；
-   * 3. **该门店内同号无主档案只有一条** —— 同店同号多条时无法判定哪条属于本人，
-   *    `updateMany` 会把它们一并改写，放大影响面。这与商家端改手机号
-   *    （`marketing-customers.service.ts`）的口径一致：宁可留下一条旧号档案交给
-   *    人工处理，也不能改错别人的档案。
+   * 只改「该门店内同号无主档案恰好一条」的记录；若同店同号有多条，既不批量改写
+   * 也不静默留在旧号（留在旧号会让本人换绑后当场丢失门店/会员资产，且残留的无主档案
+   * 可能被后续绑定旧号的他人按 phone 兜底命中），而是抛 409 让整事务回滚、阻断换绑。
    *
    * 不按 `deletedAt` 过滤，理由见 `syncPhoneAcrossProfiles` 的注释。
-   *
-   * @returns 可以安全改号的会员档案 id（空数组表示没有需要兜底的档案）
    */
   private async resolveUnboundMemberIds(
     tx: Prisma.TransactionClient,
@@ -271,37 +271,33 @@ export class ClubPhoneRebindProfilesService {
       select: { id: true, storeId: true },
     });
 
-    const countByStoreId = new Map<number, number>();
-    for (const candidate of candidates) {
-      countByStoreId.set(
-        candidate.storeId,
-        (countByStoreId.get(candidate.storeId) ?? 0) + 1,
+    const storeCounts = countByStoreId(candidates);
+    if ([...storeCounts.values()].some((count) => count > 1)) {
+      throw new ConflictException(
+        clubAuthError(
+          CLUB_AUTH_ERROR_CODE.RULE_MEMBER_PROFILE_CONFLICT,
+          '部分门店存在同手机号的多条历史会员档案，请联系商家合并后重试',
+        ),
       );
     }
 
-    return candidates
-      .filter((candidate) => countByStoreId.get(candidate.storeId) === 1)
-      .map((candidate) => candidate.id);
+    return candidates.map((candidate) => candidate.id);
   }
 
   /**
    * 认领「同手机号、但未绑定 club 用户」的历史顾客档案。
    *
-   * 背景：早期「邀请码 / 扫码入店」路径 (`ClubStoreAccessService.joinStoreByInviteCode`)
-   * 建档时没有写入 `clubUserId`（现已修复，但存量数据仍是空的）。这些档案只靠
-   * `phone` 与本用户关联，换绑后 `previousPhone` 一改就彻底失联——它们在营销侧永远
-   * 停在旧号，用户下次到店消费还会分裂出第二条顾客档案（余额/积分看起来「清零」）。
+   * 认领条件（四条同时满足）：
+   * 1. `phone = previousPhone`（本用户换号前正在使用的号码）；
+   * 2. `clubUserId IS NULL` 且 `deletedAt IS NULL`；
+   * 3. 该门店本人尚未有已绑定顾客档案；
+   * 4. 该门店同号孤儿顾客档案**恰好一条**。
    *
-   * 认领条件收紧到三条同时成立，避免把他人档案挂到本用户名下：
-   * 1. `phone = previousPhone`（本用户换号前正在使用的号码，含微信占位值）；
-   * 2. `clubUserId IS NULL`（尚未归属任何 club 用户，他人已绑定的不动）；
-   * 3. 该门店本人尚未有已绑定档案（排除 `(storeId, clubUserId)` 唯一约束冲突，
-   *    也避免同一门店出现两条本人档案）。
+   * 第 3、4 条任一不满足时说明存在重复/归属不明的历史档案：不随便挑一条挂到本人
+   * （会连带错拿他人的储值/积分档案），也不留在旧号（后续持旧号者会按 phone 兜底命中），
+   * 直接阻断本次换绑，由商家合并处理后再重试（验证码在事务提交后才清理，可原码重试）。
    *
-   * 这与 `ClubScanOrderingMarketingCustomerService.resolveActiveCustomer` 的
-   * legacy claim 语义一致，只是覆盖面从「扫码点单时」提前到「换绑时」。
-   *
-   * @returns 认领后「本人已有绑定顾客档案」的门店 id（原绑定 + 本事务认领）
+   * @returns 认领后「本人已有绑定顾客档案」的门店 id（原绑定 + 实际认领成功）
    */
   private async claimUnboundCustomers(
     tx: Prisma.TransactionClient,
@@ -315,51 +311,60 @@ export class ClubPhoneRebindProfilesService {
     const boundStoreIds = [
       ...new Set(boundCustomers.map((item) => item.storeId)),
     ];
+    const boundStoreSet = new Set(boundStoreIds);
 
     const unboundCustomers = await tx.marketingCustomer.findMany({
       where: {
         phone: previousPhone,
         clubUserId: null,
         deletedAt: null,
-        ...(boundStoreIds.length > 0
-          ? { storeId: { notIn: boundStoreIds } }
-          : {}),
       },
       select: { id: true, storeId: true },
     });
+
+    const storeCounts = countByStoreId(unboundCustomers);
+    const hasAmbiguousStore = [...storeCounts.entries()].some(
+      ([storeId, count]) => count > 1 || boundStoreSet.has(storeId),
+    );
+    if (hasAmbiguousStore) {
+      throw new ConflictException(
+        clubAuthError(
+          CLUB_AUTH_ERROR_CODE.RULE_CUSTOMER_PROFILE_CONFLICT,
+          '部分门店存在重复或冲突的历史顾客档案，为避免错认资产，请联系商家处理后再换绑',
+        ),
+      );
+    }
 
     if (unboundCustomers.length === 0) {
       return boundStoreIds;
     }
 
-    // 同一门店可能存在多条同号孤儿记录（历史重复导入）：只认领一条，
-    // 其余保持不动，交给人工/迁移脚本处理，避免连锁改写。
-    const firstIdPerStore = new Map<number, number>();
-    for (const customer of unboundCustomers) {
-      if (!firstIdPerStore.has(customer.storeId)) {
-        firstIdPerStore.set(customer.storeId, customer.id);
-      }
-    }
-
-    // 一条 updateMany 覆盖全部门店：原实现在事务内按门店逐条 updateMany，
-    // 事务长度与门店数线性相关，换绑这种多表写链路会把行锁一直持到事务结束。
-    // 仍保留 `clubUserId: null` 前置条件：并发被他人抢先认领的行静默跳过，
-    // 语义与逐条二次确认完全一致。
+    const claimIds = unboundCustomers.map((item) => item.id);
+    // 保留 `clubUserId: null` 前置条件：并发被抢先认领的行不会覆盖到他人名下。
     const result = await tx.marketingCustomer.updateMany({
-      where: { id: { in: [...firstIdPerStore.values()] }, clubUserId: null },
+      where: { id: { in: claimIds }, clubUserId: null },
       data: { clubUserId: userId },
     });
-    const claimedCount = result.count;
 
-    if (claimedCount > 0) {
+    // 全数认领成功直接复用门店集合；只有并发导致部分未命中时才回查真实归属，
+    // 避免把未认领成功的门店混入后续范围与统计。
+    const claimedStoreIds =
+      result.count === claimIds.length
+        ? unboundCustomers.map((item) => item.storeId)
+        : (
+            await tx.marketingCustomer.findMany({
+              where: { id: { in: claimIds }, clubUserId: userId },
+              select: { storeId: true },
+            })
+          ).map((item) => item.storeId);
+
+    if (result.count > 0) {
       this.logger.log(
-        `rebindPhone 认领孤儿顾客档案：user ${userId}，${claimedCount} 条，` +
-          `候选门店 [${[...firstIdPerStore.keys()].join(', ')}]`,
+        `rebindPhone 认领孤儿顾客档案：user ${userId}，${result.count} 条，` +
+          `门店 [${claimedStoreIds.join(', ')}]`,
       );
     }
 
-    // 回传「认领后本人在该门店已有绑定顾客档案」的门店集合（原绑定 + 本事务认领），
-    // 供调用方直接复用，省掉同事务内对 marketing_customers 的第二次同条件扫描。
-    return [...new Set([...boundStoreIds, ...firstIdPerStore.keys()])];
+    return [...new Set([...boundStoreIds, ...claimedStoreIds])];
   }
 }

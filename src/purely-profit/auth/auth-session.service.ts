@@ -3,10 +3,16 @@ import { JwtService } from '@nestjs/jwt';
 import { randomBytes } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { RedisService } from '../../redis/redis.service';
+import { PrismaService } from '../../prisma/prisma.service';
 import { AuthTokenResponseDto } from './dto/auth-token-response.dto';
 import type { JwtPayload } from './strategies/jwt.strategy';
 import type { AccountIdentifiers, SessionCategory } from './auth-account.types';
-import { buildTokenVersionKey, determineTokenAudience } from './auth.utils';
+import {
+  buildClubWechatMemberPhone,
+  buildTokenVersionKey,
+  determineTokenAudience,
+} from './auth.utils';
+import { AuthBanGuardService } from './auth-ban-guard.service';
 import {
   AUTH_SESSION_SET_KEY_PREFIX,
   AUTH_SESSION_SET_TTL_SECONDS,
@@ -39,6 +45,8 @@ export class AuthSessionService {
     private readonly jwtService: JwtService,
     private readonly authRefreshTokenService: AuthRefreshTokenService,
     configService: ConfigService,
+    private readonly prisma: PrismaService,
+    private readonly authBanGuardService: AuthBanGuardService,
   ) {
     // 解析 JWT expiresIn 为秒数，用于返回 expires_in 字段
     this.accessTokenTtlSeconds = this.parseExpiresInToSeconds(
@@ -51,11 +59,12 @@ export class AuthSessionService {
     identifiers: AccountIdentifiers,
     sid?: string,
   ): Promise<AuthTokenResponseDto> {
+    const sessionVersion = await this.getTokenVersionForIssue(userId);
     const payload: JwtPayload = {
       sub: userId,
       phone: identifiers.phone,
       accountScope: identifiers.accountScope,
-      sessionVersion: await this.getTokenVersion(userId),
+      sessionVersion,
       aud: determineTokenAudience(identifiers.accountScope),
       ...(identifiers.staffId != null ? { staffId: identifiers.staffId } : {}),
       ...(sid != null ? { sid } : {}),
@@ -66,6 +75,7 @@ export class AuthSessionService {
       phone: identifiers.phone,
       email: identifiers.email,
       accountScope: identifiers.accountScope,
+      sessionVersion,
       ...(identifiers.staffId != null ? { staffId: identifiers.staffId } : {}),
       ...(sid != null ? { sid } : {}),
     });
@@ -93,6 +103,12 @@ export class AuthSessionService {
     const stored = await this.authRefreshTokenService.consume(rawRefreshToken);
     if (!stored) return null;
 
+    // token version 已被 bump 时，签发时的旧 refresh token 不允许洗出新 token
+    if (stored.sessionVersion !== undefined) {
+      const currentVersion = await this.getTokenVersion(stored.userId);
+      if (stored.sessionVersion < currentVersion) return null;
+    }
+
     // 检查会话是否仍活跃（已被踢下线的会话不允许刷新）
     if (
       stored.sid &&
@@ -101,17 +117,54 @@ export class AuthSessionService {
       return null;
     }
 
+    await this.authBanGuardService.ensureUserNotBanned(stored.userId);
+
+    const identifiers = await this.resolveRefreshIdentifiers(stored);
+    if (!identifiers) return null;
+
     // 签发新的 token pair（保留同一会话的 sid）
-    return this.signToken(
-      stored.userId,
-      {
+    return this.signToken(stored.userId, identifiers, stored.sid);
+  }
+
+  /**
+   * 续期标识解析：club 账号的 phone 以 DB 最新 wechatPhone / openid 为准，
+   * 不用签发 refresh token 时冻结的旧 phone（避免绑定/换号后旧 phone 复活）。
+   */
+  private async resolveRefreshIdentifiers(stored: {
+    userId: number;
+    phone: string;
+    email: string;
+    accountScope?: string;
+    staffId?: number;
+  }): Promise<AccountIdentifiers | null> {
+    const accountScope =
+      stored.accountScope as AccountIdentifiers['accountScope'];
+    if (accountScope !== 'purely_club') {
+      return {
         phone: stored.phone,
         email: stored.email,
-        accountScope: stored.accountScope as AccountIdentifiers['accountScope'],
+        accountScope,
         ...(stored.staffId != null ? { staffId: stored.staffId } : {}),
-      },
-      stored.sid,
-    );
+      };
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: stored.userId },
+      select: { email: true, wechatPhone: true, wechatOpenid: true },
+    });
+    if (!user) return null;
+
+    // 合并后被迁走 openid 与 wechatPhone 的空壳源账号：禁止再续发 token
+    const wechatPhone = user.wechatPhone?.trim() ?? '';
+    if (!wechatPhone && !user.wechatOpenid) return null;
+
+    const phone =
+      wechatPhone || buildClubWechatMemberPhone(user.wechatOpenid ?? '');
+    return {
+      phone,
+      email: user.email || stored.email,
+      accountScope,
+    };
   }
 
   /**
@@ -243,6 +296,20 @@ export class AuthSessionService {
     const rawVersion = await this.redisService.get(
       buildTokenVersionKey(userId),
     );
+    return AuthSessionService.parseTokenVersion(rawVersion);
+  }
+
+  /**
+   * 签发 token 时读取版本并滑动续期 TTL：避免活跃用户的 version key 在 30 天未 bump
+   * 后自然过期归零，导致后续 INCR 回到 1 而放过旧 version=1 的 access_token。
+   * 只放在签发链路，鉴权降级读路径保持纯只读、不额外发写命令。
+   */
+  private async getTokenVersionForIssue(userId: number): Promise<number> {
+    const key = buildTokenVersionKey(userId);
+    const rawVersion = await this.redisService.get(key);
+    if (rawVersion !== null) {
+      await this.redisService.expire(key, TOKEN_VERSION_TTL_SECONDS);
+    }
     return AuthSessionService.parseTokenVersion(rawVersion);
   }
 

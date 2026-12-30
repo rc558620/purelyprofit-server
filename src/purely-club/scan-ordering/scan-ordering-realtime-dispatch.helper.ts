@@ -34,6 +34,7 @@ export interface RealtimeDispatchDeps {
   logger: Logger;
   onNativeOrderEvent: (orderId: number, message: unknown) => void;
   onNativeVoucherOrderEvent: (orderNo: string, message: unknown) => void;
+  onNativeSelfOrderEvent?: (orderNo: string, message: unknown) => void;
 }
 
 interface TargetRoomCollectParams {
@@ -73,6 +74,9 @@ export const dispatchRealtimeMessage = async (
   }
   if (event === 'voucher_order.status_changed' && orderNo) {
     deps.onNativeVoucherOrderEvent(orderNo, { type: event, payload });
+  }
+  if (event === 'self_order.status_changed' && orderNo) {
+    deps.onNativeSelfOrderEvent?.(orderNo, { type: event, payload });
   }
 };
 

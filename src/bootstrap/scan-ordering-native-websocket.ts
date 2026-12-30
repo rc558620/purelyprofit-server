@@ -37,6 +37,8 @@ interface ClientMessage {
     | 'unsubscribe.order'
     | 'subscribe.voucher-order'
     | 'unsubscribe.voucher-order'
+    | 'subscribe.self-order'
+    | 'unsubscribe.self-order'
     | 'subscribe.service-call'
     | 'ping';
   orderId?: number;
@@ -119,6 +121,7 @@ export async function registerScanOrderingNativeWebsocket(
 
       const unsubscribers = new Map<number, () => void>();
       const voucherUnsubscribers = new Map<string, () => void>();
+      const selfOrderUnsubscribers = new Map<string, () => void>();
       let unsubscribeServiceCall: (() => void) | null = null;
       const subscribeOrder = async (orderId: number): Promise<void> => {
         const order = await prisma.scanOrders.findFirst({
@@ -207,6 +210,28 @@ export async function registerScanOrderingNativeWebsocket(
         );
         send(socket, { type: 'subscribed.voucher-order', orderNo });
       };
+      const subscribeSelfOrder = async (orderNo: string): Promise<void> => {
+        // 归属强校验：只能订阅本人未删除的自助订单，防止凭订单号串看他人订单状态
+        const order = await prisma.selfOrder.findFirst({
+          where: { orderNo, clubUserId: userId, deletedAt: null },
+          select: { orderNo: true },
+        });
+        if (!order)
+          return send(socket, {
+            type: 'error',
+            code: 'FORBIDDEN',
+            message: '无权订阅该自助订单',
+          });
+        if (selfOrderUnsubscribers.has(orderNo)) return;
+        selfOrderUnsubscribers.set(
+          orderNo,
+          realtime.subscribeNativeSelfOrder(orderNo, (payload) => {
+            send(socket, payload);
+          }),
+        );
+        send(socket, { type: 'subscribed.self-order', orderNo });
+      };
+
       socket.on('message', (raw: RawData) => {
         void handleMessage(raw);
       });
@@ -242,6 +267,24 @@ export async function registerScanOrderingNativeWebsocket(
           }
           return;
         }
+        if (message.type === 'subscribe.self-order') {
+          if (typeof message.orderNo !== 'string' || !message.orderNo.trim()) {
+            return send(socket, {
+              type: 'error',
+              code: 'BAD_ORDER_NO',
+              message: '自助订单号无效',
+            });
+          }
+          await subscribeSelfOrder(message.orderNo.trim());
+          return;
+        }
+        if (message.type === 'unsubscribe.self-order') {
+          if (message.orderNo) {
+            selfOrderUnsubscribers.get(message.orderNo)?.();
+            selfOrderUnsubscribers.delete(message.orderNo);
+          }
+          return;
+        }
         if (!Number.isInteger(message.orderId) || (message.orderId ?? 0) <= 0) {
           return send(socket, {
             type: 'error',
@@ -262,6 +305,8 @@ export async function registerScanOrderingNativeWebsocket(
         unsubscribers.clear();
         voucherUnsubscribers.forEach((unsubscribe) => unsubscribe());
         voucherUnsubscribers.clear();
+        selfOrderUnsubscribers.forEach((unsubscribe) => unsubscribe());
+        selfOrderUnsubscribers.clear();
         unsubscribeServiceCall?.();
         unsubscribeServiceCall = null;
       };

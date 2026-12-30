@@ -39,7 +39,6 @@ describe('ClubSelfOrderingPaymentReconcileService', () => {
     const where = prisma.selfOrder.findMany.mock.calls[0][0].where;
     expect(where).toEqual(
       expect.objectContaining({
-        status: 'pending_payment',
         paymentStatus: 'unpaid',
         deletedAt: null,
         paymentAttempts: {

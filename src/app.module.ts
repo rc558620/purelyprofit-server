@@ -39,6 +39,7 @@ import { ServiceCallManagementModule } from './purely-profit/operations/service-
 import { DashboardHomeModule } from './purely-profit/dashboard/dashboard-home/dashboard-home.module';
 import { HandoverModule } from './purely-profit/operations/handover/handover.module';
 import { VoucherOrdersModule } from './purely-profit/operations/voucher-orders/voucher-orders.module';
+import { SelfOrderingManageModule } from './purely-profit/operations/self-ordering/self-ordering-manage.module';
 import { NotificationsModule } from './purely-profit/notifications/notifications.module';
 import { CommissionModule } from './purely-profit/operations/commission/commission.module';
 import { PulseSessionModule } from './purely-pulse/session/session.module';
@@ -157,6 +158,7 @@ import { UploadModule } from './shared/upload.module';
     DashboardHomeModule,
     HandoverModule,
     VoucherOrdersModule,
+    SelfOrderingManageModule,
     NotificationsModule,
     BusinessEventsModule,
     ClientErrorsModule,

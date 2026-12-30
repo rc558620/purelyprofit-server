@@ -11,6 +11,7 @@ import { ClubPhoneBindService } from './club-phone-bind.service';
 import { ClubPhoneRebindProfilesService } from './club-phone-rebind-profiles.service';
 import { ClubPhoneRebindService } from './club-phone-rebind.service';
 import { ClubWechatAuthService } from './club-wechat-auth.service';
+import { ClubWechatAccessTokenService } from './club-wechat-access-token.service';
 
 @Module({
   // ClubStoresModule 提供 ClubStoreAccessService：换绑手机号后需要清
@@ -21,6 +22,7 @@ import { ClubWechatAuthService } from './club-wechat-auth.service';
     ClubAuthService,
     ClubAuthQuotaGateService,
     ClubWechatAuthService,
+    ClubWechatAccessTokenService,
     ClubPhoneBindService,
     ClubPhoneRebindProfilesService,
     ClubPhoneRebindService,

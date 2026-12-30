@@ -136,6 +136,7 @@ export class AuthAccountLookupService {
         email: true,
         password: true,
         wechatPhone: true,
+        wechatUnionid: true,
       },
     });
 
@@ -149,7 +150,9 @@ export class AuthAccountLookupService {
     const { wechatPhone, ...userWithoutPhone } = user;
     return {
       ...userWithoutPhone,
-      phone: wechatPhone ?? buildClubWechatMemberPhone(openid),
+      phone: wechatPhone?.trim()
+        ? wechatPhone
+        : buildClubWechatMemberPhone(openid),
       accountScope: 'purely_club',
     };
   }

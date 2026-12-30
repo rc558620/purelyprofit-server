@@ -1,4 +1,7 @@
-import { InternalServerErrorException } from '@nestjs/common';
+import {
+  InternalServerErrorException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import * as QRCode from 'qrcode';
 import {
   decryptSpaceQrToken,
@@ -6,7 +9,10 @@ import {
   resolveSpaceQrTokenKeys,
   type SpaceQrTokenKeyConfig,
 } from '../../../shared/space-qr-token-codec.utils';
-import { buildSpaceQrPayload } from '../scan-qr-payload.utils';
+import {
+  buildSpaceQrPayload,
+  hasUsableScanQrBaseUrl,
+} from '../scan-qr-payload.utils';
 import {
   QR_DOWNLOAD_MARGIN,
   QR_DOWNLOAD_WIDTH,
@@ -43,15 +49,21 @@ export interface SpaceQrCodeCiphertextRow {
 /**
  * 构建二维码内容。
  *
- * 稳定 URL 优先（微信不识别非 http/https 的自定义协议），
- * 未配置 SCAN_QR_BASE_URL 时回退历史 purelyclub:// 格式，旧物料仍可扫。
- * 空载荷说明 token 形态非法：必须拦住，否则会出一张扫不出来的图，
- * 而失效发生在已印刷物料上是不可逆的。
+ * 稳定 URL 优先（微信不识别非 http/https 的自定义协议）。非生产环境未配置
+ * SCAN_QR_BASE_URL 时回退历史 purelyclub:// 格式供联调；生产环境（forbidLegacyFallback=true）
+ * 禁止静默回退——外部微信扫一扫无法唤起小程序，出图印出即报废物料。
+ * 空载荷说明 token 形态非法：必须拦住，否则会出一张扫不出来的图。
  */
 export function buildSpaceQrContent(
   token: string,
   scanQrBaseUrl: string | undefined,
+  forbidLegacyFallback = false,
 ): string {
+  if (forbidLegacyFallback && !hasUsableScanQrBaseUrl(scanQrBaseUrl)) {
+    throw new ServiceUnavailableException(
+      '扫码域名 SCAN_QR_BASE_URL 未配置或非法，已阻止生成外部不可扫的空间码',
+    );
+  }
   const payload = buildSpaceQrPayload(token, { baseUrl: scanQrBaseUrl });
   if (!payload) {
     throw new InternalServerErrorException(

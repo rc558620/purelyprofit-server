@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
 import { CacheInvalidatorService } from '../../redis/invalidator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedisService } from '../../redis/redis.service';
@@ -314,6 +315,76 @@ describe('AuthProfileService', () => {
     expect(accessControlService.getEffectivePermissions).toHaveBeenCalledWith({
       role: 'staff',
       permissions: ['marketing:view'],
+    });
+  });
+
+  it('updateWechatProfile 在字段无变化时不写库也不失效用户缓存', async () => {
+    prismaService.user.findUnique.mockResolvedValueOnce({
+      name: '已有昵称',
+      avatar: 'https://cdn/avatar.png',
+      wechatNickname: '微信昵称',
+      wechatAvatar: 'https://cdn/wx.png',
+      wechatUnionid: 'union-1',
+    });
+
+    await service.updateWechatProfile(9, {
+      nickname: '微信昵称',
+      avatar: 'https://cdn/wx.png',
+      unionid: 'union-1',
+    });
+
+    expect(prismaService.user.update).not.toHaveBeenCalled();
+    expect(redisService.del).not.toHaveBeenCalled();
+  });
+
+  it('updateWechatProfile 在通用昵称头像已填时不覆盖，仅更新变化字段', async () => {
+    prismaService.user.findUnique.mockResolvedValueOnce({
+      name: '手动设置的昵称',
+      avatar: 'https://cdn/custom.png',
+      wechatNickname: '旧微信昵称',
+      wechatAvatar: null,
+      wechatUnionid: 'union-1',
+    });
+    prismaService.user.update.mockResolvedValueOnce(undefined);
+
+    await service.updateWechatProfile(9, {
+      nickname: '新微信昵称',
+      unionid: 'union-1',
+    });
+
+    expect(prismaService.user.update).toHaveBeenCalledWith({
+      where: { id: 9 },
+      data: { wechatNickname: '新微信昵称' },
+    });
+  });
+
+  it('updateWechatProfile 遇到 unionid P2002 冲突时去掉 unionid 降级重试', async () => {
+    prismaService.user.findUnique.mockResolvedValueOnce({
+      name: null,
+      avatar: null,
+      wechatNickname: null,
+      wechatAvatar: null,
+      wechatUnionid: null,
+    });
+    const p2002 = Object.assign(
+      Object.create(Prisma.PrismaClientKnownRequestError.prototype),
+      { code: 'P2002', message: 'wechat_unionid unique' },
+    );
+    prismaService.user.update
+      .mockRejectedValueOnce(p2002)
+      .mockResolvedValueOnce(undefined);
+
+    await expect(
+      service.updateWechatProfile(9, {
+        nickname: '昵称',
+        unionid: 'taken-union',
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(prismaService.user.update).toHaveBeenCalledTimes(2);
+    expect(prismaService.user.update.mock.calls[1][0]).toEqual({
+      where: { id: 9 },
+      data: { wechatNickname: '昵称', name: '昵称' },
     });
   });
 });

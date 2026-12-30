@@ -1,6 +1,7 @@
 import {
   buildScanOrderingTableQrPayload,
   buildSpaceQrPayload,
+  hasUsableScanQrBaseUrl,
   SCAN_QR_SPACE_PATH,
   SCAN_QR_TABLE_PATH,
 } from './scan-qr-payload.utils';
@@ -115,6 +116,25 @@ describe('scan-qr-payload.utils', () => {
 
     it('非法 token 返回空串', () => {
       expect(buildSpaceQrPayload('nope', { baseUrl: BASE_URL })).toBe('');
+    });
+  });
+
+  describe('hasUsableScanQrBaseUrl（生产拦截回退的判据）', () => {
+    it('未配置 / 空串 / 无协议 / 带路径域名均判不可用', () => {
+      expect(hasUsableScanQrBaseUrl(undefined)).toBe(false);
+      expect(hasUsableScanQrBaseUrl('')).toBe(false);
+      expect(hasUsableScanQrBaseUrl('scan.purelyprofit.com')).toBe(false);
+      expect(hasUsableScanQrBaseUrl('https://scan.purelyprofit.com/t')).toBe(
+        false,
+      );
+    });
+
+    it('合法公网 https 域名判可用；localhost 仅在放行私网时可用', () => {
+      expect(hasUsableScanQrBaseUrl(BASE_URL)).toBe(true);
+      expect(hasUsableScanQrBaseUrl('http://localhost:3000', true)).toBe(true);
+      expect(hasUsableScanQrBaseUrl('http://localhost:3000', false)).toBe(
+        false,
+      );
     });
   });
 
