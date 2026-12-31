@@ -43,10 +43,10 @@ export interface PromotionAdapterResult {
     discountAmount: number;
   }>;
   /**
-   * 商品级优惠（分），含会员等级折扣。
-   * 注：扫码点餐菜单的 unitAmountFen 是 basePrice（原价），不含会员折扣，
-   * 因此将 memberDiscountFen 累加到此字段，让落库的行级 payableLineAmount
-   * 与订单级 payableAmount 都自然反映会员折扣，避免 calculateSummary 漏算。
+   * 商品级优惠（分），含实际胜出的会员等级折扣。
+   * 注：扫码点餐传入营销的 unitAmountFen 是菜单行单价（basePrice + 规格加价，原价口径），不含会员折扣，
+   * 因此将实际胜出的 memberDiscountFen 与活动折扣优惠相加到此字段，让落库的行级 payableLineAmount
+   * 与订单应付金额自然反映会员折扣（分摊只按此总额处理，优惠券字段当前为空数组占位）。
    */
   productDiscountAmount: number;
   /** 会员等级折扣（分），单独返回用于营销快照展示。 */

@@ -23,13 +23,23 @@ export interface ClubVoucherOrderBreakdownItem {
 
 /** 团购券订单价格预计算结果 */
 export class ClubVoucherOrderPreviewResponseDto {
-  @ApiProperty({ example: 17850, description: '应付金额（分，原价口径）' })
+  @ApiProperty({
+    example: 17850,
+    description: '原价小计（分）= (originalPrice ?? price) × 数量',
+  })
   originalAmountFen: number;
 
-  @ApiProperty({ example: 5000, description: '优惠金额（分）' })
+  @ApiProperty({
+    example: 5000,
+    description:
+      '总优惠金额（分）= 原价小计 − 实付金额（含原价价差、折扣优惠、满减与积分抵扣）',
+  })
   discountAmountFen: number;
 
-  @ApiProperty({ example: 12850, description: '实付金额（分）' })
+  @ApiProperty({
+    example: 12850,
+    description: '实付金额（分）= 满减后金额 − 积分抵扣金额',
+  })
   paidAmountFen: number;
 
   @ApiProperty({ example: 0, description: '积分抵扣金额（分）' })
@@ -43,7 +53,8 @@ export class ClubVoucherOrderPreviewResponseDto {
 
   @ApiPropertyOptional({
     example: true,
-    description: '余额是否足以支付本单，用于前端展示余额不足提示',
+    description:
+      '余额是否足以支付本单（余额 >= paidAmountFen），用于前端展示余额不足提示',
   })
   balanceEnough?: boolean;
 
@@ -56,28 +67,46 @@ export class ClubVoucherOrderPreviewResponseDto {
 
   @ApiProperty({
     example: 8800,
-    description: '会员价小计（分）= 商品会员价 × 数量',
+    description: '会员售价小计（分）= 商品 product.price × 数量',
   })
   memberAmountFen: number;
 
-  @ApiProperty({ example: 6600, description: '活动折后小计（分，满减前）' })
+  @ApiProperty({
+    example: 6600,
+    description:
+      '满减前小计（分）= 竞争胜出单价（等级折后或活动折后取低）× 数量',
+  })
   afterDiscountAmountFen: number;
 
-  @ApiProperty({ example: 800, description: '整单满减金额（分）' })
+  @ApiProperty({
+    example: 800,
+    description:
+      '整单满减减免金额（分）：满减活动至多一个，满足门槛减一次固定金额',
+  })
   reduceFen: number;
 
-  @ApiProperty({ example: 2200, description: '活动折扣优惠金额（分）' })
+  @ApiProperty({
+    example: 2200,
+    description:
+      '活动理论折扣优惠金额（分）= (product.price − 活动折后单价) × 数量；会员等级折扣胜出时不代表实际扣减',
+  })
   promotionDiscountFen: number;
 
-  @ApiPropertyOptional({ example: 'discount', description: '命中活动类型' })
+  @ApiPropertyOptional({
+    example: 'discount',
+    description: '活动竞争胜者的类型（即使被会员等级折扣覆盖仍返回）',
+  })
   promotionType?: string | null;
 
-  @ApiPropertyOptional({ example: '折扣', description: '命中活动标签' })
+  @ApiPropertyOptional({
+    example: '折扣',
+    description: '活动竞争胜者的标签（即使被会员等级折扣覆盖仍返回）',
+  })
   promotionTag?: string | null;
 
   @ApiPropertyOptional({
     example: 75,
-    description: '命中活动折扣率（0-100 整数）',
+    description: '活动竞争胜者的折扣率（0-100 数值；被覆盖时仍返回活动折扣率）',
   })
   discountRate?: number | null;
 
@@ -167,10 +196,18 @@ export class ClubVoucherOrderItemDto {
   @ApiProperty({ example: 2, description: '到店人数' })
   personCount?: number;
 
-  @ApiProperty({ example: 17850, description: '应付金额（分）' })
+  @ApiProperty({
+    example: 17850,
+    description:
+      '原价小计（分）= (originalPrice ?? price) × 数量（下单时快照）',
+  })
   originalAmountFen: number;
 
-  @ApiProperty({ example: 5000, description: '优惠金额（分）' })
+  @ApiProperty({
+    example: 5000,
+    description:
+      '优惠金额（分）；新订单为原价小计 − 实付金额（含积分抵扣），历史订单可能为旧口径快照',
+  })
   discountAmountFen: number;
 
   @ApiProperty({ example: 12850, description: '实付金额（分）' })

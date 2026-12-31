@@ -115,7 +115,10 @@ describe('Marketing manager write access (e2e)', () => {
   };
   const smsQuoteService = { createQuote: jest.fn() };
   const smsBroadcastService = { broadcast: jest.fn() };
-  const smsRechargeService = { createRechargeOrder: jest.fn() };
+  const smsRechargeService = {
+    createRechargeOrder: jest.fn(),
+    getRechargeOrderStatus: jest.fn().mockResolvedValue({ status: 'paid' }),
+  };
   const smsWalletService = {
     getWallet: jest.fn(),
     getRechargeTiers: jest.fn(),
@@ -133,6 +136,8 @@ describe('Marketing manager write access (e2e)', () => {
 
   /** 新客额度功能开关：本文件默认开启，关闭态用例临时置 false 后恢复 */
   let quotaFeatureEnabled = true;
+  /** 群发短信功能开关：本文件默认开启，关闭态用例临时置 false 后恢复 */
+  let smsFeatureEnabled = true;
 
   /**
    * JwtStrategy 已把「user / tokenVersion / 会话活性 / 封禁」合并进
@@ -197,6 +202,8 @@ describe('Marketing manager write access (e2e)', () => {
               // 新客额度功能开关：默认开启以保留既有权限断言，关闭态用例单独置 false
               if (key === 'newCustomerQuota.enabled')
                 return quotaFeatureEnabled;
+              // 群发短信功能开关：默认开启以保留既有权限断言，关闭态用例单独置 false
+              if (key === 'sms.broadcastEnabled') return smsFeatureEnabled;
               return undefined;
             }),
           },
@@ -515,6 +522,51 @@ describe('Marketing manager write access (e2e)', () => {
       .expect(403);
 
     expect(smsRechargeService.createRechargeOrder).not.toHaveBeenCalled();
+  });
+
+  it('功能下线：群发短信与钱包接口返回 503 且不落到 service，存量支付单查询仍可用', async () => {
+    smsFeatureEnabled = false;
+    try {
+      await request(app.getHttpServer())
+        .post('/marketing/sms/broadcasts')
+        .set('Authorization', `Bearer ${createToken(MANAGER_USER_ID)}`)
+        .send({
+          customerIds: ['12'],
+          content: '老顾客回馈',
+          quoteId: 'qt_1',
+          idempotencyKey: 'idem_disabled',
+        })
+        .expect(503)
+        .expect((res) => {
+          expect(res.body).toMatchObject({ code: 'SMS_BROADCAST_DISABLED' });
+        });
+
+      await request(app.getHttpServer())
+        .get('/marketing/sms/wallet')
+        .set('Authorization', `Bearer ${createToken(MANAGER_USER_ID)}`)
+        .expect(503);
+
+      await request(app.getHttpServer())
+        .get('/marketing/sms/account')
+        .set('Authorization', `Bearer ${createToken(MANAGER_USER_ID)}`)
+        .expect(503);
+
+      expect(smsBroadcastService.broadcast).not.toHaveBeenCalled();
+      expect(smsWalletService.getWallet).not.toHaveBeenCalled();
+
+      // 下线前已发起的充值支付单：状态查询保留可用，不返回 503
+      await request(app.getHttpServer())
+        .get('/marketing/sms/recharge-orders/SM202612311200001234AB')
+        .set('Authorization', `Bearer ${createToken(MANAGER_USER_ID)}`)
+        .expect(200);
+
+      expect(smsRechargeService.getRechargeOrderStatus).toHaveBeenCalledWith(
+        STORE_ID,
+        'SM202612311200001234AB',
+      );
+    } finally {
+      smsFeatureEnabled = true;
+    }
   });
 
   it('收银员无营销权限：营销写接口与坐标接口均 403', async () => {

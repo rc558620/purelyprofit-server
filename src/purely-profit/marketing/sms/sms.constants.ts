@@ -6,6 +6,15 @@
 /** 短信单价兜底值（分/条）。前端 mock 的兜底值同为 5。 */
 export const SMS_UNIT_PRICE_FEN_DEFAULT = 5;
 
+/**
+ * 功能未开放业务码：`sms.broadcastEnabled=false`（功能下线）时，
+ * 商家端与平台端群发短信 / 短信钱包业务接口统一返回该码。
+ */
+export const SMS_BROADCAST_DISABLED_CODE = 'SMS_BROADCAST_DISABLED';
+
+/** 功能未开放提示文案 */
+export const SMS_BROADCAST_DISABLED_MESSAGE = '群发短信功能暂未开放';
+
 /** 余额告警阈值兜底值（分）。前端兜底值同为 500。 */
 export const SMS_WARNING_THRESHOLD_FEN_DEFAULT = 500;
 

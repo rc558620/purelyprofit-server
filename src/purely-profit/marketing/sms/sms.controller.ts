@@ -8,6 +8,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
   ApiCreatedResponse,
@@ -31,6 +32,7 @@ import { SmsBroadcastService } from './sms-broadcast.service';
 import { SmsQuoteService } from './sms-quote.service';
 import { SmsRechargeService } from './sms-recharge.service';
 import { SmsWalletService } from './sms-wallet.service';
+import { buildSmsDisabledException, isSmsBroadcastEnabled } from './sms.utils';
 import {
   CreateSmsBroadcastDto,
   SmsBroadcastListQueryDto,
@@ -58,6 +60,11 @@ import {
  * 收件人列表**复用现有** `GET /api/marketing/customers`
  * （`status` 支持 new/active/dormant/lost，`pageSize` 上限已放开到 200），
  * 这里不新增收件人接口。
+ *
+ * 【功能开关】`sms.broadcastEnabled=false`（默认，功能已下线）时，
+ * 除 `recharge-orders/:orderNo` 外的业务路由统一返回 503「功能未开放」；
+ * `recharge-orders/:orderNo` **保留可用**：它是存量支付单的只读查询，
+ * 下线瞬间前端可能仍在轮询，不能把已付款的单变成查不到。
  */
 @ApiTags('营销中心')
 @ApiBearerAuth()
@@ -74,7 +81,15 @@ export class SmsController {
     private readonly rechargeService: SmsRechargeService,
     private readonly walletService: SmsWalletService,
     private readonly broadcastQueryService: SmsBroadcastQueryService,
+    private readonly configService: ConfigService,
   ) {}
+
+  /** 功能未开放时抛 503；`getRechargeOrderStatus` 刻意不调它（存量支付单查询） */
+  private assertFeatureEnabled(): void {
+    if (!isSmsBroadcastEnabled(this.configService)) {
+      throw buildSmsDisabledException();
+    }
+  }
 
   @Get('account')
   @RequirePermissions('marketing:view')
@@ -83,6 +98,7 @@ export class SmsController {
   async getAccount(
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<SmsAccountResponseDto> {
+    this.assertFeatureEnabled();
     const storeId = await this.resolveStoreId(user);
     const wallet = await this.walletService.getWallet(storeId);
     return {
@@ -103,6 +119,7 @@ export class SmsController {
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateSmsQuoteDto,
   ): Promise<SmsQuoteResponseDto> {
+    this.assertFeatureEnabled();
     const storeId = await this.resolveStoreId(user);
     return this.quoteService.createQuote(storeId, dto);
   }
@@ -119,6 +136,7 @@ export class SmsController {
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateSmsBroadcastDto,
   ): Promise<SmsBroadcastResponseDto> {
+    this.assertFeatureEnabled();
     const storeId = await this.resolveStoreId(user);
     // 操作人优先记员工身份（子账号/员工登录），没有则退回账号 ID
     const operatorStaffId = user.currentMembership?.staffId ?? user.id;
@@ -140,6 +158,7 @@ export class SmsController {
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: CreateSmsRechargeOrderDto,
   ): Promise<SmsRechargeOrderResponseDto> {
+    this.assertFeatureEnabled();
     const storeId = await this.resolveStoreId(user);
     return this.rechargeService.createRechargeOrder(storeId, dto.amountFen);
   }
@@ -155,6 +174,7 @@ export class SmsController {
     @CurrentUser() user: AuthenticatedUser,
     @Param('orderNo') orderNo: string,
   ): Promise<SmsRechargeOrderStatusDto> {
+    // 存量支付单只读状态查询：功能下线期保留可用，供下线前的在途支付收尾
     const storeId = await this.resolveStoreId(user);
     return this.rechargeService.getRechargeOrderStatus(storeId, orderNo);
   }
@@ -166,6 +186,7 @@ export class SmsController {
   async getWallet(
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<SmsWalletResponseDto> {
+    this.assertFeatureEnabled();
     const storeId = await this.resolveStoreId(user);
     return this.walletService.getWallet(storeId);
   }
@@ -178,6 +199,7 @@ export class SmsController {
   })
   @ApiOkResponse({ type: SmsRechargeTiersResponseDto })
   getRechargeTiers(): SmsRechargeTiersResponseDto {
+    this.assertFeatureEnabled();
     return this.walletService.getRechargeTiers();
   }
 
@@ -192,6 +214,7 @@ export class SmsController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: SmsWalletLogsQueryDto,
   ): Promise<SmsWalletLogsResponseDto> {
+    this.assertFeatureEnabled();
     const storeId = await this.resolveStoreId(user);
     return this.walletService.listWalletLogs(storeId, query);
   }
@@ -208,6 +231,7 @@ export class SmsController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: SmsBroadcastListQueryDto,
   ): Promise<SmsBroadcastTaskListResponseDto> {
+    this.assertFeatureEnabled();
     const storeId = await this.resolveStoreId(user);
     return this.broadcastQueryService.listBroadcasts(storeId, query);
   }
@@ -220,6 +244,7 @@ export class SmsController {
     @CurrentUser() user: AuthenticatedUser,
     @Param('broadcastId') broadcastId: string,
   ): Promise<SmsBroadcastTaskDetailDto> {
+    this.assertFeatureEnabled();
     const storeId = await this.resolveStoreId(user);
     return this.broadcastQueryService.getBroadcastDetail(storeId, broadcastId);
   }
@@ -236,6 +261,7 @@ export class SmsController {
     @Param('broadcastId') broadcastId: string,
     @Query() query: SmsBroadcastRecipientsQueryDto,
   ): Promise<SmsBroadcastRecipientsResponseDto> {
+    this.assertFeatureEnabled();
     const storeId = await this.resolveStoreId(user);
     return this.broadcastQueryService.listRecipients(
       storeId,

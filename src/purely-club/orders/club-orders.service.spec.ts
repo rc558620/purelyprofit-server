@@ -82,6 +82,7 @@ describe('ClubOrdersService', () => {
 
   const clubMemberProfileService = {
     getSnapshotByStoreAndPhone: jest.fn(),
+    getSnapshotByStoreIdentity: jest.fn(),
   };
 
   const clubMemberLevelsService = {
@@ -285,6 +286,7 @@ describe('ClubOrdersService', () => {
     clubPromotionRepository.loadActivePromotions.mockResolvedValue([]);
     // 默认无会员折扣
     clubMemberProfileService.getSnapshotByStoreAndPhone.mockResolvedValue(null);
+    clubMemberProfileService.getSnapshotByStoreIdentity.mockResolvedValue(null);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -1174,6 +1176,128 @@ describe('ClubOrdersService', () => {
     expect(clubOrderDraftsService.markPaid).toHaveBeenCalledWith(draft, {
       paymentConfirmationSource: 'manual_confirm_paid',
     });
+  });
+
+  it('createServiceOrder 等级折扣胜出时按等级折后价参与满减建单（与预览规则同源）', async () => {
+    clubMemberProfileService.getSnapshotByStoreIdentity.mockResolvedValue({
+      customerId: 36,
+      storeId: 11,
+      level: 'gold',
+      totalConsume: 100000,
+    } as never);
+    clubMemberLevelsService.resolveCurrentLevelConfig.mockResolvedValue({
+      level: 'gold',
+      discountRate: 0.8,
+    } as never);
+    clubPromotionRepository.loadActivePromotions.mockResolvedValue([
+      {
+        id: 101,
+        name: '满200减30',
+        type: 'reduce',
+        params: { threshold: 20000, reduceAmount: 3000 },
+      },
+    ]);
+    prismaService.marketingConsumption.findFirst.mockResolvedValue({ id: 901 });
+    prismaService.marketingCustomer.findFirst.mockResolvedValue({ id: 36 });
+    prismaService.marketingProduct.findFirst.mockResolvedValue({
+      id: 18,
+      name: '黄金焕肤疗程',
+      price: 49900,
+      originalPrice: 68800,
+      image: null,
+      stock: 5,
+    });
+
+    await service.createServiceOrder(currentContext, {
+      storeId: 11,
+      productId: 18,
+      usePoints: false,
+    });
+
+    // 等级折后单价 round(49900×0.8)=39920，整单满减前总额 39920≥20000 减 3000 → 36920
+    expect(clubOrderDraftsService.createDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amountFen: 36920,
+        metadata: expect.objectContaining({
+          memberBaselineFen: 49900,
+          memberWins: true,
+        }),
+      }),
+    );
+  });
+
+  it('confirmOrderPaid 活动核销统计只累计折扣自身优惠、不混入整单满减金额', async () => {
+    const baseDraft = createServiceDraft();
+    const draft = {
+      ...baseDraft,
+      metadata: {
+        ...baseDraft.metadata,
+        promotionId: 88,
+        promotionDiscountAmountFen: 500,
+        quantity: 2,
+        discountAmountFen: 3800, // 含 2800 满减的旧混合口径，不再计入折扣活动
+        totalReduceFen: 2800,
+      },
+    };
+    clubOrderDraftsService.getDraft.mockResolvedValue(draft);
+    prismaService.marketingCustomer.findFirst.mockResolvedValueOnce({
+      id: 36,
+      balance: 100000,
+      totalSpent: 52000,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValueOnce({
+      id: 18,
+      stock: 20,
+    });
+    clubOrderDraftsService.markPaid.mockResolvedValue({
+      ...draft,
+      status: 'paid',
+      paidAtMs: Date.now(),
+    });
+
+    await service.confirmOrderPaid(currentContext, 'SV123');
+
+    // totalDiscount 只累加活动自身优惠 500×2 = 1000，不含满减 2800
+    expect(prismaService.marketingPromotion.updateMany).toHaveBeenCalledWith({
+      where: { id: 88, storeId: 11 },
+      data: {
+        usageCount: { increment: 1 },
+        totalDiscount: { increment: 1000 },
+      },
+    });
+  });
+
+  it('confirmOrderPaid 会员等级折扣胜出（活动被覆盖）时不给折扣活动记核销统计', async () => {
+    const baseDraft = createServiceDraft();
+    const draft = {
+      ...baseDraft,
+      metadata: {
+        ...baseDraft.metadata,
+        promotionId: 88,
+        promotionDiscountAmountFen: 500,
+        quantity: 1,
+        memberWins: true,
+      },
+    };
+    clubOrderDraftsService.getDraft.mockResolvedValue(draft);
+    prismaService.marketingCustomer.findFirst.mockResolvedValueOnce({
+      id: 36,
+      balance: 100000,
+      totalSpent: 52000,
+    });
+    prismaService.marketingProduct.findFirst.mockResolvedValueOnce({
+      id: 18,
+      stock: 20,
+    });
+    clubOrderDraftsService.markPaid.mockResolvedValue({
+      ...draft,
+      status: 'paid',
+      paidAtMs: Date.now(),
+    });
+
+    await service.confirmOrderPaid(currentContext, 'SV123');
+
+    expect(prismaService.marketingPromotion.updateMany).not.toHaveBeenCalled();
   });
 
   it('confirmOrderPaid 命中首单优惠时写入活动关联并回写统计', async () => {

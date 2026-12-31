@@ -45,48 +45,46 @@ export interface ClubPricingSharedContext {
 }
 
 export interface ClubServicePricingResolution {
-  /** 最终应付金额（分）= 竞争胜出价 - 满减 */
+  /** 本函数返回的应付单价（分）= 活动折后单价 − 单件满减（skipReduce=true 时满减为 0，即活动折后单价） */
   amountFen: number;
   /**
-   * 会员基准价 = product.price（分）
-   *
-   * product.price 本身就是会员价（admin 设定），不需要再施加会员等级折扣。
-   * 活动折扣直接基于此价格计算，与会员价竞争（取力度最大的一个）。
+   * 折扣基准单价（分）= 入参 amountFen（服务/团购券链路为 product.price 会员售价，扫码点餐为菜单行单价）。
+   * 本函数不乘 memberDiscountRate；等级折扣竞争由上层调用方自行比较。
    */
   memberBaselineFen: number;
-  /** 总优惠金额 = product.price - 最终价（分），含活动折扣 + 满减 */
+  /** 本函数优惠金额（分）= 入参基准单价 − 结果 amountFen（单件口径，skipReduce=true 时仅为活动折扣优惠） */
   discountAmountFen: number;
-  /** 命中的活动 ID（多个活动中优惠力度最大的一个） */
+  /** 活动折扣竞争胜出的活动 ID（力度最大的一个活动；不代表上层等级折扣竞争结果） */
   promotionId: number | null;
-  /** 命中的活动类型 */
+  /** 活动折扣竞争胜出的活动类型 */
   promotionType: ClubServicePromotionType | null;
   /**
-   * 命中活动的折扣率（0-100 整数，如 79 表示 7.9折）
+   * 活动折扣竞争胜者的折扣率（0-100 数值，可含 1 位小数，如 79 表示 7.9 折）
    *
-   * 注意：此值为整数百分比，与 memberDiscountRate（0-1 小数）格式不同。
-   * 传入 formatDiscountRateLabel 前必须先除以 100。
+   * 注意：与 memberDiscountRate（0-1 小数）格式不同，传入展示格式化前需除以 100。
    */
   discountRate: number | null;
   /** 活动标签（如 "限时 7 折"） */
   promotionTag: string | null;
   /**
-   * 活动折扣单独贡献的优惠金额（分）
-   *
-   * 计算公式：product.price - 活动折后价
-   * 例：会员价 ¥333，活动 7.9折，活动价 = 33300 × 0.79 = 26307，
-   *     则 promotionDiscountAmountFen = 33300 - 26307 = 6993 (¥69.93)
+   * 活动折扣理论优惠金额（单件，分）= 基准单价 − 活动折后单价。
+   * 未做等级折扣竞争；上层若等级折扣胜出，此值仅作划线展示，不代表实际扣减。
    */
   promotionDiscountAmountFen: number;
-  /** 总满减减免金额（分），skipReduce=true 时为 0 */
+  /** 本函数计算的单件满减减免金额（分），skipReduce=true 时为 0 */
   totalReduceFen: number;
   /**
-   * 满减前的应付金额（分）= 活动折后价（即 afterDiscountFen）
+   * 满减前单价（分）= 活动折后单价（未命中活动则为基准单价）。
    *
-   * 供调用方（如 preview）基于订单总额重新计算满减。
-   * preview 会先乘以数量得到 beforeReduceTotalFen，
-   * 再用 resolveOrderReduceFen 基于总额判断满减门槛。
+   * 供上层调用方（预览/团购券/建单/扫码点餐）做等级折扣竞争后，
+   * 乘以数量得到订单满减前总额，再调 resolveOrderReduceDetail 计算整单满减。
    */
   amountFenBeforeReduce: number;
+  /**
+   * 会员等级折扣是否在竞争取低中胜出（由上层做等级竞争的调用方回填，纯内部字段）：
+   * true 时活动折扣未实际扣减（展示行划线），活动统计不应记为活动生效。
+   */
+  memberWins?: boolean;
 }
 
 @Injectable()
@@ -175,19 +173,23 @@ export class ClubOrderPromotionsService {
   }
 
   /**
-   * 解析服务商品定价（活动折扣竞争 + 满减）
+   * 活动折扣竞争与单件满减计算（不含会员等级折扣率竞争）
    *
    * 计算流水线：
-   *   product.price（会员价） → [活动折扣竞争] → 胜出价 → [满减] → 最终价
+   *   基准单价 amountFen → [活动折扣竞争取最低单价] → 活动折后单价 → [单件满减] → 本函数应付单价
    *
-   * 竞争模型（非叠加模型）：
-   *   - product.price 本身就是会员价，不再施加会员等级折扣
-   *   - 活动折扣直接基于 product.price 计算
-   *   - 会员价与活动价取力度最大的一个（amountFen 最低者胜出）
-   *   - 多个活动折扣中取 amountFen 最低的一个（优惠力度最大）
-   *   - 满减在竞争胜出价基础上叠加
+   * 规则说明：
+   *   - 活动折扣（discount / discount_day / first_order_discount）均基于 amountFen 计算，
+   *     彼此互斥只取一个折后价最低者（须严格低于基准价），不做折上折；
+   *     首单折扣仅在顾客本店无消费流水（hasConsumption=false）时参与。
+   *     （上游写库保证同店同类型 enabled=true 活动至多一条，故折扣候选至多这三类各一个。）
+   *   - 本函数不读取也不乘以 memberDiscountRate：是否让等级折后单价参与竞争由上层决定——
+   *     服务预览/建单/团购券/商品卡片/扫码点餐均在上层与活动折后单价取低。
+   *   - 单件满减（仅 skipReduce=false 时）：满减活动业务上至多一个（同店 reduce 启用唯一），
+   *     按「活动折后单价」判门槛，满足则减固定 reduceAmount 一次、不随数量翻倍；
+   *     预览与下单均传 skipReduce=true，改由订单级 resolveOrderReduceDetail 计算。
    *
-   * @param amountFen 商品单价（分），即 context.product.price（已是会员价）
+   * @param amountFen 折扣基准单价（分）：服务/团购券传 product.price（会员售价），扫码点餐传菜单行单价（basePrice+规格加价）
    * @param options.skipReduce true 时跳过满减计算，由调用方基于订单总额重新计算
    * @param options.context 预加载的定价上下文；缺省时自行加载（单行调用方无需感知）
    */
@@ -204,21 +206,13 @@ export class ClubOrderPromotionsService {
       options?.context ??
       (await this.preloadPricingContext(storeId, customerId));
 
-    // 1. 会员基准价 = product.price（已是会员价，不再施加会员等级折扣）
-    //
-    // ══════════════════════════════════════════════════════════════
-    // ⚠️ 禁止在此处调用 applyMemberDiscount(amountFen, memberDiscountRate)！
-    //
-    // product.price 是 admin 设定的会员价，已经包含了会员折扣。
-    // 如果再 × memberDiscountRate 会造成双重折扣（折上折）。
-    // 例：product.price=333，memberDiscountRate=0.91，
-    //     错误做法：333 × 0.91 = 303（双重折扣，不对）
-    //     正确做法：baselineAmountFen = 333（直接用）
-    // ══════════════════════════════════════════════════════════════
+    // 1. 折扣基准价 = 入参 amountFen。
+    //    此处不乘 memberDiscountRate：活动折扣必须统一基于该基准价计算，若先乘等级折扣率，
+    //    活动折扣就会叠在等级折后价上形成折上折；等级折扣由上层另行算等级折后价后取低竞争。
     const baselineAmountFen = amountFen;
 
-    // 2. 活动折扣竞争：直接基于 product.price 计算，取力度最大的活动
-    //    活动折扣与会员价竞争（取 amountFen 最低者），不做折上折
+    // 2. 活动折扣竞争：候选活动（同类型启用唯一，至多三类各一个）均基于基准单价计算，
+    //    只取折后单价最低的一个（互斥，不折上折）
     let bestDiscount: ClubPricingCandidate | null = null;
 
     for (const promotion of promotions) {
@@ -239,24 +233,22 @@ export class ClubOrderPromotionsService {
     const chosenDiscount = bestDiscount as ClubPricingCandidate | null;
     const afterDiscountFen = chosenDiscount?.amountFen ?? baselineAmountFen;
 
-    // 3. 满减叠加：所有满足门槛的满减活动均可叠加
-    //    满减门槛基于原价（amountFen）判断，与产品列表展示逻辑一致
-    //    skipReduce=true 时跳过，由调用方（如 preview）基于订单总额重新计算
+    // 3. 单件满减（skipReduce=false 时）：门槛基于活动折后单价 afterDiscountFen 判断；
+    //    满减活动同店启用唯一，正常只有 0 或 1 条 reduce，满足门槛即减一次固定金额。
+    //    skipReduce=true 时跳过，由调用方基于订单满减前总额调 resolveOrderReduceDetail 重算。
     let totalReduceFen = 0;
     if (!options?.skipReduce) {
       for (const promotion of promotions) {
         if (promotion.type !== 'reduce') continue;
         const reduceConfig = resolveReduceConfig(promotion.params);
-        // BUG-5 修复：满减门槛统一基于折扣后价（afterDiscountFen）判断，
-        // 与产品详情 resolvePricing 保持一致
         if (!reduceConfig || afterDiscountFen < reduceConfig.thresholdFen)
           continue;
         totalReduceFen += reduceConfig.reduceAmountFen;
       }
     }
 
-    // 4. 最终价 = 折扣后价 - 满减总额
-    //    skipReduce 时 amountFenBeforeReduce 保留折扣后价，供调用方做订单级满减
+    // 4. 本函数应付单价 = 活动折后单价 − 单件满减（不为负）；
+    //    amountFenBeforeReduce 始终保留活动折后单价，供上层做等级竞争与订单级满减
     const finalAmountFen = Math.max(afterDiscountFen - totalReduceFen, 0);
     const amountFenBeforeReduce = afterDiscountFen;
 
@@ -276,14 +268,16 @@ export class ClubOrderPromotionsService {
   }
 
   /**
-   * 基于订单总金额计算满减优惠（单次生效，不叠加）
+   * 基于订单满减前总额计算满减减免金额（分）
    *
-   * 满减规则：
-   *   - 门槛基于订单总额（折扣后单价 × 数量）判断，而非单价
-   *   - 每个满减活动最多生效一次，不随购买数量叠加
-   *   - 示例：满 50 减 9，订单总额 ¥200 也只减 ¥9，不是 ¥9 × 4 = ¥36
+   * 满减规则（业务上一个门店只有一个满减活动）：
+   *   - 同店同类型启用唯一：MarketingPromotionsService 在事务 + 门店 advisory lock 下保证
+   *     enabled=true 的 reduce 至多一条，故业务上最多只有一个满减活动参与。
+   *   - 门槛基于订单满减前总额（竞争胜出单价 × 数量之和）判断，而非单件价格。
+   *   - 满足门槛就减一次固定 reduceAmount，不按购买数量重复减（满 50 减 8，总额 ¥200 也只减 ¥8）。
+   *   - 代码以循环遍历活动列表实现；若极端脏数据绕过写库约束存在多条启用 reduce，循环会将达标的都计入。
    *
-   * @param orderTotalFen 订单总额（分）= 折扣后单价 × 数量
+   * @param orderTotalFen 订单满减前总额（分）= 竞争胜出单价 × 数量
    * @param promotions 调用方预加载的活动快照；传入后复用，避免同请求重复加载
    */
   async resolveOrderReduceFen(
@@ -300,9 +294,10 @@ export class ClubOrderPromotionsService {
   }
 
   /**
-   * 基于订单总金额计算满减优惠明细（含门槛规则，用于生成“满xxx减xxx”展示标签）
+   * 基于订单满减前总额计算满减优惠明细（含门槛规则，用于生成“满xxx减xxx”展示标签）
+   * 口径同 resolveOrderReduceFen：满减活动同店启用唯一，正常 reduceRules 只有 0 或 1 条规则。
    *
-   * @param orderTotalFen 订单总额（分）= 折扣后单价 × 数量
+   * @param orderTotalFen 订单满减前总额（分）= 竞争胜出单价 × 数量之和
    * @param promotions 已加载的活动列表；缺省时自行加载（复用调用方上下文可省一次 Redis GET）
    */
   async resolveOrderReduceDetail(

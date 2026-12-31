@@ -24,6 +24,8 @@ export const SERVICE_ORDER_IDEMPOTENCY_SCOPE = 'club:service-order:create';
 export interface ClubServiceOrderAmounts {
   pricing: ClubServicePricingResolution;
   quantity: number;
+  /** 满减前应付总额（分）= 竞争胜出单价 × 数量（与预览同源） */
+  beforeReduceTotalFen: number;
   orderReduceFen: number;
   pointsDeductFen: number;
   pointsUsed: number;
@@ -155,9 +157,11 @@ async function persistServiceOrderDraft(
       pricing: {
         ...amounts.pricing,
         totalReduceFen: amounts.orderReduceFen,
-        // 订单总优惠 = 单件活动优惠 × 数量 + 整单满减（单次），保证与原价、应付勾稽
+        // 元数据优惠口径 = (会员售价 product.price − 竞争胜出单价) × 数量 + 整单满减金额；
+        // 不含 originalPrice 价差与积分抵扣，不等于「原价小计 − 实付金额」。
         discountAmountFen:
-          amounts.pricing.discountAmountFen * amounts.quantity +
+          context.product.price * amounts.quantity -
+          amounts.beforeReduceTotalFen +
           amounts.orderReduceFen,
       },
       pointsDeductFen: amounts.pointsDeductFen,

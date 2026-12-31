@@ -414,7 +414,16 @@ export class ClubOrderSettlementService extends ClubPaymentSettlementTemplate<
     tx: Prisma.TransactionClient,
     draft: ClubOrderDraftPayload<ClubServiceOrderMetadata, 'service'>,
   ): Promise<void> {
-    if (!draft.metadata.promotionId) {
+    if (!draft.metadata.promotionId || draft.metadata.memberWins) {
+      return;
+    }
+
+    // 只累计折扣活动自身实际产生的优惠（单件活动优惠 × 数量），不混入整单满减金额；
+    // 会员等级折扣胜出（memberWins）时活动未实际生效，已在上方拦截。
+    const activityDiscountTotalFen =
+      draft.metadata.promotionDiscountAmountFen *
+      (draft.metadata.quantity ?? 1);
+    if (activityDiscountTotalFen <= 0) {
       return;
     }
 
@@ -425,7 +434,7 @@ export class ClubOrderSettlementService extends ClubPaymentSettlementTemplate<
       },
       data: {
         usageCount: { increment: 1 },
-        totalDiscount: { increment: draft.metadata.discountAmountFen },
+        totalDiscount: { increment: activityDiscountTotalFen },
       },
     });
   }

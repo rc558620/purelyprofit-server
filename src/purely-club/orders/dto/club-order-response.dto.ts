@@ -119,14 +119,16 @@ export class ClubOrderBreakdownItemDto {
 
   @ApiProperty({
     example: false,
-    description: '是否为扣减项（展示为负数/绿色）',
+    description:
+      '扣减样式标识（前端据此渲染折扣颜色）；注意划线活动行也可能为 true，禁止据此求和推导金额',
   })
   @IsBoolean({ message: '扣减标识必须是布尔值' })
   isDeduction: boolean;
 
   @ApiProperty({
     example: false,
-    description: '是否为划线项（被更优折扣覆盖）',
+    description:
+      '是否为划线展示项（true 表示该行仅作对比展示、未实际参与扣减）',
   })
   @IsBoolean({ message: '划线标识必须是布尔值' })
   isStrikethrough: boolean;
@@ -134,27 +136,37 @@ export class ClubOrderBreakdownItemDto {
 
 /** 服务购买单价格预览响应 */
 export class ClubServiceOrderPreviewResponseDto {
-  @ApiProperty({ example: 688, description: '服务原价，单位元' })
+  @ApiProperty({
+    example: 688,
+    description:
+      '原价小计（(originalPrice ?? price) × 数量），单位元；仅用于展示与计算总节省',
+  })
   originalPrice: number;
 
   @ApiProperty({
     example: 619.2,
-    description: '会员基准价（原价 × 等级折扣率），单位元',
+    description: '会员售价小计（product.price × 数量，未乘等级折扣率），单位元',
   })
   memberBaselinePrice: number;
 
   @ApiProperty({
     example: 516,
-    description: '折扣后价格（叠加折扣活动后），单位元',
+    description:
+      '满减前应付小计（竞争胜出单价 × 数量：等级折后单价与活动折后单价取更低者），单位元',
   })
   afterDiscountPrice: number;
 
-  @ApiProperty({ example: 50, description: '满减减免金额，单位元' })
+  @ApiProperty({
+    example: 50,
+    description:
+      '订单满减减免金额，单位元（满减活动至多一个，满足门槛减一次、不按数量翻倍）',
+  })
   reduceAmount: number;
 
   @ApiProperty({
     example: 466,
-    description: '最终价格（折扣后 - 满减），单位元；不含积分抵扣',
+    description:
+      '最终价格（满减前应付小计 − 满减减免合计），单位元；不含积分抵扣',
   })
   finalPrice: number;
 
@@ -174,7 +186,8 @@ export class ClubServiceOrderPreviewResponseDto {
 
   @ApiPropertyOptional({
     example: 100,
-    description: '积分抵扣金额，单位元；0 表示未使用积分',
+    description:
+      '按入参 usePoints 计算的积分抵扣金额，单位元；未开启或抵扣为 0 时为 0',
   })
   pointsDeductionAmount: number;
 
@@ -186,13 +199,15 @@ export class ClubServiceOrderPreviewResponseDto {
 
   @ApiPropertyOptional({
     example: 366,
-    description: '积分抵扣后实付金额，单位元',
+    description:
+      '积分抵扣后实付金额（finalPrice − pointsDeductionAmount，最低 0），单位元',
   })
   afterPointsPrice: number;
 
   @ApiPropertyOptional({
     example: '18',
-    description: '命中的活动 ID；未命中优惠时为空',
+    description:
+      '活动竞争胜出的活动 ID；即使被会员等级折扣覆盖（memberWins）也仍返回该活动 ID，未命中活动时为 null',
   })
   @IsOptional()
   @IsString({ message: 'promotionId 必须是字符串' })
@@ -200,7 +215,8 @@ export class ClubServiceOrderPreviewResponseDto {
 
   @ApiPropertyOptional({
     example: 'first_order_discount',
-    description: '命中的活动类型',
+    description:
+      '活动竞争胜出的类型（discount / discount_day / first_order_discount）；被覆盖时仍返回',
   })
   @IsOptional()
   @IsString({ message: 'promotionType 必须是字符串' })
@@ -208,20 +224,26 @@ export class ClubServiceOrderPreviewResponseDto {
 
   @ApiPropertyOptional({
     example: 75,
-    description: '命中的折扣率；75 表示 7.5 折',
+    description:
+      '活动竞争胜出的折扣率（0-100 数值）；75 表示 7.5 折，被覆盖时仍返回活动折扣率',
   })
   @IsOptional()
   discountRate: number | null;
 
   @ApiPropertyOptional({
     example: '首单 7.5 折',
-    description: '活动标签',
+    description:
+      '活动竞争胜出的标签；被会员等级折扣覆盖时仍返回（活动是否实际生效以 breakdown 划线为准）',
   })
   @IsOptional()
   @IsString({ message: 'promotionTag 必须是字符串' })
   promotionTag: string | null;
 
-  @ApiProperty({ example: 1, description: '购买数量；所有金额已按此倍数计算' })
+  @ApiProperty({
+    example: 1,
+    description:
+      '购买数量；原价/会员售价/满减前小计已乘此数量（满减与积分抵扣为整单口径，不按倍数放大）',
+  })
   quantity: number;
 
   @ApiProperty({
@@ -246,7 +268,7 @@ export class ClubServiceOrderPreviewResponseDto {
   breakdownItems: ClubOrderBreakdownItemDto[];
 }
 
-/** 服务购买单响应 */
+/** 服务购买单响应（建单/支付状态查询；建单与预览一致做等级折扣与活动折扣取低竞争） */
 export class ClubServiceOrderResponseDto extends ClubOrderStatusResponseDto {
   @ApiProperty({ example: '18', description: '服务商品 ID' })
   @IsString({ message: 'productId 必须是字符串' })
@@ -256,18 +278,23 @@ export class ClubServiceOrderResponseDto extends ClubOrderStatusResponseDto {
   @IsString({ message: 'productName 必须是字符串' })
   productName: string;
 
-  @ApiProperty({ example: 688, description: '服务原价，单位元' })
+  @ApiProperty({
+    example: 688,
+    description: '单件服务原价快照（originalPrice ?? price，未乘数量），单位元',
+  })
   originalAmount: number;
 
   @ApiProperty({
     example: 189,
-    description: '本次优惠金额，单位元；未命中优惠时返回 0',
+    description:
+      '元数据优惠金额（(会员售价 − 胜出单价) × 数量 + 整单满减），单位元；不含积分抵扣与原价价差，不等于「原价 − 实付」',
   })
   discountAmount: number;
 
   @ApiPropertyOptional({
     example: '18',
-    description: '命中的活动 ID；未命中优惠时为空',
+    description:
+      '活动竞争胜出的活动 ID（建单只做活动竞争）；未命中活动时为 null',
   })
   @IsOptional()
   @IsString({ message: 'promotionId 必须是字符串' })
@@ -275,7 +302,7 @@ export class ClubServiceOrderResponseDto extends ClubOrderStatusResponseDto {
 
   @ApiPropertyOptional({
     example: 'first_order_discount',
-    description: '命中的活动类型；未命中优惠时为空',
+    description: '活动竞争胜出的类型；未命中活动时为 null',
   })
   @IsOptional()
   @IsString({ message: 'promotionType 必须是字符串' })
@@ -283,14 +310,15 @@ export class ClubServiceOrderResponseDto extends ClubOrderStatusResponseDto {
 
   @ApiPropertyOptional({
     example: 75,
-    description: '命中的折扣率；75 表示 7.5 折，未命中优惠时为空',
+    description:
+      '活动竞争胜出的折扣率（0-100 数值）；75 表示 7.5 折，未命中活动时为 null',
   })
   @IsOptional()
   discountRate: number | null;
 
   @ApiPropertyOptional({
     example: '首单 7.5 折',
-    description: '命中的活动标签；未命中优惠时为空',
+    description: '活动竞争胜出的标签；未命中活动时为 null',
   })
   @IsOptional()
   @IsString({ message: 'promotionTag 必须是字符串' })

@@ -1,8 +1,11 @@
 import { randomBytes } from 'node:crypto';
+import { ServiceUnavailableException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { Money } from '../../../shared/money.utils';
 import { normalizePhone } from '../marketing.utils';
 import {
+  SMS_BROADCAST_DISABLED_CODE,
+  SMS_BROADCAST_DISABLED_MESSAGE,
   SMS_ORDER_NO_PATTERN,
   SMS_ORDER_NO_PREFIX,
   SMS_RECHARGE_TIERS_FEN_DEFAULT,
@@ -41,6 +44,20 @@ export function resolveSmsUnitPriceFen(configService: ConfigService): number {
     SMS_UNIT_PRICE_FEN_DEFAULT,
   );
 }
+
+/** 群发短信与短信钱包总开关是否开启（严格 true 才开启，缺省即关闭） */
+export const isSmsBroadcastEnabled = (configService: ConfigService): boolean =>
+  configService.get<boolean>('sms.broadcastEnabled') === true;
+
+/**
+ * 功能未开放：群发短信下线期业务接口统一抛 503 + SMS_BROADCAST_DISABLED。
+ * 仅用于业务读写接口；存量充值支付回调、在途支付单状态查询与补偿退费链路不得调用。
+ */
+export const buildSmsDisabledException = (): ServiceUnavailableException =>
+  new ServiceUnavailableException({
+    message: SMS_BROADCAST_DISABLED_MESSAGE,
+    code: SMS_BROADCAST_DISABLED_CODE,
+  });
 
 export function resolveSmsWarningThresholdFen(
   configService: ConfigService,

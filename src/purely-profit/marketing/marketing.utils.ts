@@ -17,7 +17,11 @@ export type {
   MarketingMemberLevelSettingsValue,
 } from './marketing-member-level.config';
 
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { Money } from '../../shared/money.utils';
 import { PROMOTION_TYPE_CONFLICT_MESSAGE } from './marketing.enums';
@@ -296,6 +300,25 @@ export function throwOnPromotionTypeConflict(err: unknown): never {
     err.code === 'P2002'
   ) {
     throw new ConflictException(PROMOTION_TYPE_CONFLICT_MESSAGE);
+  }
+  throw err;
+}
+
+/**
+ * 活动删除失败的 Prisma 错误转换（纯函数）：
+ * 外键引用冲突转 409、并发重复删除转 404，避免原始错误落入全局过滤器返回 500
+ * 并在非生产环境把 SQL 调用栈与内部路径暴露给前端。
+ */
+export function throwOnPromotionDeleteError(err: unknown): never {
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    if (err.code === 'P2003' || err.code === 'P2014') {
+      throw new ConflictException(
+        '该活动已被业务记录引用，无法删除，请下架处理',
+      );
+    }
+    if (err.code === 'P2025') {
+      throw new NotFoundException('活动不存在或已被删除');
+    }
   }
   throw err;
 }

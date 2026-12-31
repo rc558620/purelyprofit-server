@@ -1,25 +1,31 @@
 /**
- * Club 服务订单价格预计算服务
+ * Club 服务订单价格预计算服务（仅服务购买预览，非建单口径）
  *
  * ════════════════════════════════════════════════════════
  *            金额计算核心规则（修改前必读）
  * ════════════════════════════════════════════════════════
- * 1. 折扣竞争模型（非叠加）：product.price 即会员价（admin 设定），
- *    活动折扣直接基于它计算；会员价与活动价取力度最大者（amountFen 最低）
- *    生效，不做折上折，只有一个折扣生效。
- * 2. 满减订单级单次生效：门槛基于「折扣后订单总额」而非单价，每个满减活动
- *    最多生效一次，不随数量叠加；resolvePricing 用 skipReduce=true 跳过
- *    单件满减，再由本服务基于订单总额重算（resolveOrderReduceDetail）。
- * 3. 金额精度：内部计算统一「分」级整数（Decimal.js + ROUND_HALF_UP），
- *    输出经 Money.toOutputYuan() 转元（两位小数），禁止浮点直接运算。
+ * 1. 折扣竞争模型（取低、不折上折）：
+ *    - 折扣基准单价为 product.price（admin 设定的会员售价）；活动折扣（discount /
+ *      discount_day / first_order_discount）均基于 product.price 计算并只取一个最低价活动。
+ *    - 本服务额外让会员等级折扣参与竞争：等级折后单价 = round(product.price × memberDiscountRate)，
+ *      与活动折后单价取更低者（min）生效，不做折上折。
+ *    - 服务购买建单（ClubOrderServiceCreationService.resolveOrderAmounts）已采用与本服务
+ *      完全相同的等级竞争取低规则，预览价与建单实付价口径一致。
+ * 2. 订单级满减：满减活动同店启用唯一（业务上至多一个）；门槛基于「满减前订单总额 = 竞争胜出单价 × 数量」判断，
+ *    满足门槛减一次固定金额、不按数量重复减（满 50 减 8，满 200 也只减 8）。
+ *    resolvePricing 传 skipReduce=true 跳过单件满减，再调 resolveOrderReduceDetail 按订单总额计算。
+ * 3. 金额精度：内部统一「分」整数；活动折后价用 Decimal.js（ROUND_HALF_UP），等级折后单价用 Math.round，
+ *    输出经 Money.toOutputYuan() 转元（两位小数）。
  * 4. 前端严禁业务金额计算：所有金额字段由本服务计算后返回，前端仅做展示；
  *    breakdownItems 的 label/value/isStrikethrough 全部由后端决定。
- * 5. 折扣明细行展示（竞争模型）：
- *    - 会员折扣行：标签用 resolveMemberDiscountRate() 折扣率（如"折扣 9.1折"），
- *      金额 = 会员价 × (1 - 折扣率)；禁止用原价差或倒推折扣率；
- *    - 活动折扣行：金额 = (会员价 - 活动价) × 数量；
- *    - 满减行：固定标签"满减优惠"，金额为订单级单次；
- *    - 划线行（isStrikethrough=true）仅信息展示，不参与实际金额计算。
+ * 5. 价格与明细行展示口径（展示模型，非逐行加减勾稽公式）：
+ *    - originalPrice：原价小计 (originalPrice ?? price) × 数量，仅用于展示和算总节省，不参与折扣计算；
+ *    - member-price 行：「会员售价」= product.price × 数量；
+ *    - level-discount 行：「会员等级折扣 X折」，金额 = round(会员售价小计 × (1 - rate))，
+ *      与按单价 Math.round 后的实际优惠可能存在几分舍入差；仅会员胜出时正常展示，否则划线；
+ *    - promotion-* 行：活动理论优惠 = (product.price − 活动折后单价) × 数量，会员胜出时划线；
+ *    - reduce 行：标签由达标满减规则拼接（如「满50减9、满100减20」，无规则时回退「满减优惠」），
+ *      金额为订单级满减合计（不乘数量）；划线行（isStrikethrough=true）仅展示，不参与实际扣减。
  */
 import { Injectable } from '@nestjs/common';
 import { Money } from '../../shared/money.utils';
@@ -58,7 +64,10 @@ export class ClubOrderPreviewService {
     private readonly breakdownService: ClubOrderPreviewBreakdownService,
   ) {}
 
-  /** 单商品服务订单预览：原价 → 会员/活动竞争 → 满减 → 积分抵扣 → 余额检查 */
+  /**
+   * 单商品服务订单预览：product.price（会员售价）→ 等级折后价/活动价竞争取低
+   * → 整单满减 → 积分抵扣 → 余额检查（原价仅用于展示与算总节省）。
+   */
   async previewServiceOrder(
     currentContext: ClubCurrentContext,
     dto: PreviewClubServiceOrderDto,
@@ -98,7 +107,7 @@ export class ClubOrderPreviewService {
       { skipReduce: true, context: pricingContext },
     );
     const quantity = dto.quantity ?? 1;
-    // 订单级金额计算：竞争模型（会员 vs 活动）+ 满减（订单总额、单次生效）
+    // 订单级金额计算：等级折后单价 vs 活动折后单价取低竞争 + 满减（满减活动至多一个，按满减前总额达门槛减一次）
     const amounts = await this.resolveServiceOrderAmounts({
       storeId: context.store.id,
       productPriceFen: context.product.price,
@@ -138,11 +147,10 @@ export class ClubOrderPreviewService {
   }
 
   /**
-   * 订单级金额计算：会员/活动竞争模型 + 满减（订单总额、单次生效）。
+   * 订单级金额计算：等级折后单价 vs 活动折后单价取低竞争 + 订单级满减（满减活动至多一个、只减一次）。
    *
-   * 价格展示基准规则（设计决策，勿修改）："会员售价"（breakdown 首行）与
-   * "会员价"（header）统一使用 product.price 展示；product.price 本身就是
-   * 会员价，活动折扣在此基础上计算。
+   * 价格展示基准规则（设计决策，勿修改）：breakdown 首行「会员售价」与 memberBaselinePrice
+   * 统一使用 product.price × 数量展示（product.price 即 admin 设定的会员售价）。
    */
   private async resolveServiceOrderAmounts(
     params: ClubResolveServiceOrderAmountsParams,
@@ -158,22 +166,24 @@ export class ClubOrderPreviewService {
     } = params;
     const memberBaselineTotalFen = productPriceFen * quantity;
 
-    // 竞争模型：会员等级折扣 vs 活动折扣，取更低者生效（与 purelyClub 扫码点餐
-    // 口径一致）。resolvePricing 的活动竞争仅基于会员价（product.price）；
-    // 此处额外把会员等级折扣率纳入竞争：会员折后价更低时会员胜出（活动行划线）。
+    // 竞争模型：会员等级折后单价 Math.round(product.price × memberDiscountRate) vs 活动折后单价
+    // 取更低者生效，不折上折（活动价与扫码点餐一样取低，但本服务基数是 product.price 而非菜单行价）。
+    // 本计算与 ClubOrderServiceCreationService.resolveOrderAmounts 同规则（预览与建单一致）。
     const effectiveMemberRate =
       memberDiscountRate != null && memberDiscountRate < 1
         ? memberDiscountRate
         : 1;
     const memberPriceFen = Math.round(productPriceFen * effectiveMemberRate);
     const activityPriceFen = pricing.amountFenBeforeReduce;
+    // memberWins 仅在有有效等级折扣（rate < 1）且等级价不高于活动价时为 true；无等级折扣时恒为 false
     const memberWins =
       effectiveMemberRate < 1 && memberPriceFen <= activityPriceFen;
     const bestPriceFen = Math.min(memberPriceFen, activityPriceFen);
-    // 满减前应付总额 = 竞争胜出价 × 数量
+    // 满减前应付总额 = 竞争胜出单价 × 数量
     const beforeReduceTotalFen = bestPriceFen * quantity;
 
-    // 满减：基于订单总额计算，单次生效，不叠加
+    // 满减：满减活动同店启用唯一（至多一个），按订单满减前总额判门槛；
+    // 满足门槛减一次固定金额（不随数量翻倍），无达标满减则为 0。
     const reduceDetail =
       await this.clubOrderPromotionsService.resolveOrderReduceDetail(
         storeId,
@@ -285,8 +295,8 @@ export class ClubOrderPreviewService {
     memberDiscountRate: number | null;
   }): ClubOrderBreakdownItemDto[] {
     const { amounts, pricing, memberDiscountRate } = params;
-    // 满减为订单级单次优惠：totalReduceFen 传 orderReduceFen（不乘数量），
-    // 与 previewMarketingLines 的 breakdown 口径保持一致
+    // 满减传订单级减免金额 orderReduceFen（满减活动至多一个，满足门槛减一次固定金额，不乘数量），
+    // 与 previewMarketingLines 的订单级满减传值口径一致
     return this.breakdownService.build({
       memberBaselineFen: amounts.memberBaselineTotalFen,
       originalPriceFen: amounts.originalPriceFen,

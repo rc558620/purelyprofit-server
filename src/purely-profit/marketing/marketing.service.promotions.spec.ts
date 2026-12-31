@@ -1,3 +1,5 @@
+import { NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import {
   createMarketingServiceTestingContext,
   type MarketingServiceTestingContext,
@@ -459,6 +461,85 @@ describe('MarketingService promotions', () => {
           enabled: false,
         }),
       }),
+    });
+  });
+
+  describe('deletePromotion', () => {
+    const promotionRow = {
+      id: 17,
+      storeId: 18,
+      name: '满 100 减 20',
+      type: 'reduce',
+      description: '',
+      params: { threshold: 10000, discount: 2000 },
+      startAt: new Date('2026-05-01T00:00:00.000Z'),
+      endAt: new Date('2026-05-31T23:59:59.000Z'),
+      usageCount: 2,
+      totalDiscount: 4000,
+      enabled: true,
+      createdAt: new Date('2026-04-20T00:00:00.000Z'),
+      updatedAt: new Date('2026-04-20T00:00:00.000Z'),
+    };
+
+    const createKnownPrismaError = (
+      code: string,
+    ): Prisma.PrismaClientKnownRequestError =>
+      new Prisma.PrismaClientKnownRequestError('simulated prisma error', {
+        code,
+        clientVersion: '7.8.0',
+      });
+
+    it('正常删除活动并清理相关缓存', async () => {
+      context.prismaService.$queryRaw.mockResolvedValue([promotionRow]);
+      context.prismaService.marketingPromotion.delete.mockResolvedValue(
+        promotionRow,
+      );
+
+      await context.service.deletePromotion(context.user, 17);
+
+      expect(
+        context.prismaService.marketingPromotion.delete,
+      ).toHaveBeenCalledWith({ where: { id: 17 } });
+      expect(context.redisService.delByPattern).toHaveBeenCalled();
+      expect(context.redisService.del).toHaveBeenCalled();
+    });
+
+    it('外键引用冲突（P2003）返回 409 中文提示且不失效缓存', async () => {
+      context.prismaService.$queryRaw.mockResolvedValue([promotionRow]);
+      context.prismaService.marketingPromotion.delete.mockRejectedValue(
+        createKnownPrismaError('P2003'),
+      );
+
+      await expect(
+        context.service.deletePromotion(context.user, 17),
+      ).rejects.toMatchObject({
+        status: 409,
+        message: '该活动已被业务记录引用，无法删除，请下架处理',
+      });
+      expect(context.redisService.delByPattern).not.toHaveBeenCalled();
+    });
+
+    it('并发重复删除（P2025）返回 404', async () => {
+      context.prismaService.$queryRaw.mockResolvedValue([promotionRow]);
+      context.prismaService.marketingPromotion.delete.mockRejectedValue(
+        createKnownPrismaError('P2025'),
+      );
+
+      await expect(
+        context.service.deletePromotion(context.user, 17),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('非预期异常原样抛出，不被吞掉', async () => {
+      const unknownError = new Error('connection lost');
+      context.prismaService.$queryRaw.mockResolvedValue([promotionRow]);
+      context.prismaService.marketingPromotion.delete.mockRejectedValue(
+        unknownError,
+      );
+
+      await expect(
+        context.service.deletePromotion(context.user, 17),
+      ).rejects.toBe(unknownError);
     });
   });
 });

@@ -110,6 +110,8 @@ describe('SmsRechargeCallbackService', () => {
         ),
       } as never,
       realtimeService as unknown as PlatformPaymentRealtimeService,
+      // 刻意置 false（功能已下线）：验证关闭期支付回调仍能正常给存量充值单入账
+      { get: jest.fn().mockReturnValue(false) } as never,
     );
 
     service = new SmsRechargeCallbackService(

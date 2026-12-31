@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { Prisma, type MarketingPromotionType } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/strategies/jwt.strategy';
 import { PrismaService, TX_TIMEOUT_MEDIUM } from '../../prisma/prisma.service';
@@ -35,6 +35,7 @@ import {
   type MarketingPromotionTypeValue,
   assertPromotionRange,
   throwOnPromotionTypeConflict,
+  throwOnPromotionDeleteError,
 } from './marketing.utils';
 import {
   ensureDailyCheckInUniqueness,
@@ -48,6 +49,8 @@ const MARKETING_PROMOTIONS_LIST_REFRESH_AFTER_MS = 20_000;
 
 @Injectable()
 export class MarketingPromotionsService {
+  private readonly logger = new Logger(MarketingPromotionsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly redisService: RedisService,
@@ -371,7 +374,17 @@ export class MarketingPromotionsService {
       'marketing:manage',
     );
 
-    await this.prisma.marketingPromotion.delete({ where: { id: promotionId } });
+    try {
+      await this.prisma.marketingPromotion.delete({
+        where: { id: promotionId },
+      });
+    } catch (err) {
+      throwOnPromotionDeleteError(err);
+    }
+
+    this.logger.log(
+      `删除营销活动成功：promotionId=${promotionId} storeId=${promotion.storeId} operatorId=${user.id}`,
+    );
     await this.invalidateDashboardCaches(promotion.storeId);
   }
 
@@ -394,6 +407,8 @@ export class MarketingPromotionsService {
   private async invalidateDashboardCaches(storeId: number): Promise<void> {
     await Promise.all([
       this.cacheInvalidatorService.invalidateProfitDashboardHome(storeId),
+      // 统一失效入口：补清充值套餐缓存、签到活动配置缓存与营销概览缓存（原先漏清）
+      this.cacheInvalidatorService.invalidateMarketingOverview(storeId),
       this.redisService.delByPattern(
         buildMarketingPromotionsListPattern(storeId),
       ),

@@ -211,40 +211,37 @@ export class ClubProductViewService {
   }
 
   /**
-   * 解析商品定价（竞争模型）
+   * 解析商品单件展示定价（列表/首页/详情卡片展示价，非整单下单口径）
    *
-   * 计算流水线：
-   *   product.price（会员价） → [活动折扣竞争] → 胜出价 → [满减] → 最终价
+   * 计算流水线（单件）：
+   *   product.price（会员售价） → [等级折后价 vs 活动折后价取低] → [单件满减] → 单件展示 finalPrice
    *
-   * 竞争模型（与订单预计算/下单 ClubOrderPromotionsService 保持一致）：
-   *   - product.price 本身就是会员价，不再施加会员等级折扣
-   *   - 活动折扣直接基于 product.price 计算
-   *   - 会员价与活动价取力度最大的一个（amountFen 最低者胜出）
-   *   - 满减基于竞争胜出价判断门槛，满足则叠加
+   * 规则说明：
+   *   - 基准价为 product.price（admin 设定的会员售价，不乘等级折扣率直接作展示基准）；
+   *     活动折扣（discount / discount_day / first_order_discount）基于它计算并竞争取一个最低价。
+   *   - 会员等级折后价 = applyPercentDiscount(product.price, round(memberDiscountRate × 100))
+   *     （折扣率先取整为百分比再算），与活动折后价取低；这与订单预览用 Math.round(price × rate) 略有精度差异。
+   *   - 满减按「单件竞争胜出价 afterDiscountFen」判门槛（满减活动同店启用唯一至多一个，满足门槛减一次固定金额）；
+   *     整单下单预览/建单则按订单总额判满减门槛，多件购买时满减结果可能与单件展示价不同。
+   *   - 本处包含等级折扣竞争；整单购买时订单预览与建单同样包含等级折扣竞争（满减按整单总额判门槛）。
    */
   private resolvePricing(
     amountFen: number,
     pricingContext: ClubProductPricingContext,
   ): ClubProductPricingResult {
-    // 1. 会员基准价 = product.price（已是会员价，不再施加会员等级折扣）
-    //
-    // ══════════════════════════════════════════════════════════════
-    // ⚠️ 禁止对 amountFen 施加 memberDiscountRate！
-    //
-    // product.price 是 admin 设定的会员价，不是原价。
-    // 如果再 × memberDiscountRate 会造成双重折扣。
-    // 与 ClubOrderPromotionsService.resolvePricing 保持一致。
-    // ══════════════════════════════════════════════════════════════
+    // 1. 活动折扣的基准价 = amountFen（product.price 会员售价）。
+    //    这里只在计算「活动折扣候选价」时不乘 memberDiscountRate（避免等级折扣与活动折扣连乘成折上折）；
+    //    等级折扣会在下方单独算出等级折后价，与活动折后价取低竞争。
     const baselineAmountFen = amountFen;
     const hasLevelDiscount =
       pricingContext.memberDiscountRate !== null &&
       pricingContext.memberDiscountRate < 1;
 
-    // 2. 活动折扣竞争：直接基于 product.price 计算，取力度最大的活动
-    //    活动折扣与会员价竞争（取 amountFen 最低者），不做折上折
+    // 2. 活动折扣竞争：discount / discount_day（装入 discountPromotions）与首单折扣分别算折后价，
+    //    彼此互斥只取折后单价最低的一个，不做折上折
     let bestDiscount: ClubProductBestDiscount | null = null;
 
-    // 2a. 活动折扣（discount 类型，基于 product.price 竞争）
+    // 2a. 普通折扣与折扣日（discountPromotions 中已包含 discount 与 discount_day，基于 product.price 计算）
     pricingContext.discountPromotions.forEach((promotion) => {
       const candidate = this.buildDiscountCandidate(
         baselineAmountFen,
@@ -259,7 +256,7 @@ export class ClubProductViewService {
     });
 
     // 2b. 首单优惠（first_order_discount 类型，基于 product.price 竞争）
-    //     防御性校验：仅当 isFirstOrderBuyer 为 true 时才允许参与
+    //     仅当 isFirstOrderBuyer 为 true（本店无消费流水）时参与
     if (pricingContext.isFirstOrderBuyer) {
       pricingContext.firstOrderPromotions.forEach((promotion) => {
         const candidate = this.buildFirstOrderCandidate(
@@ -278,8 +275,9 @@ export class ClubProductViewService {
     // 重新绑定类型，修复 TypeScript forEach 闭包突变窄化问题
     const chosenDiscount = bestDiscount as ClubProductBestDiscount | null;
 
-    // 竞争模型：会员等级折扣 vs 活动折扣，取更低者生效（与订单预览/下单链路一致）。
-    // 会员折后价更低时会员胜出（活动被覆盖）；活动折后价更低时活动胜出（会员被覆盖）。
+    // 等级折扣与活动折扣竞争取低（与服务预览、团购券、扫码点餐取低逻辑同类，但满减按单件口径）：
+    // 注意等级折后价先将 memberDiscountRate 乘 100 取整成百分比再算；与订单预览/建单用 Math.round(price*rate) 略有精度差异。
+    // 会员折后价更低或相等时等级胜出；活动折后价更低时活动胜出（levelOverridden=true）。
     const memberPriceFen = hasLevelDiscount
       ? this.applyPercentDiscount(
           baselineAmountFen,
@@ -293,8 +291,8 @@ export class ClubProductViewService {
     const levelOverridden =
       hasLevelDiscount && chosenDiscount !== null && !memberWins;
 
-    // 3. 满减叠加：所有满足门槛的满减活动均可叠加
-    //    满减门槛基于折扣后价格（afterDiscountFen）判断
+    // 3. 单件满减：按单件竞争胜出价 afterDiscountFen 判门槛；
+    //    满减活动同店启用唯一（至多一个），满足门槛减一次固定金额，不随数量翻倍。
     let totalReduceFen = 0;
     const reduceApplied: Array<{
       promotion: ClubProductReducePromotion;
@@ -311,13 +309,13 @@ export class ClubProductViewService {
       }
     });
 
-    // 4. 最终价格 = 折扣后价 - 满减总额
+    // 4. 单件展示最终价 = 竞争胜出单价 − 单件满减合计（不为负）
     const finalPriceFen = Math.max(afterDiscountFen - totalReduceFen, 0);
 
-    // 5. 构建已应用活动列表
+    // 5. 构建优惠活动展示列表（含展示项与划线/覆盖标记，不代表每一项都同时实际扣减）
     const appliedPromotions: ClubAppliedPromotion[] = [];
 
-    // 5a. 会员等级折扣（有实际节省时展示，被活动覆盖时划线）
+    // 5a. 会员等级折扣项（有有效等级折扣率即展示，savingAmount 固定为 0；被活动覆盖时 overridden=true）
     if (hasLevelDiscount) {
       appliedPromotions.push({
         id: 'member_level',
@@ -329,7 +327,8 @@ export class ClubProductViewService {
       });
     }
 
-    // 5b. 活动折扣（胜出活动 / 首单优惠，基于 product.price 的节省额）
+    // 5b. 活动折扣竞争胜者（即使被等级折扣覆盖也照常 push，且本对象无 overridden 字段——
+    //     活动是否被覆盖须结合 levelOverridden 判断；savingAmount 为活动理论节省）
     if (chosenDiscount) {
       appliedPromotions.push({
         id: chosenDiscount.promotionId,

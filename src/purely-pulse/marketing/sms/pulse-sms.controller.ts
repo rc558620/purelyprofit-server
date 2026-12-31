@@ -8,6 +8,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
   ApiCreatedResponse,
@@ -18,6 +19,10 @@ import {
 import { CurrentUser } from '../../../purely-profit/auth/current-user.decorator';
 import { PulseJwtAuthGuard } from '../../../purely-profit/auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../../../purely-profit/auth/strategies/jwt.strategy';
+import {
+  buildSmsDisabledException,
+  isSmsBroadcastEnabled,
+} from '../../../purely-profit/marketing/sms/sms.utils';
 import {
   GetPulseAdminSmsAccountsQueryDto,
   GetPulseAdminSmsBroadcastsQueryDto,
@@ -36,7 +41,14 @@ import { PulseSmsBroadcastService } from './pulse-sms-broadcast.service';
 import { PulseSmsService } from './pulse-sms.service';
 import { PulseSmsWalletLogsService } from './pulse-sms-wallet-logs.service';
 
-/** 群发短信管理 - 门店短信账户与平台赠送 */
+/**
+ * 群发短信管理 - 门店短信账户与平台赠送
+ *
+ * 【功能开关】`sms.broadcastEnabled=false`（默认，功能已下线）时，
+ * 五个路由全部返回 503「功能未开放」：平台端页面已同步下线，
+ * 关闭期调额对群发生效无意义，必须拦死避免误操作；
+ * 存量未发成功明细由自动退费与对账兜底链路完成退款。
+ */
 @ApiTags('Pulse / Marketing')
 @ApiBearerAuth()
 @UseGuards(PulseJwtAuthGuard)
@@ -46,7 +58,15 @@ export class PulseSmsController {
     private readonly pulseSmsService: PulseSmsService,
     private readonly walletLogsService: PulseSmsWalletLogsService,
     private readonly broadcastService: PulseSmsBroadcastService,
+    private readonly configService: ConfigService,
   ) {}
+
+  /** 功能未开放时抛 503：关闭期平台端短信管理一律不可读、不可调额 */
+  private assertFeatureEnabled(): void {
+    if (!isSmsBroadcastEnabled(this.configService)) {
+      throw buildSmsDisabledException();
+    }
+  }
 
   @Get('accounts')
   @ApiOperation({ summary: '获取 Pulse 门店短信账户列表' })
@@ -60,6 +80,7 @@ export class PulseSmsController {
     @CurrentUser() user: AuthenticatedUser,
     @Query() query: GetPulseAdminSmsAccountsQueryDto,
   ): Promise<PulseAdminSmsAccountsResponseDto> {
+    this.assertFeatureEnabled();
     return this.pulseSmsService.listAdminSmsAccounts(user, query);
   }
 
@@ -77,6 +98,7 @@ export class PulseSmsController {
     @Param('storeId', ParseIntPipe) storeId: number,
     @Body() dto: GrantPulseAdminSmsBalanceDto,
   ): Promise<PulseAdminSmsAccountDto> {
+    this.assertFeatureEnabled();
     return this.pulseSmsService.grantAdminSmsBalance(user, storeId, dto);
   }
 
@@ -93,6 +115,7 @@ export class PulseSmsController {
     @Param('storeId', ParseIntPipe) storeId: number,
     @Query() query: GetPulseAdminSmsWalletLogsQueryDto,
   ): Promise<PulseAdminSmsWalletLogsResponseDto> {
+    this.assertFeatureEnabled();
     return this.walletLogsService.listAdminSmsWalletLogs(user, storeId, query);
   }
 
@@ -109,6 +132,7 @@ export class PulseSmsController {
     @Param('storeId', ParseIntPipe) storeId: number,
     @Query() query: GetPulseAdminSmsBroadcastsQueryDto,
   ): Promise<PulseAdminSmsBroadcastsResponseDto> {
+    this.assertFeatureEnabled();
     return this.broadcastService.listAdminSmsBroadcasts(user, storeId, query);
   }
 
@@ -126,6 +150,7 @@ export class PulseSmsController {
     @Param('broadcastId') broadcastId: string,
     @Body() dto: RefundPulseAdminSmsBroadcastDto,
   ): Promise<PulseAdminSmsBroadcastRefundResultDto> {
+    this.assertFeatureEnabled();
     return this.broadcastService.refundAdminSmsBroadcast(
       user,
       storeId,

@@ -5,8 +5,12 @@
  * - ClubOrderPreviewService 专注单商品服务订单预览（C 端服务购买页）
  * - 本服务专注多行营销预览（扫码点餐菜单），消费方为 ScanOrderingPromotionAdapter
  *
- * 金额计算核心规则与 ClubOrderPreviewService 一致（见该文件头部注释）：
- * 竞争模型非叠加、满减订单级单次生效、分级别整数运算、前端严禁金额计算。
+ * 折扣/满减核心规则与服务购买预览一致：行内会员等级折后价与活动折后价取低（不折上折），
+ * 满减按订单满减前总额判门槛（满减活动同店启用唯一，至多一个，满足门槛减一次固定金额）。
+ * 与服务购买预览的差异：
+ * - 价格基数是菜单行单价 unitAmountFen（basePrice + 规格加价，原价口径），不是 product.price；
+ * - 竞争粒度是「每个购物车行」独立取低（常规参数下各行胜负方向一致），再汇总整单满减；
+ * - 优惠券能力未接入（适配层 availableCoupons 恒为空数组）。
  */
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -39,7 +43,8 @@ export class ClubMarketingPreviewService {
   ) {}
 
   /**
-   * 多行营销预览（扫码点餐）：每行独立竞争，订单级满减单次生效。
+   * 多行营销预览（扫码点餐）：每行独立做等级/活动折扣取低竞争；订单级满减按整单满减前总额判门槛
+   * （满减活动同店启用唯一至多一个，满足门槛减一次固定金额，不按数量翻倍）。
    *
    * `customerId` 允许为 null：只读预览链路不会为未建档顾客创建档案，此时按
    * 「无会员资产」口径计算——消费次数 0（首单折扣照常可命中）、可用积分 0。
@@ -135,8 +140,8 @@ export class ClubMarketingPreviewService {
         ),
       ),
     );
-    // 竞争模型：每行取会员折后价与活动折后价中更低者生效（不叠加），
-    // 与 breakdown 划线语义一致——活动胜出时会员折扣不生效。
+    // 竞争模型：每行独立取 min(等级折后单价, 活动折后单价)，不折上折——
+    // 某行活动胜出时该行等级折扣不生效；各行胜负可不同（breakdown 汇总划线口径见 buildMarketingBreakdown）。
     const competition = this.resolveLineCompetition(
       lines,
       resolutions,
@@ -162,7 +167,10 @@ export class ClubMarketingPreviewService {
     };
   }
 
-  /** 营销预览价格拆解行构建（含活动理论优惠额汇总，与竞争结果无关） */
+  /**
+   * 营销预览价格拆解行构建（汇总展示模型：等级行与活动行均按全单理论值计算，输的一方划线展示，
+   * 因此划线行金额不可参与加减推导小计；应付金额以 payableAmountFen / afterPointsPriceFen 为准）
+   */
   private buildMarketingBreakdown(
     params: ClubBuildMarketingBreakdownParams,
   ): ClubOrderBreakdownItemDto[] {
@@ -176,8 +184,8 @@ export class ClubMarketingPreviewService {
       memberDiscountRate,
       representativeResolution,
     } = params;
-    // 活动理论优惠额（分）：resolvePricing 的原始活动优惠 × 数量。
-    // 与竞争结果无关——会员胜出时活动被覆盖，仍以理论值划线展示活动行。
+    // 活动理论优惠额（分）：各行 resolvePricing 的活动优惠 × 数量后累加（基于理论活动价，与等级竞争结果无关）。
+    // 标签/折扣率取 representativeResolution（第一个 promotionType 非空的行，缺省首行）。
     const activityDiscountAmountFen = resolutions.reduce(
       (total, resolution, index) =>
         total + resolution.promotionDiscountAmountFen * lines[index].quantity,
@@ -203,7 +211,8 @@ export class ClubMarketingPreviewService {
         reduceRules: reduceDetail.reduceRules,
         finalPriceFen: payableAmountFen,
         memberDiscountRate,
-        // 会员折扣实际生效（至少一行会员胜出）时：会员行正常、活动行划线
+        // 整单标志（memberDiscountFen > 0）：true 时活动汇总行划线展示、等级行正常展示，反之等级行划线。
+        // 常规参数下各行胜负方向一致；等级/活动行均为全单理论值，划线行不可拿来相减推导小计。
         memberWins: competition.memberDiscountFen > 0,
       })
       .filter(
@@ -213,15 +222,15 @@ export class ClubMarketingPreviewService {
   }
 
   /**
-   * 行级竞争：会员折后价 vs 活动折后价，取更低者生效（不叠加）。
-   * 返回竞争后的满减前总额、活动优惠总额、会员优惠总额（均为分）。
+   * 行级竞争：每行独立取 min(等级折后单价, 活动折后单价)，不折上折。
+   * 返回整单竞争后的满减前总额、活动实际胜出行的优惠总额、等级折扣实际胜出行的优惠总额（均为分）。
    */
   private resolveLineCompetition(
     lines: ClubMarketingPreviewLine[],
     resolutions: ClubServicePricingResolution[],
     memberDiscountRate: number | null,
   ): ClubLineCompetitionResult {
-    // 会员折扣率有效（0-1）时参与竞争；否则会员价即原价
+    // 会员等级折扣率有效（0 < rate < 1）时参与行内竞争；否则等级折后单价按基准单价（菜单行单价）计
     const effectiveMemberRate =
       memberDiscountRate != null && memberDiscountRate < 1
         ? memberDiscountRate

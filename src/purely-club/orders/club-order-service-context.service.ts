@@ -122,6 +122,7 @@ export class ClubOrderServiceContextService {
       discountRate: pricing.discountRate,
       discountAmountFen: pricing.discountAmountFen,
       promotionDiscountAmountFen: pricing.promotionDiscountAmountFen,
+      ...(pricing.memberWins ? { memberWins: true } : {}),
       totalReduceFen: pricing.totalReduceFen,
       promotionTag: pricing.promotionTag,
       pointsDeductFen,

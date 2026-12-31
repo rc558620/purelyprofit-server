@@ -18,6 +18,8 @@ import {
   buildSmsBroadcastId,
   calcSmsSegments,
   countSmsSegmentDiff,
+  buildSmsDisabledException,
+  isSmsBroadcastEnabled,
   resolveSmsCostPriceFen,
   resolveSmsSegmentCountMode,
   resolveSmsSegmentLimits,
@@ -80,6 +82,10 @@ export class SmsBroadcastService {
     operatorStaffId: number | null,
     dto: CreateSmsBroadcastDto,
   ): Promise<SmsBroadcastResponseDto> {
+    // 下线期拦住一切新群发与 HTTP 幂等补发；存量卡死任务由 resumeDispatch 单独收尾
+    if (!isSmsBroadcastEnabled(this.configService)) {
+      throw buildSmsDisabledException();
+    }
     this.assertIdempotencyKey(dto.idempotencyKey);
 
     // ── 幂等：先看这个 key 是否已经建过任务 ──

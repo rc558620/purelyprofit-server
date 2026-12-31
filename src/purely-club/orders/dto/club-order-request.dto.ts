@@ -33,7 +33,8 @@ export class CreateClubServiceOrderDto {
 
   @ApiPropertyOptional({
     example: true,
-    description: '是否使用积分抵扣；true 时后端按 1积分=1元汇率计算抵扣金额',
+    description:
+      '是否使用积分抵扣；true 时按门店积分规则（redeemRatioPoints 汇率与 maxRedeemRatio 上限）计算抵扣金额（不受积分赚取开关 enabled 限制）',
   })
   @IsOptional()
   @IsBoolean({ message: 'usePoints 必须是布尔值' })
@@ -127,7 +128,8 @@ export class PreviewClubServiceOrderDto {
   @ApiPropertyOptional({
     example: 1,
     default: 1,
-    description: '购买数量；所有金额字段按此倍数计算',
+    description:
+      '购买数量；原价/会员售价/满减前小计按此倍数计算（满减与积分抵扣为整单口径，不随数量重复乘）',
   })
   @IsOptional()
   @Type(() => Number)

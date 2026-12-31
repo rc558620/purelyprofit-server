@@ -52,6 +52,14 @@ describe('SmsRechargeService', () => {
     ),
   };
 
+  /** 群发短信功能开关：默认开启以保留既有资金安全断言，关闭态用例单独置 false */
+  let smsBroadcastEnabled = true;
+  const configService = {
+    get: jest.fn((key: string) =>
+      key === 'sms.broadcastEnabled' ? smsBroadcastEnabled : undefined,
+    ),
+  };
+
   const buildService = (): SmsRechargeService =>
     new SmsRechargeService(
       prisma as unknown as PrismaService,
@@ -60,9 +68,11 @@ describe('SmsRechargeService', () => {
       qrCodeService as never,
       paymentMode as never,
       realtimeService as unknown as PlatformPaymentRealtimeService,
+      configService as never,
     );
 
   beforeEach(() => {
+    smsBroadcastEnabled = true;
     paymentMode.isSkipPaymentAllowed.mockResolvedValue(false);
     tx = {
       // 条件更新：只有 status != paid 才返回 count 1，第二次变 0（重复回调）
@@ -129,6 +139,25 @@ describe('SmsRechargeService', () => {
         BadRequestException,
       );
       expect(prisma.smsRechargeOrder.create).not.toHaveBeenCalled();
+    });
+
+    it('功能下线（sms.broadcastEnabled=false）时拒绝新建充值单，但不影响存量单查询与入账', async () => {
+      smsBroadcastEnabled = false;
+      const service = buildService();
+
+      await expect(
+        service.createRechargeOrder(STORE_ID, AMOUNT_FEN),
+      ).rejects.toMatchObject({
+        status: 503,
+        response: expect.objectContaining({ code: 'SMS_BROADCAST_DISABLED' }),
+      });
+      expect(prisma.smsRechargeOrder.create).not.toHaveBeenCalled();
+
+      const status = await service.getRechargeOrderStatus(
+        STORE_ID,
+        SMS_ORDER_NO,
+      );
+      expect(status.status).toBe('pending');
     });
 
     it('命中的档位金额按后端档位原值下单', async () => {

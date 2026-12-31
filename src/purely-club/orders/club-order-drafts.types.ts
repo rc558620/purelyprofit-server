@@ -26,12 +26,14 @@ export interface ClubServiceOrderMetadata {
    * balance 才扣余额。缺失（历史草稿）按 wechat 处理，避免老单被二次扣款。
    */
   paymentMethod?: 'balance' | 'wechat';
+  /** 单件原价快照（分）= originalPrice ?? price，未乘购买数量 */
   originalAmountFen: number;
   /** 商品成本价快照（分，下单时固化；空表示商品未设置成本价） */
   costPriceFen: number | null;
   coverImage: string | null;
-  /** 会员基准价（原价 × 等级折扣率，单位：分） */
+  /** 单件会员售价（分）= 下单时 product.price，未乘数量，也未乘等级折扣率 */
   memberBaselineFen: number;
+  /** 活动折扣竞争胜者 ID（内部字段；会员等级折扣胜出时本单不计该活动核销统计） */
   promotionId: number | null;
   promotionType:
     | 'first_order_discount'
@@ -40,10 +42,15 @@ export interface ClubServiceOrderMetadata {
     | 'reduce'
     | null;
   discountRate: number | null;
-  /** 总优惠金额 = 原价 - 最终价（不含积分抵扣，单位：分） */
+  /**
+   * 元数据优惠金额（分）= (会员售价 product.price − 竞争胜出单价) × 数量 + 整单满减减免额。
+   * 基于会员售价口径，不含原价价差与积分抵扣，不等于「原价 − 实付」。
+   */
   discountAmountFen: number;
-  /** 折扣活动单独贡献的优惠金额（单位：分） */
+  /** 单件活动折扣优惠金额（分）= product.price − 活动折后单价（未乘数量；等级胜出时亦为理论值） */
   promotionDiscountAmountFen: number;
+  /** 会员等级折扣是否在建单竞争中胜出（仅内部结算统计用；true 时活动未实际生效、不计活动统计） */
+  memberWins?: boolean;
   /** 总满减减免金额（单位：分） */
   totalReduceFen: number;
   promotionTag: string | null;

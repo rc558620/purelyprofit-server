@@ -80,13 +80,13 @@ export class ClubProductDto {
 
   @ApiProperty({
     example: 199,
-    description: '会员基准价（仅含等级折扣），单位元',
+    description: '会员售价（商品设定的 product.price，未乘等级折扣率），单位元',
   })
   memberPrice: number;
 
   @ApiPropertyOptional({
     example: '18',
-    description: '命中的首单优惠活动 ID；未命中时不返回',
+    description: '活动折扣竞争胜出的活动 ID（非仅首单）；未命中活动时不返回',
   })
   @IsOptional()
   @IsString({ message: 'promotionId 必须是字符串' })
@@ -94,7 +94,8 @@ export class ClubProductDto {
 
   @ApiPropertyOptional({
     example: 'first_order_discount',
-    description: '命中的活动类型；当前仅支持首单优惠',
+    description:
+      '活动竞争胜出的类型：discount / discount_day / first_order_discount；未命中活动时不返回',
   })
   @IsOptional()
   @IsString({ message: 'promotionType 必须是字符串' })
@@ -102,7 +103,7 @@ export class ClubProductDto {
 
   @ApiPropertyOptional({
     example: 75,
-    description: '命中的折扣率；75 表示 7.5 折',
+    description: '活动竞争胜出的折扣率（0-100 数值）；75 表示 7.5 折',
   })
   @IsOptional()
   @IsInt({ message: 'discountRate 必须是整数' })
@@ -110,7 +111,8 @@ export class ClubProductDto {
 
   @ApiPropertyOptional({
     example: '首单 7.5 折',
-    description: '活动文案标签；命中首单优惠时返回',
+    description:
+      '活动文案标签（命中活动折扣时返回；被会员等级折扣覆盖时仍返回，是否覆盖看 levelOverridden）',
   })
   @IsOptional()
   @IsString({ message: 'promotionTag 必须是字符串' })
@@ -118,7 +120,8 @@ export class ClubProductDto {
 
   @ApiProperty({
     example: 199,
-    description: '最终价格（叠加所有优惠后），单位元',
+    description:
+      '单件最终展示价（等级折后单价与活动折后单价取低后 − 单件满减减免额，不含积分抵扣），单位元；多件下单请用订单预览接口',
   })
   finalPrice: number;
 
@@ -132,7 +135,8 @@ export class ClubProductDto {
 
   @ApiPropertyOptional({
     example: false,
-    description: '等级折扣是否被活动折扣覆盖（前端划线展示）',
+    description:
+      '等级折扣是否被活动折扣覆盖（true 时活动胜出、等级折扣项划线展示）',
   })
   @IsOptional()
   @IsBoolean({ message: 'levelOverridden 必须是布尔值' })
@@ -140,13 +144,15 @@ export class ClubProductDto {
 
   @ApiPropertyOptional({
     example: 50,
-    description: '满减减免金额（元）；无满减时不返回',
+    description:
+      '单件口径满减减免金额（元，满减活动至多一个，满足门槛减一次）；无满减时不返回',
   })
   @IsOptional()
   reduceAmount?: number;
 
   @ApiPropertyOptional({
-    description: '已应用的优惠活动列表（折扣竞争 + 满减叠加）',
+    description:
+      '优惠活动展示列表（等级折扣项 + 活动竞争胜者项 + 达标满减项；等级折扣被覆盖时其项 overridden=true，活动项即使被覆盖也会返回）',
     type: [Object],
   })
   @IsOptional()

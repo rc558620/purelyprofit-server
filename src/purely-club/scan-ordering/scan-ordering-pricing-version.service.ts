@@ -8,7 +8,7 @@ import { PrismaService } from '../../prisma/prisma.service';
  * 职责：
  * - 为预览和创建订单提供稳定的 `pricingVersion`；
  * - 输入包含购物车行版本、商品版本/价格/状态、规格组版本、规格项版本/价格/状态、
- *   营销版本（空值）、优惠券状态（空值）、服务费/税费规则版本（空值）；
+ *   营销版本（传 storeId 时取当前生效定价活动快照哈希，否则为 null）、优惠券状态（空值）、服务费/税费规则版本（空值）；
  * - 将规范化后的稳定 JSON 做 SHA-256；
  * - 预览与创建订单必须使用同一服务计算版本；
  * - 创建订单必须拒绝过期 `pricingVersion`。
@@ -83,7 +83,7 @@ export class ScanOrderingPricingVersionService {
    * 3. 商品：id / version / basePrice / isActive
    * 4. 规格组：id / version / 选择规则
    * 5. 规格项：id / version / extraPrice / isActive / stockQuantity
-   * 6. 营销版本：null（当前无营销能力）
+   * 6. 营销版本：传入 storeId 时为当前生效定价活动快照哈希（未传时为 null）
    * 7. 优惠券状态：null（当前无优惠券）
    * 8. 服务费规则：null
    * 9. 税费规则：null
@@ -95,6 +95,7 @@ export class ScanOrderingPricingVersionService {
   async computePricingVersion(
     sessionId: number,
     snapshot?: PricingVersionSnapshot,
+    storeId?: number,
   ): Promise<string> {
     const { cartItems, products } =
       snapshot ?? (await this.loadSnapshot(sessionId));
@@ -107,6 +108,14 @@ export class ScanOrderingPricingVersionService {
         specOptions: [],
       });
     }
+
+    // 传入 storeId 时把「当前生效的定价活动」纳入版本哈希（预览与建单均传），
+    // 使商家改活动价、启停/新建活动或活动跨过 startAt/endAt 边界时版本随之变化，
+    // 建单事务消费购物车之前即可拦下旧报价；未传 storeId（纯单测直调）保持 null 原口径。
+    const marketingVersion =
+      storeId !== undefined
+        ? await this.resolveMarketingVersion(storeId)
+        : null;
 
     const specOptionIds = new Set<number>();
     for (const item of cartItems) {
@@ -177,13 +186,42 @@ export class ScanOrderingPricingVersionService {
           stockQuantity: o.stockQuantity,
         }))
         .sort((a, b) => a.id - b.id),
-      marketingVersion: null,
+      marketingVersion,
       couponVersion: null,
       serviceFeeVersion: null,
       taxVersion: null,
     };
 
     return this.hashStableJson(stablePayload);
+  }
+
+  /**
+   * 当前生效的定价活动（折扣 / 折扣日 / 首单折扣 / 满减）快照哈希。
+   *
+   * 不直接回源营销活动表查时间过滤，而是按 now 过滤生效窗口并按 id 升序取数，
+   * 哈希输入只包含过滤后的活动 {id, type, params}（不含 now 本身），因此：
+   * - 同一活动集合在任意时刻计算结果一致（不会因时间戳推进误触发版本变化）；
+   * - 活动参数被改、启停切换、新建/删除活动、跨过 startAt 生效或 endAt 失效边界时结果立即变化；
+   * - 直读 DB 不依赖活动缓存 TTL，保证建单前拿到的永远是最新生效规则。
+   */
+  private async resolveMarketingVersion(storeId: number): Promise<string> {
+    const now = new Date();
+    const promotions = await this.prisma.marketingPromotion.findMany({
+      where: {
+        storeId,
+        enabled: true,
+        type: {
+          in: ['discount', 'discount_day', 'first_order_discount', 'reduce'],
+        },
+        startAt: { lte: now },
+        endAt: { gte: now },
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true, type: true, params: true },
+    });
+    return createHash('sha256')
+      .update(JSON.stringify(promotions))
+      .digest('hex');
   }
 
   /**

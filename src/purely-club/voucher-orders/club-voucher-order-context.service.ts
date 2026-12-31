@@ -83,33 +83,33 @@ export interface ClubVoucherOrderContextInput {
   store: { id: number; name: string; businessMode?: string | null };
 }
 
-/** 团购券订单金额拆解（全部后端计算） */
+/** 团购券订单金额拆解（全部后端计算；preview 与建单共用 resolvePricing） */
 export interface ClubVoucherPricing {
-  /** 应付金额（分，原价口径） */
+  /** 原价小计（分）= (originalPrice ?? price) × 数量，仅用于展示与计算总优惠 */
   originalAmountFen: number;
-  /** 优惠金额（分）= 活动优惠 × 数量 + 整单满减 + 积分抵扣 */
+  /** 总优惠金额（分）= 原价小计 − 实付金额（含原价与会员售价差、折扣优惠、满减与积分抵扣） */
   discountAmountFen: number;
-  /** 实付金额（分） */
+  /** 实付金额（分）= 满减后金额 − 积分抵扣金额（支付/扣余额口径） */
   paidAmountFen: number;
   /** 积分抵扣金额（分） */
   pointsDeductFen: number;
   /** 实际扣减积分个数 */
   pointsUsed: number;
-  /** 会员价小计（分）= 商品会员价 × 数量 */
+  /** 会员售价小计（分）= 商品 product.price × 数量 */
   memberAmountFen: number;
-  /** 活动折后小计（分，满减前） */
+  /** 满减前小计（分）= 竞争胜出单价 × 数量（等级折后单价或活动折后单价，取更低者） */
   afterDiscountAmountFen: number;
-  /** 整单满减金额（分） */
+  /** 整单满减减免金额（分）：满减活动同店启用唯一至多一个，满足门槛减一次固定金额 */
   reduceFen: number;
   /** 生效满减规则（门槛分/减免分），用于生成“满xxx减xxx”标签 */
   reduceRules: Array<{ thresholdFen: number; reduceAmountFen: number }>;
-  /** 活动折扣优惠金额（分，单价活动折扣 × 数量） */
+  /** 活动理论折扣优惠金额（分）= (product.price − 活动折后单价) × 数量；memberWins=true 时不代表实际扣减 */
   promotionDiscountFen: number;
-  /** 命中活动类型 */
+  /** 活动竞争胜者的类型（即使被等级折扣覆盖仍返回活动值，展示是否生效须看 memberWins） */
   promotionType: string | null;
-  /** 命中活动标签 */
+  /** 活动竞争胜者的标签（同上，被覆盖时仍返回） */
   promotionTag: string | null;
-  /** 命中活动折扣率（0-100 整数，如 75 表示 7.5 折） */
+  /** 活动竞争胜者的折扣率（0-100 数值；被覆盖时仍返回活动值） */
   discountRate: number | null;
   /** 会员等级折扣率（0-1 小数，无折扣为 null） */
   memberDiscountRate: number | null;
@@ -375,7 +375,10 @@ export class ClubVoucherOrderContextService {
     );
   }
 
-  /** 计算团购券订单金额：原价 → 活动/会员折扣竞争 → 满减 → 积分抵扣，全部由后端权威计算 */
+  /**
+   * 计算团购券订单金额（preview 与建单共用）：
+   * product.price（会员售价）→ 等级折后单价与活动折后单价竞争取低 → 整单满减（活动至多一个，达标减一次）→ 积分抵扣。
+   */
   async resolvePricing(
     context: ClubVoucherOrderContext,
     quantity: number,
@@ -413,6 +416,8 @@ export class ClubVoucherOrderContextService {
       effectiveMemberRate < 1 && memberPriceFen <= activityPriceFen;
     const bestPriceFen = Math.min(memberPriceFen, activityPriceFen);
     const beforeReduceTotalFen = bestPriceFen * quantity;
+    // 整单满减：满减活动同店启用唯一（至多一个），基于满减前总额 beforeReduceTotalFen 判门槛；
+    // 满足门槛减一次固定金额，不随购买数量翻倍。
     const reduceDetail =
       await this.clubOrderPromotionsService.resolveOrderReduceDetail(
         context.store.id,

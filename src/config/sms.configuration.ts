@@ -35,8 +35,19 @@ export interface TencentSmsConfig {
  *
  * 全部走配置而非硬编码：单价、告警阈值、充值档位都属于运营口径，
  * 改动不应触发发版。未配置时回落到 sms.constants.ts 的兜底值。
+ *
+ * 【功能开关：默认关闭】`broadcastEnabled=false` 时群发短信与短信钱包整体下线，
+ * 但代码、数据模型与账本完整保留；仅拦截新业务发起与页面查询，
+ * 充值支付回调、存量支付单状态查询、卡死任务补偿、自动退费与回执对账保持可用。
+ * 本开关**不影响**登录 / 注册 / 绑定 / 找回密码的验证码短信（`tencentSms` / `AUTH_SMS_*`）。
  */
 export interface SmsWalletConfig {
+  /**
+   * 群发短信与短信钱包功能总开关，对应环境变量 SMS_BROADCAST_ENABLED。
+   * true = 恢复群发、询价、钱包读写、充值下单与商家端 / 平台端接口；
+   * false（默认）= 功能下线，上述业务接口返回 503「功能未开放」。
+   */
+  broadcastEnabled: boolean;
   /** 短信单价（分/条），对应 SMS_UNIT_PRICE_FEN */
   unitPriceFen: number;
   /** 余额告警阈值（分），对应 SMS_WARNING_THRESHOLD_FEN */
@@ -113,6 +124,11 @@ export function resolveTencentSmsConfig(): TencentSmsConfig {
 /** 解析 `sms` 配置块。 */
 export function resolveSmsWalletConfig(): SmsWalletConfig {
   return {
+    /**
+     * 对应环境变量：SMS_BROADCAST_ENABLED。
+     * 默认 false（fail-closed）：缺失 / 拼写错误 / 非法值一律按功能下线处理。
+     */
+    broadcastEnabled: (process.env.SMS_BROADCAST_ENABLED ?? 'false') === 'true',
     /** 短信单价（分/条），对应 SMS_UNIT_PRICE_FEN */
     unitPriceFen: parseIntValue(process.env.SMS_UNIT_PRICE_FEN, 5),
     /** 余额告警阈值（分），对应 SMS_WARNING_THRESHOLD_FEN */

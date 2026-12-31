@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { SmsAccountService } from './sms-account.service';
@@ -17,7 +18,12 @@ import type {
   SmsRechargeOrderResponseDto,
   SmsRechargeOrderStatusDto,
 } from './dto/sms-wallet.dto';
-import { buildSmsOrderNo, formatFenAmountDisplay } from './sms.utils';
+import {
+  buildSmsDisabledException,
+  buildSmsOrderNo,
+  formatFenAmountDisplay,
+  isSmsBroadcastEnabled,
+} from './sms.utils';
 
 /** 微信下单描述文案（微信限制 127 字符内） */
 const ORDER_DESCRIPTION = '短信钱包充值';
@@ -44,6 +50,7 @@ export class SmsRechargeService {
     private readonly qrCodeService: PlatformPaymentQrCodeService,
     private readonly paymentModeService: ProfitPaymentModeService,
     private readonly realtimeService: PlatformPaymentRealtimeService,
+    private readonly configService: ConfigService,
   ) {}
 
   /**
@@ -82,6 +89,10 @@ export class SmsRechargeService {
     storeId: number,
     amountFen: number,
   ): Promise<SmsRechargeOrderResponseDto> {
+    // 关闭期不再新建充值单；存量 pending 单仍由回调 / 查单正常入账收尾
+    if (!isSmsBroadcastEnabled(this.configService)) {
+      throw buildSmsDisabledException();
+    }
     const tierAmountFen = this.assertConfiguredTierAmount(amountFen);
     const payMode = await this.resolvePayMode();
     const orderNo = buildSmsOrderNo();

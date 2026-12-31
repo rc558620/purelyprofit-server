@@ -81,6 +81,7 @@ export class ClubScanOrderingCartPricingService {
       await this.pricingVersionService.computePricingVersion(
         sessionId,
         snapshot,
+        storeId,
       );
     return { items, pricingVersion };
   }
@@ -183,16 +184,20 @@ export class ClubScanOrderingCartPricingService {
   }
 
   /**
-   * 使用 Money 值对象计算订单全部金额。
+   * 使用 Money 值对象计算订单金额拆解（未含积分抵扣）。
    *
    * 所有金额均以"分"为内部单位：
-   * - itemOriginalAmount = Σ(basePrice × quantity)
-   * - specificationExtraAmount = Σ(specExtraPrice × quantity) = payableBeforeDiscount - itemOriginal
-   * - productDiscountAmount = 营销适配器返回的商品级优惠
-   * - orderDiscountAmount = 营销适配器返回的订单级优惠
+   * - itemOriginalAmount = Σ(basePrice × quantity)（菜单基准价小计）
+   * - specificationExtraAmount = lineTotalAmount − itemOriginalAmount = Σ(specExtraPrice × quantity)
+   * - productDiscountAmount = 营销适配器返回的商品级优惠（含实际胜出的等级折扣与活动折扣）
+   * - orderDiscountAmount = 营销适配器返回的订单级优惠（满减合计）
    * - serviceFeeAmount = 0（当前无服务费）
    * - taxAmount = 0（当前无税费）
-   * - payableAmount = itemOriginal + specExtra - productDiscount - orderDiscount + serviceFee + tax
+   * - payableAmount（本结构内）= itemOriginal + specExtra − productDiscount − orderDiscount + serviceFee + tax
+   *
+   * ⚠️ 同名不同口径提醒：本结构（及 preview 响应）的 payableAmount 是「积分抵扣前」应付；
+   * 落库到 scan_orders.payableAmount 时（createScanOrderRow）写入的是积分抵扣后的
+   * promotion.afterPointsPayableAmount（afterPointsPayableAmount = 本值 − pointsDeductAmount）。
    */
   calculateAmounts(
     items: PricedCartItem[],

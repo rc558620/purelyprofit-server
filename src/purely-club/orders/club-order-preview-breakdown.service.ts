@@ -5,6 +5,16 @@ import type { ClubOrderBreakdownItemDto } from './dto/club-order.dto';
 
 @Injectable()
 export class ClubOrderPreviewBreakdownService {
+  /**
+   * 构建展示用拆解行（展示模型，非严格的加减勾稽表）：
+   * - level-discount 行金额按传入 memberBaselineFen × (1 − rate) 四舍五入计算，为理论展示值；
+   *   若调用方按单价先 round 再乘数量，两者可能存在几分舍入差。
+   * - memberWins=true 时活动行 isStrikethrough=true（仅对比展示、未实际扣减），但其 isDeduction 仍为 true；
+   *   isDeduction 仅供前端着色使用，调用方不得据 isDeduction 对各行金额求和。
+   * - 在扫码点餐多行场景下，调用方传入的 memberWins 为整单标志（memberDiscountFen > 0）。
+   *   因活动全店通用且折后单价舍入单调，常规参数下各行胜负方向一致；仅在等级折扣率与活动
+   *   折后比例极接近、部分行舍入打平（<= 归会员）而部分行活动严格更低时，汇总划线归属才为近似展示。
+   */
   build(params: {
     memberBaselineFen: number;
     originalPriceFen: number;
@@ -16,9 +26,9 @@ export class ClubOrderPreviewBreakdownService {
     totalReduceFen: number;
     finalPriceFen: number;
     memberDiscountRate: number | null;
-    /** 会员等级折扣是否在竞争中胜出（活动被覆盖）；true 时活动行划线展示 */
+    /** 会员等级折扣是否胜出：单商品预览传真实胜负，多行营销预览传「是否存在会员胜出行」；true 时活动行划线展示 */
     memberWins?: boolean;
-    /** 生效满减规则（门槛分/减免分），用于生成“满xxx减xxx”标签；缺省回退“满减优惠” */
+    /** 全部生效的满减规则（门槛分/减免分），拼接为“满xxx减xxx、满yyy减yyy”标签；空数组回退“满减优惠” */
     reduceRules?: Array<{ thresholdFen: number; reduceAmountFen: number }>;
   }): ClubOrderBreakdownItemDto[] {
     const items: ClubOrderBreakdownItemDto[] = [

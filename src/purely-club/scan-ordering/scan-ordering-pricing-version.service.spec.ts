@@ -142,6 +142,7 @@ describe('ScanOrderingPricingVersionService', () => {
     scanOrderingCartItem: { findMany: jest.fn() },
     scanOrderingMenuProduct: { findMany: jest.fn() },
     scanOrderingSpecOption: { findMany: jest.fn() },
+    marketingPromotion: { findMany: jest.fn() },
   };
 
   beforeEach(async () => {
@@ -181,6 +182,48 @@ describe('ScanOrderingPricingVersionService', () => {
     expect(prisma.scanOrderingCartItem.findMany).not.toHaveBeenCalled();
     expect(prisma.scanOrderingMenuProduct.findMany).not.toHaveBeenCalled();
     expect(prisma.scanOrderingSpecOption.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('传入 storeId 时活动配置或生效活动集合变化会改变 pricingVersion，不变时保持稳定', async () => {
+    const snapshot = {
+      cartItems: pricedCartItems,
+      products: pricedProducts,
+    };
+    prisma.marketingPromotion.findMany.mockResolvedValue([
+      { id: 9, type: 'discount', params: { discountRate: 82 } },
+    ]);
+    const baseV1 = await service.computePricingVersion(
+      SESSION_ID,
+      snapshot,
+      11,
+    );
+    const baseV2 = await service.computePricingVersion(
+      SESSION_ID,
+      snapshot,
+      11,
+    );
+    expect(baseV1).toBe(baseV2);
+
+    // 商家改折扣率 / 满减参数 → 版本变化
+    prisma.marketingPromotion.findMany.mockResolvedValue([
+      { id: 9, type: 'discount', params: { discountRate: 90 } },
+    ]);
+    const changedRate = await service.computePricingVersion(
+      SESSION_ID,
+      snapshot,
+      11,
+    );
+    expect(changedRate).not.toBe(baseV1);
+
+    // 活动停用 / 到期结束（生效集合变空）→ 版本也变化
+    prisma.marketingPromotion.findMany.mockResolvedValue([]);
+    const afterExpire = await service.computePricingVersion(
+      SESSION_ID,
+      snapshot,
+      11,
+    );
+    expect(afterExpire).not.toBe(changedRate);
+    expect(afterExpire).not.toBe(baseV1);
   });
 
   it('商品版本 / 价格变化仍然改变 pricingVersion（hash 维度未丢失）', async () => {

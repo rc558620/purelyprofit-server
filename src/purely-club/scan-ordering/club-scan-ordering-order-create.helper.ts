@@ -125,6 +125,8 @@ export const createScanOrderRow = async (
       orderDiscountAmount: pricing.amounts.orderDiscountAmount,
       serviceFeeAmount: pricing.amounts.serviceFeeAmount,
       taxAmount: pricing.amounts.taxAmount,
+      // 主表 payableAmount 存「积分抵扣后实付」，微信/余额支付均按此金额收款；
+      // 注意与 calculateAmounts / 预览响应里的 payableAmount（积分抵扣前）同名不同口径。
       payableAmount: pricing.promotionResult.afterPointsPayableAmount,
       paymentExpiresAt: input.expiresAt,
       items: { create: items },

@@ -144,7 +144,7 @@ export function buildVoucherOrderCreateInput(
     guestType: CLUB_VOUCHER_GUEST_TYPE,
     orderNo: params.orderNo,
     originalAmountFen: params.pricing.originalAmountFen,
-    // 完整优惠口径 = 应付（原价） - 实付（含会员价差/活动/满减/积分），与服务详情页“共省”一致
+    // 完整优惠口径 = 原价小计(originalAmountFen) − 实付(paidAmountFen)（含会员价差/活动/满减/积分），与服务详情页“共省”一致
     discountAmountFen: Math.max(
       params.pricing.originalAmountFen - params.pricing.paidAmountFen,
       0,

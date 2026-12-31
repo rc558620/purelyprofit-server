@@ -59,6 +59,9 @@ describe('SmsBroadcastService', () => {
   let balanceFen: number;
   let config: { get: jest.Mock };
 
+  const defaultConfigGet = (key: string): unknown =>
+    key === 'sms.broadcastEnabled' ? true : undefined;
+
   const buildCustomers = (count: number, withPhoneFrom = 0) =>
     Array.from({ length: count }, (_unused, index) => ({
       id: index + 1,
@@ -161,7 +164,8 @@ describe('SmsBroadcastService', () => {
     };
 
     config = {
-      get: jest.fn(() => undefined),
+      // 群发短信功能开关：默认开启以保留既有用例，关闭态用例单独覆盖
+      get: jest.fn(defaultConfigGet),
     };
 
     quoteService = new SmsQuoteService(
@@ -212,6 +216,36 @@ describe('SmsBroadcastService', () => {
     });
     return { quote, result };
   };
+
+  it('功能下线（sms.broadcastEnabled=false）时拒绝群发且不扣费、不补发', async () => {
+    config.get.mockImplementation((key: string) =>
+      key === 'sms.broadcastEnabled' ? false : undefined,
+    );
+    prisma.smsBroadcastTask.findUnique.mockResolvedValue({
+      id: 777,
+      storeId: STORE_ID,
+      broadcastId: 'bc_existing',
+      recipientCount: 1,
+      chargedAmountFen: 5,
+      status: 'failed',
+      updatedAt: new Date(),
+    });
+
+    await expect(
+      service.broadcast(STORE_ID, 1, {
+        customerIds: ['1'],
+        content: '老顾客回馈',
+        quoteId: 'qt_1',
+        idempotencyKey: 'idem_disabled',
+      }),
+    ).rejects.toMatchObject({
+      status: 503,
+      response: expect.objectContaining({ code: 'SMS_BROADCAST_DISABLED' }),
+    });
+
+    expect(prisma.smsBroadcastTask.findUnique).not.toHaveBeenCalled();
+    expect(provider.sendMarketingBatch).not.toHaveBeenCalled();
+  });
 
   it('先扣费后发送：事务内扣余额、写 consume 流水、建任务与收件人', async () => {
     prisma.marketingCustomer.findMany.mockResolvedValue(buildCustomers(20));
@@ -486,7 +520,7 @@ describe('SmsBroadcastService', () => {
 
   it('生产环境通道不可用：扣费前就拒绝，绝不先扣钱再假装成功', async () => {
     config.get.mockImplementation((key: string) =>
-      key === 'nodeEnv' ? 'production' : undefined,
+      key === 'nodeEnv' ? 'production' : defaultConfigGet(key),
     );
     provider.isChannelReady.mockReturnValue(false);
     prisma.marketingCustomer.findMany.mockResolvedValue(buildCustomers(20));
@@ -639,7 +673,7 @@ describe('SmsBroadcastService', () => {
   it('售价高于成本时不告警（正常毛利）', async () => {
     // 售价 5 分、成本 3 分 → 每条赚 2 分
     config.get.mockImplementation((key: string) =>
-      key === 'sms.costPriceFen' ? 3 : undefined,
+      key === 'sms.costPriceFen' ? 3 : defaultConfigGet(key),
     );
     prisma.marketingCustomer.findMany.mockResolvedValue(buildCustomers(2));
     const errorSpy = jest.spyOn(
@@ -659,7 +693,7 @@ describe('SmsBroadcastService', () => {
   it('售价低于成本时打 ERROR 告警（发得越多亏得越多）', async () => {
     // 售价 5 分、成本 8 分 → 每条亏 3 分
     config.get.mockImplementation((key: string) =>
-      key === 'sms.costPriceFen' ? 8 : undefined,
+      key === 'sms.costPriceFen' ? 8 : defaultConfigGet(key),
     );
     prisma.marketingCustomer.findMany.mockResolvedValue(buildCustomers(2));
     const logger = (service as unknown as { logger: { error: jest.Mock } })

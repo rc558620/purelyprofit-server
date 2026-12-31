@@ -155,17 +155,25 @@ export class ClubOrderServiceCreationService {
     const quantity = dto.quantity ?? 1;
 
     // 新客额度闸门：新客在额度耗尽时禁止下单，与扫码点餐同一口径
-    const [, pricingContext] = await settleClubTasksInOrder([
-      this.quotaService.assertAvailableForOrder(
-        context.store.id,
-        currentContext.user.id,
-      ),
-      // 整单只加载一次活动快照：行级定价与订单级满减共用，避免重复加载与口径漂移
-      this.clubOrderPromotionsService.preloadPricingContext(
-        context.store.id,
-        context.customer.id,
-      ),
-    ]);
+    const [, pricingContext, memberDiscountRate] = await settleClubTasksInOrder(
+      [
+        this.quotaService.assertAvailableForOrder(
+          context.store.id,
+          currentContext.user.id,
+        ),
+        // 整单只加载一次活动快照：行级定价与订单级满减共用，避免重复加载与口径漂移
+        this.clubOrderPromotionsService.preloadPricingContext(
+          context.store.id,
+          context.customer.id,
+        ),
+        // 与预览同源预加载等级折扣率，保证预览价与建单实付一致
+        this.clubOrderPromotionsService.resolveMemberDiscountRate(
+          context.store.id,
+          currentContext.user.id,
+          currentContext.user.phone,
+        ),
+      ],
+    );
 
     const pricing = await this.clubOrderPromotionsService.resolvePricing(
       context.store.id,
@@ -174,10 +182,23 @@ export class ClubOrderServiceCreationService {
       { skipReduce: true, context: pricingContext },
     );
 
-    // ── 订单级金额计算 ──
-    const beforeReduceTotalFen = pricing.amountFenBeforeReduce * quantity;
+    // 竞争模型与 ClubOrderPreviewService.resolveServiceOrderAmounts 完全一致：
+    // 等级折后单价（基于 product.price）与活动折后单价取更低者生效，不折上折。
+    const effectiveMemberRate =
+      memberDiscountRate != null && memberDiscountRate < 1
+        ? memberDiscountRate
+        : 1;
+    const memberPriceFen = Math.round(
+      context.product.price * effectiveMemberRate,
+    );
+    const activityPriceFen = pricing.amountFenBeforeReduce;
+    const memberWins =
+      effectiveMemberRate < 1 && memberPriceFen <= activityPriceFen;
+    const bestPriceFen = Math.min(memberPriceFen, activityPriceFen);
+    const beforeReduceTotalFen = bestPriceFen * quantity;
 
-    // 满减：基于订单总额计算，单次生效，不叠加
+    // 满减：满减活动同店启用唯一（至多一个），基于订单满减前总额判门槛；
+    // 满足门槛减一次固定金额，不随购买数量翻倍（如满 50 减 8，满 200 也只减 8）。
     const orderReduceFen =
       await this.clubOrderPromotionsService.resolveOrderReduceFen(
         context.store.id,
@@ -202,8 +223,9 @@ export class ClubOrderServiceCreationService {
     const finalAmountFen = Math.max(afterReduceTotalFen - pointsDeductFen, 0);
 
     return {
-      pricing,
+      pricing: { ...pricing, memberWins },
       quantity,
+      beforeReduceTotalFen,
       orderReduceFen,
       pointsDeductFen,
       pointsUsed,

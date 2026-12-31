@@ -102,6 +102,7 @@ describe('ClubOrderServiceCreationService（并行化后契约不变）', () => 
     preloadPricingContext: jest.fn(),
     resolvePricing: jest.fn(),
     resolveOrderReduceFen: jest.fn(),
+    resolveMemberDiscountRate: jest.fn(),
   };
   const contextService = {
     resolveCreateServiceOrderContext: jest.fn(),
@@ -142,6 +143,7 @@ describe('ClubOrderServiceCreationService（并行化后契约不变）', () => 
     });
     promotionsService.resolvePricing.mockResolvedValue(PRICING);
     promotionsService.resolveOrderReduceFen.mockResolvedValue(500);
+    promotionsService.resolveMemberDiscountRate.mockResolvedValue(null);
     paymentModeService.isManualConfirmPaidAllowed.mockResolvedValue(false);
     openidService.resolveOpenid.mockResolvedValue('openid-1');
     jsapiService.createJsapiPaymentParams.mockImplementation(() => {
@@ -377,6 +379,70 @@ describe('ClubOrderServiceCreationService（并行化后契约不变）', () => 
     expect(draftsService.deleteDraft).toHaveBeenCalledTimes(1);
     expect(idempotencyService.release).toHaveBeenCalledWith(
       expect.objectContaining({ key: 'key-2', userId: 201 }),
+    );
+  });
+
+  it('建单与预览一致参与等级折扣竞争：等级折后价更低时按等级价建单（不折上折）', async () => {
+    promotionsService.resolveMemberDiscountRate.mockResolvedValue(0.8);
+    promotionsService.resolvePricing.mockResolvedValue({
+      ...PRICING,
+      amountFen: 9500,
+      amountFenBeforeReduce: 9500,
+      promotionId: 88,
+      promotionType: 'discount',
+      discountRate: 95,
+    });
+
+    await service.createServiceOrder(currentContext, {
+      ...dto,
+      quantity: 2,
+    });
+
+    // 等级价 round(10000*0.8)=8000 < 活动价 9500；胜出价 8000×2 − 500(满减) = 15500
+    expect(promotionsService.resolveOrderReduceFen).toHaveBeenCalledWith(
+      11,
+      16000,
+      [],
+    );
+    expect(draftsService.createDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ amountFen: 15500 }),
+    );
+    expect(contextService.buildDraftMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pricing: expect.objectContaining({
+          memberWins: true,
+          discountAmountFen: 4500, // (10000−8000)×2 + 500
+        }),
+      }),
+    );
+  });
+
+  it('建单与预览一致参与等级折扣竞争：活动折后价更低时活动胜出（不连乘）', async () => {
+    promotionsService.resolveMemberDiscountRate.mockResolvedValue(0.9);
+    promotionsService.resolvePricing.mockResolvedValue({
+      ...PRICING,
+      amountFen: 8500,
+      amountFenBeforeReduce: 8500,
+      promotionId: 88,
+      promotionType: 'discount',
+      discountRate: 85,
+    });
+
+    await service.createServiceOrder(currentContext, dto);
+
+    // 等级价 9000 vs 活动价 8500 → 活动胜：8500 − 500 = 8000，而不是再乘 0.9
+    expect(promotionsService.resolveOrderReduceFen).toHaveBeenCalledWith(
+      11,
+      8500,
+      [],
+    );
+    expect(draftsService.createDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ amountFen: 8000 }),
+    );
+    expect(contextService.buildDraftMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pricing: expect.objectContaining({ memberWins: false }),
+      }),
     );
   });
 });

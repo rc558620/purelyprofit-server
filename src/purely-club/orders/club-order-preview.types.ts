@@ -16,12 +16,14 @@ export interface ClubMarketingPreviewLine {
 
 /** 营销预览结果（扫码点餐适配器消费） */
 export interface ClubMarketingPreviewResult {
+  /** 活动折扣实际胜出行产生的优惠合计（分，不含会员等级折扣与满减） */
   productDiscountAmountFen: number;
+  /** 订单满减减免金额（分，满减活动同店启用唯一至多一个，满足门槛减一次，否则为 0） */
   orderDiscountAmountFen: number;
-  /** 会员等级折扣（分）。扫码点餐菜单的 unitAmountFen 是原价，不含会员折扣，
-   *  因此会员折扣在此实际生效；调用方需将其累加进商品级优惠一起分摊到行级。 */
+  /** 会员等级折扣实际胜出行产生的优惠合计（分）。菜单行 unitAmountFen 为 basePrice+规格加价（不含等级折扣），
+   *  等级折后价与活动折后价按行取低，仅会员胜出行计入本值；调用方需将其并入商品级优惠分摊到行。 */
   memberDiscountFen: number;
-  /** 积分抵扣前的优惠后小计。 */
+  /** 满减后、积分抵扣前的应付金额（分）；积分抵扣后实付见 afterPointsPriceFen。 */
   payableAmountFen: number;
   pointsDeductFen: number;
   pointsUsed: number;
