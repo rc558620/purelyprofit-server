@@ -24,6 +24,8 @@ interface ActivatedMembershipSummary {
   storeId: number;
   planId: PlatformMembershipPlanId;
   amount: number;
+  orderId: number;
+  paidAt: Date;
   operatorUserId: number | null;
 }
 
@@ -145,7 +147,7 @@ export class PlatformMembershipPaymentActivationService {
     // 会员订单本身没有 userId，此前误用 storeId 会查错人（或查不到人）
     const paymentOrder = await tx.platformPaymentOrder.findUnique({
       where: { orderNo: params.paymentOrderNo },
-      select: { operatorUserId: true },
+      select: { operatorUserId: true, paidAt: true },
     });
 
     // 先锁档案行再读取：并发生效的两笔订单（重复回调 / 补偿并行）若各自读到
@@ -203,6 +205,8 @@ export class PlatformMembershipPaymentActivationService {
       storeId: order.storeId,
       planId: order.planId,
       amount: order.amount,
+      orderId: order.id,
+      paidAt: paymentOrder?.paidAt ?? new Date(),
       operatorUserId: paymentOrder?.operatorUserId ?? null,
     };
   }
@@ -235,6 +239,8 @@ export class PlatformMembershipPaymentActivationService {
         storeId: params.storeId,
         planId: params.planId,
         amount: params.amount,
+        orderId: params.orderId,
+        paidAt: params.paidAt,
       });
     } catch (err: unknown) {
       this.logger.warn(

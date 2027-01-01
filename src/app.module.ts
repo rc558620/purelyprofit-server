@@ -18,6 +18,7 @@ import { StoresModule } from './purely-profit/stores/stores.module';
 import { StaffModule } from './purely-profit/staff/seats/staff.module';
 import { SubscriptionsModule } from './purely-profit/subscriptions/subscriptions.module';
 import { PlatformMembershipModule } from './purely-profit/member/platform-membership/platform-membership.module';
+import { InviteRushActivityModule } from './purely-profit/member/invite-rush-activity/invite-rush-activity.module';
 import { WithdrawalsModule } from './purely-profit/member/withdrawals/withdrawals.module';
 import { BusinessAnalysisModule } from './purely-profit/dashboard/business-analysis/business-analysis.module';
 import { CategoriesModule } from './purely-profit/goods/categories/categories.module';
@@ -135,6 +136,7 @@ import { UploadModule } from './shared/upload.module';
     StaffModule,
     SubscriptionsModule,
     PlatformMembershipModule,
+    InviteRushActivityModule,
     WithdrawalsModule,
     BusinessAnalysisModule,
     CostsModule,

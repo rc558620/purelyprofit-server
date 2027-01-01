@@ -179,6 +179,8 @@ model StoreMembershipPromoRecord {
   chargedAt     DateTime?            @map("charged_at")
   chargedPlan   MembershipPlanCycle? @map("charged_plan")
   rewardBeans   Int?                 @map("reward_beans")
+  /// 认领该笔首充成交的会员订单 ID（弱引用 store_membership_orders.id，唯一约束防同一订单被多条推广记录重复认领）
+  paidOrderId   Int?                 @unique @map("paid_order_id")
   settled       Boolean              @default(false)
   createdAt     DateTime             @default(now()) @map("created_at")
   updatedAt     DateTime             @updatedAt @map("updated_at")

@@ -13,6 +13,11 @@ import type { PlatformMembershipPlanId } from './dto/platform-membership-query.d
 import { resolvePartnerLevel } from './platform-membership-promo-stats.domain';
 import { PlatformMembershipPromoBackfillService } from './platform-membership-promo-backfill.service';
 import { findCurrentStorePartnerId } from './platform-membership-partner.query';
+import {
+  claimPromoDealInTx,
+  isUniqueConstraintConflict,
+  loadQualifiedPromoDeal,
+} from './platform-membership-promo-claim.shared';
 
 /** 等级判定与发豆互斥锁的 TTL（秒）：只覆盖一次短事务，过期自动释放防死锁 */
 const AWARD_LOCK_TTL_SECONDS = 10;
@@ -34,6 +39,10 @@ interface PromoRewardInput {
   storeId: number;
   planId: PlatformMembershipPlanId;
   amount: number;
+  /** 触发本次成交的会员订单 ID（用于绑定 paidOrderId 幂等与复核订单真实性） */
+  orderId: number;
+  /** 订单支付时间兜底值（落库优先取 store_membership_orders.paid_at） */
+  paidAt: Date;
 }
 
 @Injectable()
@@ -73,9 +82,7 @@ export class PlatformMembershipPromoService {
 
     const partnerId = await this.resolvePartnerId(promo);
     if (partnerId === null) {
-      this.logger.debug(
-        `推广记录 #${promo.id} 所属门店 ${promo.storeId} 无已通过合伙人，跳过奖励`,
-      );
+      await this.claimDealWithoutPartner(promo, input);
       return;
     }
 
@@ -198,12 +205,61 @@ export class PlatformMembershipPromoService {
     return findCurrentStorePartnerId(this.prisma, promo.storeId);
   }
 
+  /** 门店无已通过合伙人：仍原子认领成交事实供活动冲榜与统计使用，但不发佣金豆、不占合伙人月成交等级名额。 */
+  private async claimDealWithoutPartner(
+    promo: UnchargedPromo,
+    input: PromoRewardInput,
+  ): Promise<void> {
+    const deal = await loadQualifiedPromoDeal(this.prisma, input);
+    if (!deal) return;
+
+    let claimed = false;
+    try {
+      claimed = await this.prisma.$transaction(
+        (tx) =>
+          claimPromoDealInTx(tx, promo, {
+            orderId: deal.orderId,
+            amount: deal.amount,
+            paidAt: deal.paidAt,
+            planId: deal.planId,
+            partnerId: null,
+            rewardBeans: 0,
+          }),
+        { timeout: TX_TIMEOUT_SHORT },
+      );
+    } catch (err: unknown) {
+      if (isUniqueConstraintConflict(err)) {
+        this.logger.debug(
+          `推广成交订单已被其他记录认领，跳过重复记单: orderId=${deal.orderId}`,
+        );
+        return;
+      }
+      this.logger.error(
+        `无合伙人推广成交落库失败（保持未置位，等待启动补偿）: promoId=${promo.id}, error=${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return;
+    }
+
+    if (!claimed) return;
+    await this.cacheInvalidatorService.invalidateMembershipDerived(
+      promo.storeId,
+    );
+    this.logger.log(
+      `推广成交已记录（无合伙人，仅记成交不发豆）: storeId=${promo.storeId}, orderId=${deal.orderId}, promoId=${promo.id}`,
+    );
+  }
+
   private async awardWithLevelLock(
     input: PromoRewardInput,
     promo: UnchargedPromo,
     partnerId: number,
     inviteePhone: string,
   ): Promise<void> {
+    const deal = await loadQualifiedPromoDeal(this.prisma, input);
+    if (!deal) return;
+
     const monthStart = new Date(getShanghaiMonthStartMs(Date.now()));
     const monthChargedCount =
       await this.prisma.storeMembershipPromoRecord.count({
@@ -221,21 +277,18 @@ export class PlatformMembershipPromoService {
 
     let awarded = false;
     try {
-      // 置位 + 发豆 + 写日志放同一事务，避免置位后崩溃导致奖励丢失
+      // 认领订单 + 发豆 + 写日志放同一事务，避免置位后崩溃导致奖励丢失；同一订单不能被两条推广记录重复认领
       awarded = await this.prisma.$transaction(
         async (tx) => {
-          const updateResult = await tx.storeMembershipPromoRecord.updateMany({
-            where: { id: promo.id, hasCharged: false },
-            data: {
-              hasCharged: true,
-              chargedAmount: input.amount,
-              chargedAt: new Date(),
-              chargedPlan: input.planId,
-              rewardBeans,
-              ...(promo.partnerId !== partnerId ? { partnerId } : {}),
-            },
+          const claimed = await claimPromoDealInTx(tx, promo, {
+            orderId: deal.orderId,
+            amount: deal.amount,
+            paidAt: deal.paidAt,
+            planId: deal.planId,
+            partnerId,
+            rewardBeans,
           });
-          if (updateResult.count === 0) return false;
+          if (!claimed) return false;
 
           // 增量维护 `store_member_metrics.active_partner_flag`：
           // 首次收费时置 1，后续不回退（幂等，多次收费不重复 increment）。
@@ -271,6 +324,12 @@ export class PlatformMembershipPromoService {
         { timeout: TX_TIMEOUT_SHORT },
       );
     } catch (err: unknown) {
+      if (isUniqueConstraintConflict(err)) {
+        this.logger.debug(
+          `推广成交订单已被其他记录并发认领，跳过重复发豆: orderId=${deal.orderId}`,
+        );
+        return;
+      }
       // 事务失败时不标记 charged，后续可由启动补偿重新发放
       this.logger.error(
         `推广奖励发放事务失败（未标记已发放，等待补偿）: promoId=${promo.id}, error=${

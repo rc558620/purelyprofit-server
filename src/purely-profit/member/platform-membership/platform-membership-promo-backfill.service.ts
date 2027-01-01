@@ -13,6 +13,10 @@ import type { PlatformMembershipPlanId } from './dto/platform-membership-query.d
 import { resolvePartnerLevel } from './platform-membership-promo-stats.domain';
 import { PlatformMembershipPromoBeanReconciliationService } from './platform-membership-promo-bean-reconciliation.service';
 import { findCurrentStorePartnerId } from './platform-membership-partner.query';
+import {
+  claimPromoDealInTx,
+  isUniqueConstraintConflict,
+} from './platform-membership-promo-claim.shared';
 
 /** 等级判定与发豆互斥锁的 TTL（秒）：只覆盖一次短事务，过期自动释放防死锁 */
 const AWARD_LOCK_TTL_SECONDS = 10;
@@ -29,9 +33,11 @@ interface UnchargedPromoRecord {
 }
 
 interface RewardContext {
+  orderId: number;
+  paidAt: Date;
   planId: PlatformMembershipPlanId;
   amount: number;
-  partnerId: number;
+  partnerId: number | null;
   rewardBeans: number;
   hasExistingBeanLog: boolean;
 }
@@ -125,8 +131,13 @@ export class PlatformMembershipPromoBackfillService {
     const context = await this.resolveRewardContext(record);
     if (!context) return 'skipped';
 
+    const partnerId = context.partnerId;
+    if (partnerId === null) {
+      return this.applyReward(record, context);
+    }
+
     const lock = await this.redisLockService.acquireLock(
-      `promo:award:${context.partnerId}`,
+      `promo:award:${partnerId}`,
       {
         ttlSeconds: AWARD_LOCK_TTL_SECONDS,
         retryTimes: AWARD_LOCK_RETRY_TIMES,
@@ -154,11 +165,11 @@ export class PlatformMembershipPromoBackfillService {
     if (!paidOrder) return null;
 
     const partnerId = await this.resolvePartnerId(record);
-    if (partnerId === null) return null;
-
     const planId = paidOrder.planId as PlatformMembershipPlanId;
-    const rewardBeans = await this.resolveRewardBeans(partnerId, planId);
+    const rewardBeans =
+      partnerId === null ? 0 : await this.resolveRewardBeans(partnerId, planId);
     const hasExistingBeanLog =
+      partnerId !== null &&
       rewardBeans > 0 &&
       (await this.prisma.storePartnerBeanLog.findFirst({
         where: {
@@ -169,6 +180,8 @@ export class PlatformMembershipPromoBackfillService {
       })) !== null;
 
     return {
+      orderId: paidOrder.orderId,
+      paidAt: paidOrder.paidAt,
       planId,
       amount: paidOrder.amount,
       partnerId,
@@ -177,10 +190,13 @@ export class PlatformMembershipPromoBackfillService {
     };
   }
 
-  /** 只认推广关系建立之后、被推广人自己门店的真实微信充值订单 */
-  private async findQualifiedPaidOrder(
-    record: UnchargedPromoRecord,
-  ): Promise<{ amount: number; planId: string } | null> {
+  /** 只认推广关系建立之后、被推广人自己门店的真实微信充值订单（剔除测试支付单） */
+  private async findQualifiedPaidOrder(record: UnchargedPromoRecord): Promise<{
+    orderId: number;
+    amount: number;
+    planId: string;
+    paidAt: Date;
+  } | null> {
     const inviteeEmail = buildPhoneLoginEmail(
       'purely_profit',
       record.inviteePhone,
@@ -216,7 +232,14 @@ export class PlatformMembershipPromoBackfillService {
         paymentChannel: 'wechat',
         createdAt: { gte: record.registeredAt },
       },
-      select: { amount: true, planId: true },
+      select: {
+        id: true,
+        amount: true,
+        planId: true,
+        paymentOrderId: true,
+        paidAt: true,
+        createdAt: true,
+      },
       orderBy: { createdAt: 'asc' },
     });
     if (!paidOrder) {
@@ -225,7 +248,26 @@ export class PlatformMembershipPromoBackfillService {
       );
       return null;
     }
-    return paidOrder;
+
+    if (paidOrder.paymentOrderId) {
+      const paymentOrder = await this.prisma.platformPaymentOrder.findUnique({
+        where: { orderNo: paidOrder.paymentOrderId },
+        select: { payMode: true },
+      });
+      if (paymentOrder?.payMode === 'test') {
+        this.logger.log(
+          `[backfill] 记录 #${record.id}: 首笔订单为测试支付单，跳过推广补发`,
+        );
+        return null;
+      }
+    }
+
+    return {
+      orderId: paidOrder.id,
+      amount: paidOrder.amount,
+      planId: paidOrder.planId,
+      paidAt: paidOrder.paidAt ?? paidOrder.createdAt ?? new Date(),
+    };
   }
 
   /**
@@ -276,27 +318,27 @@ export class PlatformMembershipPromoBackfillService {
     record: UnchargedPromoRecord,
     context: RewardContext,
   ): Promise<BackfillOutcome> {
+    const partnerId = context.partnerId;
     try {
       return await this.prisma.$transaction(
         async (tx) => {
-          const updateResult = await tx.storeMembershipPromoRecord.updateMany({
-            where: { id: record.id, hasCharged: false },
-            data: {
-              hasCharged: true,
-              chargedAmount: context.amount,
-              chargedAt: new Date(),
-              chargedPlan: context.planId,
-              rewardBeans: context.rewardBeans,
-              ...(record.partnerId !== context.partnerId
-                ? { partnerId: context.partnerId }
-                : {}),
-            },
+          const claimed = await claimPromoDealInTx(tx, record, {
+            orderId: context.orderId,
+            amount: context.amount,
+            paidAt: context.paidAt,
+            planId: context.planId,
+            partnerId,
+            rewardBeans: partnerId !== null ? context.rewardBeans : 0,
           });
-          if (updateResult.count === 0) return 'skipped' as const;
+          if (!claimed) return 'skipped' as const;
 
-          if (context.rewardBeans > 0 && !context.hasExistingBeanLog) {
+          if (
+            partnerId !== null &&
+            context.rewardBeans > 0 &&
+            !context.hasExistingBeanLog
+          ) {
             await tx.storePartner.update({
-              where: { id: context.partnerId },
+              where: { id: partnerId },
               data: {
                 beanBalance: { increment: context.rewardBeans },
                 totalEarnedBeans: { increment: context.rewardBeans },
@@ -306,7 +348,7 @@ export class PlatformMembershipPromoBackfillService {
             await tx.storePartnerBeanLog.create({
               data: {
                 storeId: record.storeId,
-                partnerId: context.partnerId,
+                partnerId,
                 source: 'promo_reward',
                 changeAmount: context.rewardBeans,
                 description: `推广奖励(补发) · ${context.planId}套餐`,
@@ -321,6 +363,12 @@ export class PlatformMembershipPromoBackfillService {
         { timeout: TX_TIMEOUT_SHORT },
       );
     } catch (err: unknown) {
+      if (isUniqueConstraintConflict(err)) {
+        this.logger.debug(
+          `[backfill] 订单 #${context.orderId} 已被其他推广记录认领，跳过: promoId=${record.id}`,
+        );
+        return 'skipped';
+      }
       // 事务已整体回滚（未置位），下轮启动会再次进入补偿重试
       this.logger.error(
         `[backfill] 记录 #${record.id}: 补发事务失败，等待下轮补偿: ${

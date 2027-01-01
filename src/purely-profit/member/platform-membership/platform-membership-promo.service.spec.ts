@@ -24,7 +24,8 @@ function buildPrismaMock() {
   const prisma = {
     user: { findUnique: jest.fn() },
     store: { findFirst: jest.fn() },
-    storeMembershipOrder: { findFirst: jest.fn() },
+    storeMembershipOrder: { findFirst: jest.fn(), findUnique: jest.fn() },
+    platformPaymentOrder: { findUnique: jest.fn() },
     storeMembershipPromoRecord: {
       findMany: jest.fn(),
       count: jest.fn(),
@@ -104,6 +105,12 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
     prisma.storePartner.findFirst.mockResolvedValue({ id: 1 });
     prisma.storePartner.update.mockResolvedValue({ id: 1 });
     prisma.storePartnerBeanLog.create.mockResolvedValue({ id: 1 });
+    // 默认订单行不存在时回落 input 入参，保持存量纯发豆用例聚焦奖励逻辑；
+    // 涉及成交归属的用例会显式 mock storeMembershipOrder.findUnique 与支付单 payMode。
+    prisma.storeMembershipOrder.findUnique.mockResolvedValue(null);
+    prisma.platformPaymentOrder.findUnique.mockResolvedValue({
+      payMode: 'live',
+    });
   });
 
   afterEach(() => {
@@ -125,6 +132,8 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
       storeId: 20,
       planId: 'monthly',
       amount: 6800,
+      orderId: 9001,
+      paidAt: new Date('2026-07-15T12:00:00.000Z'),
     });
 
     expect(prisma.storePartner.update).toHaveBeenCalledTimes(1);
@@ -161,6 +170,8 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
       storeId: 20,
       planId: 'monthly',
       amount: 6800,
+      orderId: 9001,
+      paidAt: new Date('2026-07-15T12:00:00.000Z'),
     });
 
     expect(prisma.storeMembershipPromoRecord.updateMany).not.toHaveBeenCalled();
@@ -185,12 +196,16 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
         storeId: 20,
         planId: 'monthly',
         amount: 6800,
+        orderId: 9001,
+        paidAt: new Date('2026-07-15T12:00:00.000Z'),
       }),
       service.tryAwardPromoReward({
         userId: 7,
         storeId: 20,
         planId: 'monthly',
         amount: 6800,
+        orderId: 9001,
+        paidAt: new Date('2026-07-15T12:00:00.000Z'),
       }),
     ]);
 
@@ -211,6 +226,8 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
       storeId: 20,
       planId: 'monthly',
       amount: 6800,
+      orderId: 9001,
+      paidAt: new Date('2026-07-15T12:00:00.000Z'),
     });
 
     expect(prisma.storePartnerBeanLog.create).toHaveBeenCalledTimes(1);
@@ -230,6 +247,8 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
       storeId: 20,
       planId: 'monthly',
       amount: 6800,
+      orderId: 9001,
+      paidAt: new Date('2026-07-15T12:00:00.000Z'),
     });
 
     const findManyArg =
@@ -253,6 +272,8 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
       storeId: 20,
       planId: 'lifetime',
       amount: 19800,
+      orderId: 9001,
+      paidAt: new Date('2026-07-15T12:00:00.000Z'),
     });
 
     expect(prisma.storeMembershipPromoRecord.updateMany).toHaveBeenCalledTimes(
@@ -273,6 +294,8 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
       storeId: 20,
       planId: 'monthly',
       amount: 6800,
+      orderId: 9001,
+      paidAt: new Date('2026-07-15T12:00:00.000Z'),
     });
 
     expect(prisma.storeMembershipPromoRecord.findMany).not.toHaveBeenCalled();
@@ -291,6 +314,8 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
       storeId: 20,
       planId: 'monthly',
       amount: 6800,
+      orderId: 9001,
+      paidAt: new Date('2026-07-15T12:00:00.000Z'),
     });
 
     expect(prisma.storeMembershipPromoRecord.updateMany).toHaveBeenCalledWith({
@@ -317,6 +342,8 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
         storeId: 20,
         planId: 'monthly',
         amount: 6800,
+        orderId: 9001,
+        paidAt: new Date('2026-07-15T12:00:00.000Z'),
       });
       // 首次未拿到锁：尚未发豆
       expect(prisma.storePartner.update).not.toHaveBeenCalled();
@@ -351,20 +378,29 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
     ]);
     prisma.store.findFirst.mockResolvedValue({ id: 20 });
     prisma.storeMembershipOrder.findFirst.mockResolvedValue({
+      id: 9001,
       amount: 6800,
       planId: 'monthly',
+      paymentOrderId: 'PO-LIVE-9001',
+      paidAt: new Date(SHANGHAI_NOW - 60_000),
+      createdAt: new Date(SHANGHAI_NOW - 120_000),
     });
     prisma.storePartnerBeanLog.findFirst.mockResolvedValue(null);
   }
 
-  it('启动补偿：补发历史记录时，置位与发豆在同一事务完成', async () => {
+  it('启动补偿：补发历史记录时，置位与发豆在同一事务完成且 chargedAt 取原订单 paidAt', async () => {
     mockBackfillCandidate();
 
     await service.backfillUnchargedPromoRecords();
 
     expect(prisma.storeMembershipPromoRecord.updateMany).toHaveBeenCalledWith({
       where: { id: 200, hasCharged: false },
-      data: expect.objectContaining({ hasCharged: true, rewardBeans: 8 }),
+      data: expect.objectContaining({
+        hasCharged: true,
+        rewardBeans: 8,
+        paidOrderId: 9001,
+        chargedAt: new Date(SHANGHAI_NOW - 60_000),
+      }),
     });
     expect(prisma.storePartner.update).toHaveBeenCalledTimes(1);
     expect(prisma.storePartnerBeanLog.create).toHaveBeenCalledTimes(1);
@@ -386,6 +422,183 @@ describe(' PlatformMembershipPromoService · 推广奖励发放', () => {
     expect(prisma.storePartnerBeanLog.create).not.toHaveBeenCalled();
     // 未成功置位，不应刷新缓存；下轮 findMany(hasCharged=false) 仍会扫到该记录
     expect(cacheInvalidator.invalidateMembershipDerived).not.toHaveBeenCalled();
+  });
+
+  it('无已通过合伙人门店：仍认领成交事实（chargedAt 取支付时间、rewardBeans=0）但不发豆不占锁', async () => {
+    const paidAt = new Date('2027-01-02T03:00:00.000Z');
+    prisma.storeMembershipPromoRecord.findMany.mockResolvedValue([
+      { id: 101, storeId: 10, partnerId: null },
+    ]);
+    prisma.storePartner.findFirst.mockResolvedValue(null);
+    prisma.storeMembershipOrder.findUnique.mockResolvedValue({
+      id: 9101,
+      status: 'paid',
+      amount: 9800,
+      planId: 'monthly',
+      paymentOrderId: 'PO-LIVE-9101',
+      paidAt,
+    });
+
+    await service.tryAwardPromoReward({
+      userId: 7,
+      storeId: 20,
+      planId: 'monthly',
+      amount: 1,
+      orderId: 9101,
+      paidAt: new Date('2027-01-02T04:00:00.000Z'),
+    });
+
+    expect(prisma.storeMembershipPromoRecord.updateMany).toHaveBeenCalledWith({
+      where: { id: 101, hasCharged: false },
+      data: expect.objectContaining({
+        hasCharged: true,
+        chargedAmount: 9800,
+        chargedAt: paidAt,
+        paidOrderId: 9101,
+        rewardBeans: 0,
+      }),
+    });
+    expect(prisma.storePartner.update).not.toHaveBeenCalled();
+    expect(prisma.storePartnerBeanLog.create).not.toHaveBeenCalled();
+    expect(redisLock.acquireLock).not.toHaveBeenCalled();
+    expect(cacheInvalidator.invalidateMembershipDerived).toHaveBeenCalledWith(
+      10,
+    );
+  });
+
+  it('测试支付订单（payMode=test）：不置位 hasCharged、不发豆、不计入活动成交', async () => {
+    mockOneUnchargedPromo();
+    prisma.storeMembershipOrder.findUnique.mockResolvedValue({
+      id: 9201,
+      status: 'paid',
+      amount: 6800,
+      planId: 'monthly',
+      paymentOrderId: 'PO-TEST-9201',
+      paidAt: new Date(SHANGHAI_NOW),
+    });
+    prisma.platformPaymentOrder.findUnique.mockResolvedValue({
+      payMode: 'test',
+    });
+
+    await service.tryAwardPromoReward({
+      userId: 7,
+      storeId: 20,
+      planId: 'monthly',
+      amount: 6800,
+      orderId: 9201,
+      paidAt: new Date(SHANGHAI_NOW),
+    });
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.storeMembershipPromoRecord.updateMany).not.toHaveBeenCalled();
+    expect(prisma.storePartner.update).not.toHaveBeenCalled();
+    expect(cacheInvalidator.invalidateMembershipDerived).not.toHaveBeenCalled();
+  });
+
+  it('延迟回调跨活动结束点：落库 chargedAt 以订单库内真实 paidAt 为准', async () => {
+    mockOneUnchargedPromo();
+    const realPaidAt = new Date('2027-03-01T15:59:59.900Z'); // 活动最后一秒
+    prisma.storeMembershipOrder.findUnique.mockResolvedValue({
+      id: 9301,
+      status: 'paid',
+      amount: 6800,
+      planId: 'monthly',
+      paymentOrderId: null,
+      paidAt: realPaidAt,
+    });
+
+    await service.tryAwardPromoReward({
+      userId: 7,
+      storeId: 20,
+      planId: 'monthly',
+      amount: 6800,
+      orderId: 9301,
+      paidAt: new Date('2027-03-01T16:00:05.000Z'), // 回调处理时间已跨点
+    });
+
+    expect(prisma.storeMembershipPromoRecord.updateMany).toHaveBeenCalledWith({
+      where: { id: 100, hasCharged: false },
+      data: expect.objectContaining({ chargedAt: realPaidAt }),
+    });
+  });
+
+  it('同一订单被并发两条推广记录认领触发 P2002：不重复发豆且不抛出异常', async () => {
+    mockOneUnchargedPromo();
+    prisma.storeMembershipPromoRecord.updateMany.mockRejectedValue({
+      code: 'P2002',
+    });
+
+    await expect(
+      service.tryAwardPromoReward({
+        userId: 7,
+        storeId: 20,
+        planId: 'monthly',
+        amount: 6800,
+        orderId: 9401,
+        paidAt: new Date(SHANGHAI_NOW),
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(prisma.storePartner.update).not.toHaveBeenCalled();
+    expect(prisma.storePartnerBeanLog.create).not.toHaveBeenCalled();
+    expect(cacheInvalidator.invalidateMembershipDerived).not.toHaveBeenCalled();
+  });
+
+  it('启动补偿：非合伙人门店补记历史成交时 chargedAt 用原订单 paidAt 且不发豆', async () => {
+    const historicalPaidAt = new Date('2026-11-01T02:00:00.000Z');
+    prisma.storeMembershipPromoRecord.findMany.mockResolvedValue([
+      {
+        id: 300,
+        inviteePhone: INVITEE_PHONE,
+        storeId: 10,
+        partnerId: null,
+        registeredAt: new Date('2026-10-01T00:00:00.000Z'),
+      },
+    ]);
+    prisma.store.findFirst.mockResolvedValue({ id: 20 });
+    prisma.storeMembershipOrder.findFirst.mockResolvedValue({
+      id: 9501,
+      amount: 9800,
+      planId: 'monthly',
+      paymentOrderId: 'PO-LIVE-9501',
+      paidAt: historicalPaidAt,
+      createdAt: historicalPaidAt,
+    });
+    prisma.storePartner.findFirst.mockResolvedValue(null);
+
+    await service.backfillUnchargedPromoRecords();
+
+    expect(prisma.storeMembershipPromoRecord.updateMany).toHaveBeenCalledWith({
+      where: { id: 300, hasCharged: false },
+      data: expect.objectContaining({
+        hasCharged: true,
+        chargedAt: historicalPaidAt,
+        paidOrderId: 9501,
+        rewardBeans: 0,
+      }),
+    });
+    expect(prisma.storePartner.update).not.toHaveBeenCalled();
+    expect(prisma.storePartnerBeanLog.create).not.toHaveBeenCalled();
+  });
+
+  it('启动补偿：最早匹配订单为测试支付单时跳过补发，不置位 hasCharged', async () => {
+    mockBackfillCandidate();
+    prisma.storeMembershipOrder.findFirst.mockResolvedValue({
+      id: 9601,
+      amount: 6800,
+      planId: 'monthly',
+      paymentOrderId: 'PO-TEST-9601',
+      paidAt: new Date(SHANGHAI_NOW),
+      createdAt: new Date(SHANGHAI_NOW),
+    });
+    prisma.platformPaymentOrder.findUnique.mockResolvedValue({
+      payMode: 'test',
+    });
+
+    await service.backfillUnchargedPromoRecords();
+
+    expect(prisma.storeMembershipPromoRecord.updateMany).not.toHaveBeenCalled();
+    expect(prisma.storePartner.update).not.toHaveBeenCalled();
   });
 });
 

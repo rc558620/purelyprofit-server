@@ -237,12 +237,16 @@ export class PlatformMembershipOrderService implements OnApplicationBootstrap {
     // 失败不阻断订单：订单事务此时已提交、会员权益已生效，
     // 绝不能因发豆失败让已支付的订单报错。仅记录告警，
     // 由 onApplicationBootstrap 的 backfillUnchargedPromoRecords 兜底补发。
+    // 测试模式订单也会同步调用 promoService，由 promoService 内部按支付单 payMode='test'
+    // 统一过滤，既不记推广成交也不发豆，避免测试支付污染活动冲榜金额。
     try {
       await this.promoService.tryAwardPromoReward({
         userId,
         storeId,
         planId: _planId,
         amount: _amount,
+        orderId: Number(response.order.id),
+        paidAt: new Date(response.order.createdAt),
       });
     } catch (err: unknown) {
       this.logger.warn(
